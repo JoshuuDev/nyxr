@@ -714,6 +714,8 @@ pub struct Config {
     pub people: bool,
     /// Whether servers that this account moderates show the mod view.
     pub mod_view: bool,
+    /// Whose actions it leaves out, by server.
+    pub mod_hidden: HashMap<Id, Vec<Id>>,
     pub animate: bool,
     pub auto_update: bool,
     pub notify: bool,
@@ -772,6 +774,10 @@ impl Config {
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let ids = t.get("collapsed").and_then(|v| v.as_array());
         let been = t.get("been").and_then(|v| v.as_table()).into_iter().flatten();
+        let hidden = t.get("mod_hidden").and_then(|v| v.as_table()).into_iter().flatten();
+        let people = |v: &toml::Value| -> Vec<Id> {
+            v.as_array().into_iter().flatten().filter_map(|u| u.as_str()?.parse().ok()).collect()
+        };
         let sizes = t.get("sizes").and_then(|v| v.as_table());
         let size = |k: &str| {
             let v = sizes.and_then(|t| t.get(k)).and_then(|v| v.as_integer()).unwrap_or(100);
@@ -783,6 +789,7 @@ impl Config {
             sizes: SIZES.map(|s| size(s.1)),
             people: on("people"),
             mod_view: t.get("mod_view").and_then(|v| v.as_bool()).unwrap_or(false),
+            mod_hidden: hidden.filter_map(|(g, v)| Some((g.parse().ok()?, people(v)))).collect(),
             animate: on("animate"),
             auto_update: on("auto_update"),
             notify: on("notify"),
@@ -854,6 +861,11 @@ impl Config {
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
         t.insert("mod_view".into(), self.mod_view.into());
+        let hidden = self.mod_hidden.iter().map(|(g, v)| {
+            let ids: Vec<String> = v.iter().map(|u| u.to_string()).collect();
+            (g.to_string(), ids.into())
+        });
+        t.insert("mod_hidden".into(), hidden.collect::<toml::Table>().into());
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
@@ -990,6 +1002,8 @@ pub struct App {
     pub search: Option<Search>,
     /// What the mod view shows, while it is open.
     pub modview: Option<crate::modview::ModView>,
+    /// Whether keys go to it. Unlike the keyboard focus, moving the pointer doesn't end that.
+    pub mod_keyed: bool,
     /// The open forum, kept while one of its posts is open.
     pub forum: Option<Forum>,
     /// Selected message text, from where the drag began to where it is.
@@ -1246,6 +1260,7 @@ impl App {
             devices: None,
             search: None,
             modview: None,
+            mod_keyed: false,
             forum: None,
             sel: None,
             texts: Vec::new(),
@@ -1729,6 +1744,7 @@ impl App {
             return;
         }
         let (guild, forum, parent) = (c.guild_id, c.is_forum(), c.parent_id);
+        self.mod_keyed = false;
         // Pins stay when their channel is opened again, as after a lost connection.
         let pins = format!("pins {id}");
         let own = |p: &Popup| matches!(p, Popup::Pins(s) if s.done.as_ref() == Some(&pins));
@@ -2945,6 +2961,8 @@ impl App {
         }
         for g in old.guilds {
             if let Some(new) = self.d.guilds.iter_mut().find(|n| n.id == g.id) {
+                // The next count can be a minute away.
+                new.count = new.count.or(g.count);
                 for (u, m) in g.members {
                     new.members.entry(u).or_insert(m);
                 }
@@ -3273,6 +3291,9 @@ impl App {
             self.popup = None;
         }
         let full = matches!(a, Act::FullProfile(_));
+        if matches!(a, Act::Reply(_) | Act::Edit(_) | Act::Editor(..)) {
+            self.mod_keys(false);
+        }
         match a {
             Act::Block | Act::Row | Act::Volume(_) => {}
             Act::AgeMenu(id) => self.age_menu(id),
@@ -4125,6 +4146,7 @@ impl App {
 
     pub fn click(&mut self, right: bool) {
         self.keyboard_end();
+        self.mod_point();
         let (x, y) = self.mouse;
         let hit = self.hit(x, y).map(|h| (h.act.clone(), h.alt.clone()));
         let outside = !matches!(hit, Some((ref a, _)) if !matches!(a, Act::Close));
@@ -4159,6 +4181,7 @@ impl App {
     /// release, because it may become a text selection.
     pub fn down(&mut self) {
         self.keyboard_end();
+        self.mod_point();
         let (x, y) = self.mouse;
         if let Some(Act::Movie(c @ (crate::film::Control::Seek(_) | crate::film::Control::Volume(_)))) =
             self.hit(x, y).map(|h| h.act.clone())
@@ -4792,6 +4815,7 @@ impl App {
             self.status_at,
             self.updates.at,
             self.count_wake(),
+            self.mod_wake(),
         ]
         .into_iter()
         .flatten()
@@ -4827,6 +4851,7 @@ impl App {
             self.send_asks();
         }
         self.count_people(now);
+        self.mod_tick(now);
         self.voice_tick(now);
         self.audio_tick(now);
         self.record_tick(now);

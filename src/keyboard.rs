@@ -415,6 +415,9 @@ impl App {
             let k = self.keyboard.as_mut().unwrap();
             (k.level, k.panel) = (level, self.popup.as_ref().map(discriminant));
             k.marks[level] = Some(mark);
+            if level == 0 {
+                self.mod_keyed = self.keyboard_in(&self.area_right).is_some() && self.mod_open();
+            }
             self.all();
         } else if let Some(i) = at.filter(|_| matches!(e.k, K::Up | K::Down)) {
             let step = self.hits[i].r.h.max(self.px(48.0)).min(self.size.1 / 3);

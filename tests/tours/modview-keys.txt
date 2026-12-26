@@ -1,0 +1,75 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+press Mod(Toggle
+wait 1500
+keys unopened
+press Mod(Show(1003
+wait 900
+mods before
+keys clicked
+move 600 400
+move 20 700
+keys moved
+check moved
+shot modkeys-card.png
+key t
+keys quiet
+type he cat sat
+key enter
+wait 300
+keys not sent
+key esc
+key k
+keys kick
+key esc
+key b
+keys ban
+key esc
+key d
+keys erase
+type on
+key enter
+wait 300
+key esc
+key esc
+keys left
+press Editor(
+type tkbd
+keys in the text
+check in the text
+shot modkeys-text.png
+press Mod(Feed
+press Mod(Show(1003
+wait 900
+keys back
+key esc
+type t
+keys escaped
+press Mod(Feed
+press Mod(Show(1003
+wait 900
+type h
+keys other
+mods unharmed
+key ctrl+shift+l
+keys by key
+move 600 400
+key back
+keys in the list
+key down
+key down
+key down
+keys row
+shot modkeys-row.png
+check row
+key ctrl+k
+type off
+key enter
+wait 900
+keys elsewhere

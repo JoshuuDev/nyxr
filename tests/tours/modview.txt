@@ -59,6 +59,7 @@ press Do(*DELETE
 wait 500
 mods deleted
 check deleted
+press Editor(
 key ctrl+shift+l
 wait 100
 shot mods-keys.png
@@ -99,6 +100,7 @@ press Mod(Show(1006
 wait 900
 mods from the menu
 check from the menu
+press Editor(
 key ctrl+shift+l
 key back
 wait 100

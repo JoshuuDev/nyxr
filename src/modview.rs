@@ -13,7 +13,13 @@ use crate::text::Run;
 use crate::view::Face;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
+/// Beyond this many members Fluxer only tells bots who joins.
+const CROWD: u32 = 250;
+/// How often it is looked up there instead, while this is on screen.
+const EVERY: Duration = Duration::from_secs(30);
 /// The most entries of the log that are kept, and the most comings and goings.
 const MOST: usize = 1000;
 /// Whoever is kicked or banned also leaves. Within this many seconds that is one thing.
@@ -42,6 +48,13 @@ pub enum Do {
     Said,
     /// Asks what to do with a message.
     Message(Id, Id),
+    /// Asks whose actions to show.
+    Filter,
+    /// Shows only what one person does, or leaves that out until this is done again.
+    Only(Id),
+    Hide(Id),
+    /// Takes the filter off.
+    All,
 }
 
 /// Something that just happened.
@@ -55,10 +68,39 @@ pub enum News {
 
 /// Answers to what was asked.
 pub enum Got {
-    Feed { guild: Id, older: bool, log: Option<Result<Log, String>>, joins: Option<Result<Joined, String>> },
-    Person { guild: Id, user: Id, member: Option<Option<Member>>, record: Option<Record> },
-    Past { guild: Id, user: Id, record: Option<Record> },
-    Said { guild: Id, user: Id, page: u32, res: Result<Box<Found>, String> },
+    Feed {
+        guild: Id,
+        only: Option<Id>,
+        older: bool,
+        log: Option<Result<Log, String>>,
+        joins: Option<Result<Joined, String>>,
+    },
+    /// Who joined last, and who those are that left.
+    Joins {
+        guild: Id,
+        joins: Result<Joined, String>,
+    },
+    Names {
+        guild: Id,
+        users: Vec<User>,
+    },
+    Person {
+        guild: Id,
+        user: Id,
+        member: Option<Option<Member>>,
+        record: Option<Record>,
+    },
+    Past {
+        guild: Id,
+        user: Id,
+        record: Option<Record>,
+    },
+    Said {
+        guild: Id,
+        user: Id,
+        page: u32,
+        res: Result<Box<Found>, String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -109,6 +151,19 @@ pub struct ModView {
     error: Option<String>,
     /// Who was just kicked or banned, and when that was heard.
     out: Vec<(Id, i64)>,
+    /// Whose actions alone are shown, and whose aren't.
+    only: Option<Id>,
+    hidden: Vec<Id>,
+    /// Where much is hidden, more is read until there are this many lines. Not forever.
+    goal: usize,
+    hops: u8,
+    /// When it was last looked up who joined, whether that goes on, and how often it failed.
+    asked: Option<Instant>,
+    looking: bool,
+    failed: u32,
+    /// Who is on show without a name, and whose name was asked for.
+    nameless: Vec<Id>,
+    named: HashSet<Id>,
     scroll: f32,
     person: Option<Box<Person>>,
 }
@@ -154,7 +209,11 @@ impl Do {
             Do::Past => 4,
             Do::Said => 5,
             Do::Again => 6,
+            Do::Filter => 7,
+            Do::All => 8,
             Do::Show(_, i) | Do::Message(_, i) => *i,
+            Do::Only(u) => u ^ 1,
+            Do::Hide(u) => u ^ 2,
         }
     }
 }
@@ -220,10 +279,50 @@ impl ModView {
         }
     }
 
+    /// Takes in who joined last where that isn't told. Says whether that is news.
+    fn fresh(&mut self, j: Joined) -> bool {
+        let known = |v: &ModView, id: Id, at: i64| {
+            v.moves.iter().any(|m| m.what == What::Came && m.who.id == id && (m.at - at).abs() < 2)
+        };
+        // More joined since then than fit on a page.
+        if j.list.len() < j.total && !j.list.iter().any(|(u, at)| known(self, u.id, *at)) {
+            self.take(j, false);
+            return true;
+        }
+        self.indexing = j.indexing;
+        let mut news = false;
+        for (who, at) in j.list {
+            if !known(self, who.id, at) {
+                self.read += 1;
+                self.add(Move { who, at, what: What::Came });
+                news = true;
+            }
+        }
+        news
+    }
+
+    /// Whether what someone does is shown.
+    fn shows(&self, who: Id) -> bool {
+        match self.only {
+            Some(u) => u == who,
+            None => !self.hidden.contains(&who),
+        }
+    }
+
+    fn shows_row(&self, r: &Row) -> bool {
+        match r {
+            Row::Day(_) => true,
+            Row::Entry(e) => self.shows(e.user_id),
+            Row::Move(m) if matches!(m.what, What::Came | What::Went) => self.shows(m.who.id),
+            // Nobody knows who did it.
+            Row::Move(_) => self.only.is_none(),
+        }
+    }
+
     /// The last entry that was read, if there are older ones, and the same for joins.
     fn ends(&self) -> (Option<i64>, Option<i64>) {
         let log = self.log.as_ref().filter(|l| l.more()).and_then(|l| l.entries().last());
-        let join = self.moves.iter().rfind(|m| m.what == What::Came).filter(|_| self.more);
+        let join = self.moves.iter().rfind(|m| m.what == What::Came).filter(|_| self.more && self.only.is_none());
         (log.map(|e| unix_secs(e.id)), join.map(|m| m.at))
     }
 
@@ -238,13 +337,19 @@ impl ModView {
         loop {
             let (e, m) = (log.peek().map(|e| unix_secs(e.id)), moves.peek().map(|m| m.at));
             let Some(at) = e.max(m).filter(|t| *t >= from) else { break };
+            let next = if e >= m { log.next().map(Row::Entry) } else { moves.next().map(Row::Move) };
+            let Some(row) = next.filter(|r| self.shows_row(r)) else { continue };
             let d = crate::local(at).0;
             if day.replace(d) != Some(d) {
                 out.push(Row::Day(at));
             }
-            out.extend(if e >= m { log.next().map(Row::Entry) } else { moves.next().map(Row::Move) });
+            out.push(row);
         }
         out
+    }
+
+    fn high(&self, scale: f32) -> i32 {
+        self.rows().iter().map(|r| r.high(scale)).sum()
     }
 
     /// Takes in what happened. Says whether that shows. `now` is when it was heard, and
@@ -270,6 +375,10 @@ impl ModView {
                 if self.out.iter().any(|o| o.0 == u) {
                     return self.person.is_some();
                 }
+                // Those who joined before them move up a place.
+                if self.moves.iter().any(|m| m.who.id == u && m.what == What::Came) {
+                    self.read = self.read.saturating_sub(1);
+                }
                 let who = self.moves.iter().find(|m| m.who.id == u && !m.who.username.is_empty());
                 let who = who.map_or(User { id: u, ..Default::default() }, |m| m.who.clone());
                 self.add(Move { who, at: now, what: What::Went });
@@ -293,6 +402,9 @@ impl ModView {
                         r.add(past);
                     }
                 }
+                if self.only.is_some_and(|u| u != e.user_id) {
+                    return self.person.is_some();
+                }
                 if !self.log.get_or_insert_with(Log::default).happened(*e) {
                     return false;
                 }
@@ -310,6 +422,11 @@ impl Data {
     pub fn moderates(&self, g: Id) -> bool {
         g != 0 && self.guild(g).is_some() && (self.judges(g) || self.can(g, admin::AUDIT))
     }
+
+    /// Whether so many are in a server that Fluxer doesn't say who joins.
+    fn crowded(&self, g: Id) -> bool {
+        self.guild(g).is_some_and(|g| g.count.map_or(g.large, |c| c.1 > CROWD))
+    }
 }
 
 impl App {
@@ -324,7 +441,7 @@ impl App {
 
     pub fn moderate(&mut self, d: Do) {
         match d {
-            Do::Key if self.mod_open() && self.keyboard_in(&self.area_right).is_none() => {
+            Do::Key if self.mod_open() && (self.popup.is_some() || !self.mod_keyed) => {
                 if self.popup.is_none() && !self.area_right.empty() {
                     self.mod_focus();
                 }
@@ -352,6 +469,7 @@ impl App {
                 }
                 v.person = Some(Box::new(Person { user: u, ..Default::default() }));
                 self.mod_person();
+                self.mod_keyed = true;
                 if self.keyboard.is_some() {
                     self.mod_focus();
                 }
@@ -364,7 +482,34 @@ impl App {
                     self.mod_focus();
                 }
             }
-            Do::Older => self.mod_fetch(true),
+            Do::Older => {
+                self.mod_goal();
+                self.mod_fetch(true);
+            }
+            Do::Filter => self.mod_filter(),
+            Do::Only(u) => self.mod_only(Some(u)),
+            Do::All if self.modview.as_ref().is_some_and(|v| v.only.is_some()) => self.mod_only(None),
+            Do::Hide(_) | Do::All => {
+                (self.popup, self.under) = (None, None);
+                let Some(g) = self.modview.as_ref().map(|v| v.guild) else { return };
+                let hidden = self.cfg.mod_hidden.entry(g).or_default();
+                match d {
+                    Do::Hide(u) if hidden.contains(&u) => hidden.retain(|h| *h != u),
+                    Do::Hide(u) => hidden.push(u),
+                    _ => hidden.clear(),
+                }
+                let new = hidden.clone();
+                self.cfg.mod_hidden.retain(|_, v| !v.is_empty());
+                self.cfg.save();
+                if let Some(v) = &mut self.modview {
+                    (v.hidden, v.scroll) = (new, 0.0);
+                    if matches!(d, Do::Hide(u) if v.only == Some(u)) {
+                        self.mod_only(None);
+                    }
+                }
+                self.mod_goal();
+                self.mod_fill();
+            }
             Do::Again => self.mod_fetch(false),
             Do::Past => self.mod_past(),
             Do::Said => self.mod_said(),
@@ -401,12 +546,13 @@ impl App {
     pub fn mod_close(&mut self) {
         self.cfg.mod_view = false;
         self.cfg.save();
-        self.modview = None;
+        (self.modview, self.mod_keyed) = (None, false);
         self.net.want_live(false);
     }
 
     /// Puts the keyboard on its first button.
     fn mod_focus(&mut self) {
+        self.mod_keyed = true;
         let back = self.modview.as_ref().is_some_and(|v| v.person.is_some());
         self.keyboard_at(&act(if back { Do::Feed } else { Do::Toggle }));
     }
@@ -437,9 +583,13 @@ impl App {
             (v.renewed, v.waits) = (true, true);
             self.net.renew();
         }
+        if v.hidden.is_empty() {
+            v.hidden = self.cfg.mod_hidden.get(&g).cloned().unwrap_or_default();
+        }
         if v.stale && !v.waits {
             v.stale = false;
             let someone = v.person.is_some();
+            self.mod_goal();
             self.mod_fetch(false);
             if someone {
                 self.mod_person();
@@ -453,16 +603,131 @@ impl App {
         let (a, b) = v.ends();
         // Only what ends first has to go on.
         let log = self.d.can(guild, admin::AUDIT) && (!older || a.is_some() && a >= b);
-        let joins = self.d.judges(guild) && (!older || b.is_some() && b >= a);
+        let only = v.only;
+        let joins = only.is_none() && self.d.judges(guild) && (!older || b.is_some() && b >= a);
         let before = v.log.as_ref().filter(|_| older).and_then(|l| l.entries().last()).map(|e| e.id);
         let skip = if older { v.read } else { 0 };
         (v.busy, v.error) = (true, None);
+        if !older {
+            v.asked = Some(Instant::now());
+        }
         self.net.side(move |h| {
-            let log = log.then(|| Log::page(h, guild, before));
+            let log = log.then(|| Log::page(h, guild, before, only));
             let joins = joins.then(|| judge::joined(h, guild, skip));
-            Some(Ev::Mods(Box::new(Got::Feed { guild, older, log, joins })))
+            Some(Ev::Mods(Box::new(Got::Feed { guild, only, older, log, joins })))
         });
         self.all();
+    }
+
+    /// How many lines to look for, where someone's are left out.
+    fn mod_goal(&mut self) {
+        if let Some(v) = &mut self.modview {
+            (v.goal, v.hops) = (if v.hidden.is_empty() { 0 } else { v.rows().len() + 10 }, 0);
+        }
+    }
+
+    /// Reads on while almost nothing of what came is shown.
+    fn mod_fill(&mut self) {
+        let Some(v) = &mut self.modview else { return };
+        let thin = v.only.is_none() && v.rows().len() < v.goal && v.ends() != (None, None);
+        if thin && v.hops < 5 && !v.busy && !v.cut && v.error.is_none() {
+            v.hops += 1;
+            self.mod_fetch(true);
+        }
+    }
+
+    /// When to look up who joined, in a server where Fluxer doesn't say so.
+    pub fn mod_wake(&self) -> Option<Instant> {
+        let v = self.modview.as_ref()?;
+        let seen = self.screen == Screen::Main && !self.voice.hidden && self.offline.is_none() && self.mod_open();
+        let wanted = seen && v.guild == self.guild_of(self.chan) && v.only.is_none() && !v.busy && !v.looking;
+        if !wanted || !self.d.crowded(v.guild) || !self.d.judges(v.guild) {
+            return None;
+        }
+        Some(v.asked? + EVERY * 2u32.pow(v.failed.min(4)))
+    }
+
+    pub fn mod_tick(&mut self, now: Instant) {
+        if self.mod_wake().is_none_or(|t| t > now) {
+            return;
+        }
+        let Some(v) = &mut self.modview else { return };
+        let guild = v.guild;
+        (v.asked, v.looking) = (Some(now), true);
+        self.net.side(move |h| {
+            let joins = judge::joined(h, guild, 0);
+            Some(Ev::Mods(Box::new(Got::Joins { guild, joins })))
+        });
+    }
+
+    /// Lets the tests not wait for that.
+    pub fn mod_hurry(&mut self) {
+        if let Some(v) = &mut self.modview {
+            v.asked = v.asked.and_then(|t| t.checked_sub(EVERY));
+        }
+    }
+
+    /// Whoever left can't be asked for as a member any more, but still has a name.
+    fn mod_names(&mut self) {
+        let Some(v) = &mut self.modview else { return };
+        let guild = v.guild;
+        let mut who = std::mem::take(&mut v.nameless);
+        who.retain(|u| *u != 0 && v.named.insert(*u));
+        if !who.is_empty() {
+            self.net.side(move |h| {
+                let users = who.iter().filter_map(|u| h.get::<User>(&format!("/users/{u}")).ok()).collect();
+                Some(Ev::Mods(Box::new(Got::Names { guild, users })))
+            });
+        }
+    }
+
+    /// Shows what one person did, or everyone again. Fluxer looks for that itself, so it
+    /// goes back as far as the log does.
+    fn mod_only(&mut self, only: Option<Id>) {
+        (self.popup, self.under) = (None, None);
+        let Some(v) = &mut self.modview else { return };
+        (v.only, v.log, v.person, v.scroll) = (only, None, None, 0.0);
+        (v.stale, v.error, v.cut) = (true, None, v.moves.len() >= MOST);
+    }
+
+    /// Offers everyone who did something, the busiest first.
+    fn mod_filter(&mut self) {
+        let Some(v) = &self.modview else { return };
+        let mut who: Vec<(usize, Id)> = v.hidden.iter().map(|u| (0, *u)).collect();
+        for e in v.log.iter().flat_map(|l| l.entries()).filter(|e| e.user_id != 0) {
+            match who.iter_mut().find(|w| w.1 == e.user_id) {
+                Some(w) => w.0 += 1,
+                None => who.push((1, e.user_id)),
+            }
+        }
+        who.sort_by_key(|w| std::cmp::Reverse(w.0));
+        // Whoever is left out has to be there to be let in again.
+        let (off, mut on): (Vec<_>, Vec<_>) = who.into_iter().partition(|w| v.hidden.contains(&w.1));
+        on.truncate(12);
+        let mut items = Vec::new();
+        if v.only.is_some() || !v.hidden.is_empty() {
+            items.extend([("Show everyone".to_string(), act(Do::All)), admin::gap()]);
+        }
+        for (_, u) in on.into_iter().chain(off) {
+            let name = self.mod_name(v, u);
+            let out = v.hidden.contains(&u);
+            let line = if out { format!("{name} (hidden)") } else { name.clone() };
+            let hide = format!("{} what {name} does", if out { "Show" } else { "Hide" });
+            let both = vec![(format!("Only what {name} does"), act(Do::Only(u))), (hide, act(Do::Hide(u)))];
+            items.push((line, Act::More(both)));
+        }
+        if items.is_empty() {
+            return self.say("Nobody has done anything here yet.");
+        }
+        let (x, y) = self.mouse;
+        self.over(Popup::Menu { x, y, items });
+    }
+
+    /// What the filter offers for someone, while this is open.
+    pub fn mod_items(&self, u: Id) -> Vec<(String, Act)> {
+        let Some(v) = self.modview.as_ref().filter(|_| self.mod_open()) else { return vec![] };
+        let hide = if v.hidden.contains(&u) { "Show what they do" } else { "Hide what they do" };
+        vec![("Only what they do".into(), act(Do::Only(u))), (hide.into(), act(Do::Hide(u)))]
     }
 
     /// Asks for everything about the person that is shown.
@@ -518,8 +783,40 @@ impl App {
         let Some(v) = &mut self.modview else { return };
         let mut unknown: Vec<Id> = Vec::new();
         match g {
-            Got::Feed { guild, older, log, joins } => {
+            Got::Joins { guild, joins } => {
                 if v.guild != guild {
+                    return;
+                }
+                v.looking = false;
+                let Ok(j) = joins else {
+                    v.failed += 1;
+                    return;
+                };
+                v.failed = 0;
+                let new: Vec<Id> = j.list.iter().map(|u| u.0.id).collect();
+                let (size, old) = (self.scale, v.high(self.scale));
+                if !v.fresh(j) {
+                    return;
+                }
+                if v.scroll > 0.0 {
+                    v.scroll += (v.high(size) - old).max(0) as f32;
+                }
+                unknown.extend(new);
+            }
+            Got::Names { guild, users } => {
+                if v.guild != guild {
+                    return;
+                }
+                for u in users.into_iter().filter(|u| !u.username.is_empty()) {
+                    for m in v.moves.iter_mut().filter(|m| m.who.id == u.id && m.who.username.is_empty()) {
+                        m.who = u.clone();
+                    }
+                    v.log.get_or_insert_with(Log::default).meet(u);
+                }
+            }
+            Got::Feed { guild, only, older, log, joins } => {
+                // The filter was changed while this was on its way.
+                if v.guild != guild || v.only != only {
                     return;
                 }
                 v.busy = false;
@@ -595,6 +892,7 @@ impl App {
                 self.want_member(self.modview.as_ref().map_or(0, |v| v.guild), u);
             }
         }
+        self.mod_fill();
         self.dirty = self.dirty.union(&self.area_right);
     }
 
@@ -614,15 +912,13 @@ impl App {
             News::Ban(_, u, _) => unknown.push(*u),
             News::Logged(_, e) => unknown.extend([Some(e.user_id), e.about()].into_iter().flatten()),
         }
-        let size = self.scale;
-        let high = |v: &ModView| v.rows().iter().map(|r| r.high(size)).sum::<i32>();
-        let old = high(v);
+        let (size, old) = (self.scale, v.high(self.scale));
         if !v.hear(n, self.d.can(guild, admin::AUDIT), crate::now()) {
             return;
         }
         // Nothing moves for someone who reads further down.
         if v.scroll > 0.0 {
-            v.scroll += (high(v) - old).max(0) as f32;
+            v.scroll += (v.high(size) - old).max(0) as f32;
         }
         if let Some(m) = new {
             self.meet(guild, m);
@@ -656,24 +952,84 @@ impl App {
         self.dirty = self.dirty.union(&self.area_right);
     }
 
-    /// While the keyboard is in the mod view, single letters act on the person there. Each
-    /// still opens the window or the question that a click would.
-    pub fn mod_key(&mut self, e: &KeyIn) -> bool {
-        if e.ctrl || e.alt || !matches!(e.k, K::Char | K::Back) || self.popup.is_some() || !self.mod_open() {
-            return false;
+    /// Gives it the keys, or gives them back to the message box.
+    pub fn mod_keys(&mut self, on: bool) {
+        if self.mod_keyed != on {
+            self.mod_keyed = on;
+            self.all();
         }
-        let Some(r) = self.keyboard_in(&self.area_right) else { return false };
-        let Some(v) = &self.modview else { return false };
-        let (guild, card) = (v.guild, v.person.as_ref().map(|p| p.user));
-        if e.k == K::Back {
-            card.is_some().then(|| self.act(act(Do::Feed)));
-            return card.is_some();
+    }
+
+    /// Something was clicked. What stands above everything doesn't change where keys go.
+    pub fn mod_point(&mut self) {
+        if self.popup.is_none() {
+            let (x, y) = self.mouse;
+            self.mod_keys(self.area_right.contains(x, y) && self.mod_open());
+        }
+    }
+
+    /// Whether keys go there right now.
+    pub fn mod_held(&self) -> bool {
+        self.mod_keyed && self.popup.is_none() && !self.area_right.empty() && self.mod_open()
+    }
+
+    /// Who its letters are for, if they go there.
+    pub fn mod_aim(&self) -> Option<Id> {
+        if !self.mod_held() {
+            return None;
         }
         let row = match self.keyboard_hit().map(|h| &h.act) {
             Some(Act::Mod(Do::Show(u, _))) => Some(*u),
             _ => None,
         };
-        let Some(user) = row.or(card).filter(|u| *u != 0) else { return false };
+        let card = || self.modview.as_ref()?.person.as_ref().map(|p| p.user);
+        row.or_else(card).filter(|u| *u != 0)
+    }
+
+    /// While the keys go to the mod view, single letters act on the person there. Each
+    /// still opens the window or the question that a click would. Any other letter is the
+    /// start of a message.
+    pub fn mod_key(&mut self, e: &KeyIn) -> bool {
+        if self.popup.is_none() && !self.mod_open() {
+            // Something else is there now, and they don't come back with it.
+            self.mod_keyed = false;
+        }
+        if !self.mod_held() {
+            return false;
+        }
+        match e.k {
+            K::Esc if self.picking() || self.comp.is_some() || self.watch_fills() => return false,
+            K::Esc => {
+                self.keyboard_end();
+                self.mod_keys(false);
+                return true;
+            }
+            // From where the pointer was left there is no way to go. It begins at the top.
+            K::Tab | K::Up | K::Down | K::Left | K::Right if self.keyboard_in(&self.area_right).is_none() => {
+                self.mod_focus();
+                return true;
+            }
+            K::Tab | K::Up | K::Down | K::Left | K::Right | K::PgUp | K::PgDn => return false,
+            K::Enter if self.keyboard_in(&self.area_right).is_some() => return false,
+            _ => {}
+        }
+        let used = !e.ctrl && !e.alt && self.mod_letter(e);
+        if !used {
+            self.mod_keys(false);
+        }
+        used
+    }
+
+    fn mod_letter(&mut self, e: &KeyIn) -> bool {
+        let Some(v) = &self.modview else { return false };
+        let (guild, card) = (v.guild, v.person.is_some());
+        if e.k == K::Back && card {
+            self.act(act(Do::Feed));
+            return true;
+        }
+        let Some(user) = self.mod_aim().filter(|_| e.k == K::Char) else { return false };
+        let head = Rect::new(self.area_right.x + self.px(12.0), self.area_right.y, 0, self.px(48.0));
+        let r = self.keyboard_in(&self.area_right).unwrap_or(head);
         let deed = match e.text.to_lowercase().as_str() {
             "t" => Some((Deed::Quiet, "time out")),
             "k" => Some((Deed::Kick, "kick")),
@@ -693,6 +1049,17 @@ impl App {
         }
         self.mouse = mouse;
         true
+    }
+
+    /// Where keys go, in words, for the tests.
+    pub fn mod_keys_words(&self) -> String {
+        let to = match (self.mod_held(), self.mod_aim()) {
+            _ if self.popup.is_some() => "a window".into(),
+            (true, Some(u)) => self.d.user_name(u, self.guild_of(self.chan)),
+            (true, None) => "nobody".into(),
+            _ => "the text".into(),
+        };
+        format!("for {to}, wrote {:?}", self.ed_string())
     }
 
     /// What it shows, in words, for the tests.
@@ -777,10 +1144,42 @@ impl App {
             }
             v.person = Some(p);
         } else {
+            let h = self.filter_view(cv, view, &v);
+            let view = Rect::new(view.x, view.y + h, view.w, view.h - h);
+            cv.clip = view.intersect(&old);
             self.feed_view(cv, view, &mut v);
         }
         cv.clip = old;
         self.modview = Some(v);
+        self.mod_names();
+    }
+
+    /// Says what is left out, above the list. Gives how high that is.
+    fn filter_view(&mut self, cv: &mut Canvas, view: Rect, v: &ModView) -> i32 {
+        let c = self.theme.colors.clone();
+        let (h, k, pad) = (self.px(40.0), self.px(26.0), self.px(12.0));
+        let mut right = view.right() - pad;
+        let on = v.only.is_some() || !v.hidden.is_empty();
+        let more = if on { Some(("Show all", Do::All)) } else { None };
+        for (s, d) in [Some(("Filter", Do::Filter)), more].into_iter().flatten() {
+            let w = self.tw(s, Face::Ui) + self.px(18.0);
+            right -= w;
+            self.button(cv, Rect::new(right, view.y + (h - k) / 2, w, k), s, act(d), false);
+            right -= self.px(6.0);
+        }
+        let s = match (v.only, &v.hidden[..]) {
+            (Some(u), _) => format!("Only {}", self.mod_name(v, u)),
+            (None, [u]) => format!("Without {}", self.mod_name(v, *u)),
+            (None, [u, rest @ ..]) => format!("Without {} and {} more", self.mod_name(v, *u), rest.len()),
+            (None, []) if self.d.crowded(v.guild) && self.d.judges(v.guild) => {
+                format!("Joins are looked up every {} s", EVERY.as_secs())
+            }
+            (None, []) => "Everyone".into(),
+        };
+        let x = view.x + pad;
+        let col = if on { c.accent } else { c.muted };
+        self.txt(cv, &self.veil(&s), x, view.y + h / 2, right - x, Face::Small, col);
+        h
     }
 
     fn feed_view(&mut self, cv: &mut Canvas, view: Rect, v: &mut ModView) {
@@ -795,6 +1194,7 @@ impl App {
             None if v.cut => ("The rest is in the server settings, under Log.".into(), None),
             None if older => (String::new(), Some("Show older")),
             None if v.indexing => ("Fluxer is still going through the members.".into(), None),
+            None if v.only.is_some() && v.rows().is_empty() => ("Nothing of theirs is in the log.".into(), None),
             None if self.d.can(v.guild, admin::AUDIT) => ("Fluxer keeps 45 days of the log.".into(), None),
             None => ("You can't see the log here, only who joins and leaves.".into(), None),
         };
@@ -802,6 +1202,7 @@ impl App {
         let all = rows.iter().map(|r| r.high(size)).sum::<i32>() + self.px(64.0);
         let scroll = v.scroll.min((all - view.h).max(0) as f32);
         let mut y = view.y - scroll as i32;
+        let mut nameless = Vec::new();
         for row in rows {
             let h = row.high(size);
             let r = Rect::new(view.x + self.px(6.0), y, view.w - self.px(12.0), h);
@@ -822,11 +1223,15 @@ impl App {
                     let Some(l) = &v.log else { continue };
                     let (text, sub) = self.log_words(v.guild, l, e);
                     let col = if e.out() { c.danger } else { c.muted };
+                    nameless.extend(e.about().filter(|u| e.gone() && self.mod_user(v, *u).username.is_empty()));
                     (e.about().unwrap_or(e.user_id), e.user_id, text, sub, col, e.id)
                 }
                 Row::Move(m) => {
                     let (mut sub, mut col) = (crate::clock(m.at), c.muted);
                     let made = unix_secs(m.who.id);
+                    if self.mod_user(v, m.who.id).username.is_empty() {
+                        nameless.push(m.who.id);
+                    }
                     if m.what == What::Came && crate::now() - made < YOUNG {
                         sub += &format!(", account made {}", ago(made));
                         col = c.accent;
@@ -857,7 +1262,7 @@ impl App {
             let b = Rect::new(r.x, y + up, r.w, self.px(32.0));
             self.pen_button(cv, b, view, s, act(if older { Do::Older } else { Do::Again }));
         }
-        v.scroll = scroll;
+        (v.scroll, v.nameless) = (scroll, nameless);
     }
 
     /// A button that is cut off at the edge of a list.
@@ -1001,7 +1406,7 @@ impl App {
         }
 
         // What can be done.
-        let keys = self.keyboard_in(&self.area_right).is_some();
+        let keys = self.mod_keyed;
         let mut acts: Vec<(String, Color, Option<Act>)> = Vec::new();
         for (s, a) in self.deed_items(g, u) {
             // Whoever isn't here can only be kept out.
@@ -1239,5 +1644,86 @@ mod tests {
         assert!(v.hear(News::Went(9, 5), true, NOW + 1));
         assert_eq!(joined(&v), Some(None));
         assert_eq!(v.person.as_ref().unwrap().record.as_ref().unwrap().past[0].what, "banned");
+    }
+
+    fn by(who: Id, mut e: Entry) -> Entry {
+        e.user_id = who;
+        e
+    }
+
+    #[test]
+    fn who_joined_is_looked_up_without_forgetting_the_rest() {
+        let mut v = ModView::new(9);
+        v.take(joins(&[(3, NOW - 10), (2, NOW - 500)], 900), false);
+        v.take(joins(&[(1, NOW - 9000)], 900), true);
+        // The same once more isn't news.
+        assert!(!v.fresh(joins(&[(3, NOW - 10), (2, NOW - 500)], 900)));
+        assert!(v.fresh(joins(&[(4, NOW), (3, NOW - 10)], 901)));
+        assert_eq!(shown(&v), ["4 Came", "3 Came", "2 Came", "1 Came"]);
+        assert_eq!(v.read, 4);
+        // Whoever left isn't found any more, so the next page begins one earlier.
+        v.hear(News::Went(9, 2), true, NOW + 1);
+        assert_eq!(v.read, 3);
+        // More came than fit on a page. What is between isn't known, so that is where it ends.
+        assert!(v.fresh(joins(&[(8, NOW + 90), (7, NOW + 80)], 960)));
+        assert_eq!((shown(&v), v.read), (vec!["8 Came".into(), "7 Came".into()], 2));
+    }
+
+    #[test]
+    fn a_filter_goes_by_who_did_it() {
+        let mut v = ModView::new(9);
+        v.log = Some(log(vec![by(1, entry(NOW, 22, 5)), by(2, entry(NOW - 1, 20, 1)), by(1, entry(NOW - 2, 20, 6))]));
+        v.take(joins(&[(3, NOW - 3), (2, NOW - 4)], 900), false);
+        v.hear(News::Ban(9, 7, true), false, NOW + 1);
+        assert_eq!(shown(&v), ["7 Banned", "22", "20", "20", "3 Came", "2 Came"]);
+        v.hidden = vec![1];
+        assert_eq!(shown(&v), ["7 Banned", "20", "3 Came", "2 Came"]);
+        assert!(matches!(v.rows()[0], Row::Day(_)));
+        // One person alone is shown even if they are left out otherwise.
+        v.only = Some(1);
+        assert_eq!(shown(&v), ["22", "20"]);
+        v.only = Some(2);
+        assert_eq!(shown(&v), ["20", "2 Came"]);
+        // Older joins of others don't hold it up, and what others do isn't kept.
+        assert_eq!(v.ends(), (None, None));
+        v.hear(News::Logged(9, Box::new(by(1, entry(NOW + 5, 22, 8)))), true, NOW + 5);
+        v.hear(News::Logged(9, Box::new(by(2, entry(NOW + 6, 22, 8)))), true, NOW + 6);
+        assert_eq!(v.log.as_ref().unwrap().entries().len(), 4);
+        assert_eq!(shown(&v)[0], "22");
+    }
+
+    #[test]
+    fn joins_are_looked_up_only_where_and_while_that_is_needed() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.0);
+        (a.offline, a.focused, a.screen) = (None, true, Screen::Main);
+        a.d.me.id = 1;
+        a.d.guilds.push(Guild { id: 9, owner: 1, ..Default::default() });
+        a.d.channels.insert(5, Channel { id: 5, guild_id: 9, ..Default::default() });
+        (a.chan, a.cfg.mod_view) = (5, true);
+        let now = Instant::now();
+        assert!(a.mod_wake().is_none());
+        a.modview = Some(ModView { asked: Some(now), ..ModView::new(9) });
+        // Fluxer tells it in a small one.
+        a.d.guilds[0].count = Some((3, CROWD));
+        assert!(a.mod_wake().is_none());
+        a.d.guilds[0].count = Some((3, CROWD + 1));
+        assert_eq!(a.mod_wake(), Some(now + EVERY));
+        a.voice.hidden = true;
+        assert!(a.mod_wake().is_none());
+        a.voice.hidden = false;
+        a.mod_tick(now + EVERY / 2);
+        assert_eq!(a.mod_wake(), Some(now + EVERY));
+        // One at a time, and less often while it fails.
+        a.mod_tick(now + EVERY);
+        assert!(a.mod_wake().is_none());
+        a.mod_got(Got::Joins { guild: 9, joins: Err("no".into()) });
+        assert_eq!(a.mod_wake(), Some(now + EVERY * 3));
+        a.mod_got(Got::Joins { guild: 9, joins: Ok(joins(&[(3, NOW)], 1)) });
+        assert_eq!(a.mod_wake(), Some(now + EVERY * 2));
+        a.modview.as_mut().unwrap().only = Some(3);
+        assert!(a.mod_wake().is_none());
+        a.modview = None;
+        assert!(a.mod_wake().is_none());
     }
 }

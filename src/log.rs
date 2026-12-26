@@ -150,6 +150,11 @@ impl Entry {
         matches!(self.kind, 20 | 22)
     }
 
+    /// Whether it is about someone who isn't in the server because of it.
+    pub fn gone(&self) -> bool {
+        self.out() || self.kind == 23
+    }
+
     /// The change of a timeout, if there was one, and when it ends now.
     fn quiet(&self) -> Option<Option<&str>> {
         let c = self.changes.iter().find(|c| self.kind == 24 && c.key == QUIET)?;
@@ -177,10 +182,11 @@ impl Entry {
 const QUIET: &str = "communication_disabled_until";
 
 impl Log {
-    /// Asks for the entries before one, or for the newest.
-    pub fn page(h: &crate::net::Http, guild: Id, before: Option<Id>) -> Result<Log, String> {
+    /// Asks for the entries before one, or for the newest, of everyone or of one person.
+    pub fn page(h: &crate::net::Http, guild: Id, before: Option<Id>, by: Option<Id>) -> Result<Log, String> {
         let before = before.map_or(String::new(), |i| format!("&before={i}"));
-        let mut l = h.get::<Log>(&format!("/guilds/{guild}/audit-logs?limit={PAGE}{before}"))?;
+        let by = by.map_or(String::new(), |u| format!("&user_id={u}"));
+        let mut l = h.get::<Log>(&format!("/guilds/{guild}/audit-logs?limit={PAGE}{by}{before}"))?;
         l.more = l.audit_log_entries.len() >= PAGE;
         Ok(l)
     }
@@ -191,6 +197,13 @@ impl Log {
 
     pub fn users(&self) -> &[User] {
         &self.users
+    }
+
+    /// Learns the name of someone it is about.
+    pub fn meet(&mut self, u: User) {
+        if !self.users.iter().any(|x| x.id == u.id) {
+            self.users.push(u);
+        }
     }
 
     pub fn more(&self) -> bool {

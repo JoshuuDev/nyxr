@@ -8,7 +8,7 @@ Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
 "!film" brings a film from another site, and a page with one, "!stir" has people
-come, leave and be banned.
+come, leave and be banned, "!crowd" has strangers come and leave.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -469,7 +469,7 @@ def search_members(g, b):
         u = x["user"]
         new = u in RAID
         return {"id": f"{g['id']}:{u['id']}", "user_id": u["id"], "username": u["username"], "discriminator": "0001", "global_name": u.get("global_name"), "nickname": x["nick"],
-                "role_ids": x["roles"], "joined_at": int(time.time() - (600 + 30 * i if new else 86400 * (3 + i) + 3600)), "is_bot": bool(u.get("bot"))}
+                "role_ids": x["roles"], "joined_at": int(LATE.get(u["id"]) or BEGAN - (600 + 30 * i if new else 86400 * (3 + i) + 3600)), "is_bot": bool(u.get("bot"))}
     young = b.get("user_created_at_gte")
     v = [x for x in g["members"] if (b.get("query") or "").lower() in (x["user"]["username"] + (x["nick"] or "")).lower() and (not young or x["user"] in RAID)]
     v = sorted((one(i, x) for i, x in enumerate(v)), key=lambda m: -m["joined_at"])
@@ -513,8 +513,22 @@ def noted(g, kind, target, reason="", changes=(), by=None):
     emit("GUILD_AUDIT_LOG_ENTRY_CREATE", {"guild_id": g["id"], **e, **({"changes": list(changes)} if changes else {})})
 
 
+# Who joined since this began, by when. Fluxer finds them, but doesn't say that they came.
+LATE, BEGAN = {}, time.time()
+STRANGER = {**user(0, "wanderer"), "id": snow(86400 * 900)}
+
+
+def crowd(g):
+    """In a server of this size only bots are told who joins, but everyone who leaves."""
+    new = {**user(0, "late_comer"), "id": snow(86400 * 400)}
+    LATE[new["id"]] = time.time()
+    g["members"].append({"user": new, "nick": None, "roles": [], "joined_at": iso()})
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": STRANGER["id"]}})
+
+
 def stir(g):
-    """Someone new joins, one leaves, one is banned and one only kicked."""
+    """Someone new joins, one leaves, one is banned and one only kicked. The new one is
+    someone you have written with, or this wouldn't be told in a server of this size."""
     new = {**user(0, "brand_new"), "id": snow(3600)}
     emit("GUILD_MEMBER_ADD", {"guild_id": g["id"], "user": new, "nick": None, "roles": [], "joined_at": iso(), "communication_disabled_until": None})
     emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1007"}})
@@ -891,6 +905,8 @@ class H(BaseHTTPRequestHandler):
                 import mock_audio
                 for item in mock_audio.messages(BASE, snow, message, m[1], USERS):
                     self.post(item)
+            if text == "!crowd":
+                threading.Timer(.2, lambda: crowd(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!links":
@@ -1007,6 +1023,10 @@ class H(BaseHTTPRequestHandler):
                     (ME if k in ("avatar", "global_name") else MINE)[k] = v
                 emit("USER_UPDATE", {**ME, **MINE, "email": "you@example.org"})
             return self.out({**ME, **MINE, "email": "you@example.org"})
+        if m := re.fullmatch(r"/users/(\d+)", path):
+            LOG.append(["GET", path, q])
+            u = next((u for u in [STRANGER, *USERS] if u["id"] == m[1]), None)
+            return self.out(u) if u else self.out({"code": "UNKNOWN_USER", "message": "Unknown user"}, 404)
         if m := re.fullmatch(r"/users/(\d+)/profile", path):
             u = next((u for u in USERS if u["id"] == m[1]), None)
             if not u:

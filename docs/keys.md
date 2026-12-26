@@ -10,7 +10,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Ctrl+F | Search messages. Filters such as `from:@me`, `has:` and `during:` are offered as you type |
 | Ctrl+Shift+U | Show or hide the member list |
 | Ctrl+Shift+L | Mod view, in servers where you can moderate. Again to close it |
-| T, K, B, D | In the mod view: time out, kick or ban this person, or delete what they wrote here. Each asks first |
+| T, K, B, D | In the mod view, after clicking someone there: time out, kick or ban them, or delete what they wrote here. Each asks first. Esc, or any other letter, goes back to the text box |
 | Ctrl+Shift+M | Mute or unmute yourself in a call |
 | Ctrl+Shift+D | Deafen: hear nobody and be muted |
 | Right Ctrl, held | Speak, with push to talk on. Pick another key in Settings, Voice |

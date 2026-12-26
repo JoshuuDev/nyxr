@@ -1368,7 +1368,7 @@ impl App {
         }
         let typing = !self.search.as_ref().is_some_and(|s| s.focus)
             && !self.forum.as_ref().is_some_and(|f| f.id == self.chan && f.in_title);
-        let caret = self.focused && self.popup.is_none() && typing;
+        let caret = self.focused && self.popup.is_none() && typing && !self.mod_held();
         let ed = std::mem::replace(&mut self.ed, Editor::new(Buffer::new_empty(Metrics::new(14.0, 20.0))));
         self.draw_editor(cv, &ed, (ex, vis.y - off), caret);
         self.ed = ed;

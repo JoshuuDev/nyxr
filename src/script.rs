@@ -17,6 +17,7 @@
 //! voice-settings NAME (as they are saved, and how loud the microphone is that is being tried),
 //! tiles NAME (fill the grid with test pictures), hidden 0|1 (show or hide the window), feeds NAME (requested layers),
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
+//! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
 use crate::app::{App, Config, KeyIn, Screen, K};
@@ -66,6 +67,7 @@ pub fn run(path: &str) {
             "size" => a.resize(n[0], n[1], n.get(2).map_or(1.0, |s| *s as f32 / 100.0)),
             "wait" => wait = n[0] as u64,
             "move" => drop(a.pointer(n[0], n[1])),
+            "keys" => println!("log keys {arg}: {}", a.mod_keys_words()),
             "click" | "right" => {
                 a.pointer(n[0], n[1]);
                 paint(&mut a, &mut buf);
@@ -355,6 +357,7 @@ pub fn run(path: &str) {
             }
             "where" => println!("log where {arg}: {}", a.d.chan_name(a.chan)),
             "mods" => println!("log mods {arg}: {}", a.mod_words()),
+            "joins" => a.mod_hurry(),
             "hidden" => a.video_hidden(n[0] != 0),
             "feeds" => {
                 let wanted = a.watch.as_ref().unwrap().wanted();

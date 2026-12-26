@@ -78,6 +78,14 @@ EXPECT = {
                 r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
                 r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
                 r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+    # Fluxer didn't say that someone joined, and only gave the number of whoever left.
+    "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
+              r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',
+              r'log mods hidden: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods restarted: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods shown: (.*; )?Theo ', r'log mods from a menu: Mira [^;]+(; Mira [^;]+)+$'],
+    # Moving the pointer doesn't take the keys away, and a message is never taken for one.
+    "modview-keys": [r'log keys unopened: for the text, wrote ""', r'log keys clicked: for Juniper, wrote ""', r'log keys moved: for Juniper, wrote ""', r'log keys quiet: for a window, wrote ""', r'log keys not sent: for a window, wrote ""', r'log keys kick: for a window', r'log keys ban: for a window',
+                     r'log keys erase: for a window', r'log keys left: for Juniper, wrote ""', r'log keys in the text: for the text, wrote "tkbd"', r'log keys escaped: for the text, wrote "tkbdt"', r'log keys other: for the text, wrote "tkbdth"',
+                     r'log keys by key: for Juniper', r'log keys in the list: for nobody', r'log keys row: for (?!nobody|the text|a window)', r'log keys elsewhere: for the text', r'log mods before: Juniper was judged 3 times', r'log mods unharmed: Juniper was judged 3 times'],
     "modview-call": [r'log mods in a call: .* joined', r'log mods after it: .* joined', r'log mods closed: closed', r'log mods once more: .* joined', r'WS 4 .*"channel_id": null'],
     "me": [r'copied "1003"', r'PATCH /users/@me .*"accent_color": 16746496, "bio": "First line\\nand \*a second\* one with <:nod:5004>", "global_name": "Nyx", "pronouns": "they/them"',
            r'PATCH /users/@me .*"avatar": "data:image/png', r'PATCH /users/@me .*"banner": null', r'PATCH /users/@me/settings .*"status": "dnd"', r'WS 3 .*"status": "dnd"',
