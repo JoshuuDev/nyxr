@@ -11,12 +11,14 @@
   Show only what one person does, or leave someone out, such as a busy bot. Nothing is
   asked for while it is closed. Opening it the first time reconnects once. In servers
   with more than 250 members Fluxer doesn't say who joins, so while it is open there,
-  that is looked up every 30 seconds.
+  that is looked up every 30 seconds. It says so when that doesn't work.
 - Past actions can be read back as far as Fluxer keeps the log, 45 days.
 - Ctrl+Enter does what the window to time out, kick or ban says.
 - Voice channels have a speaker before their name in the channel list.
 - "(edited)" is smaller and no longer looks like part of the message. Rest the pointer
   on it to see when that was last.
+- Slow mode is also shown below the message box when your roles let you ignore it. It
+  says that you're immune.
 
 **Fixes**
 
@@ -24,6 +26,8 @@
   newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
 - Letting everyone write again in a channel you closed brings back exactly what was
   allowed before, not only what wasn't forbidden.
+- The members in the server settings no longer stay away until you search for someone.
+  Fluxer refuses an empty search.
 
 ## 0.5.1
 

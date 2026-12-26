@@ -13,13 +13,17 @@ use crate::text::Run;
 use crate::view::Face;
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// Beyond this many members Fluxer only tells bots who joins.
 const CROWD: u32 = 250;
 /// How often it is looked up there instead, while this is on screen.
 const EVERY: Duration = Duration::from_secs(30);
+/// When nobody joined a large server for this long, the list Fluxer keeps may be behind.
+const QUIET: i64 = 3600;
+/// For how many of the latest messages it is remembered who wrote them.
+const WROTE: usize = 2000;
 /// The most entries of the log that are kept, and the most comings and goings.
 const MOST: usize = 1000;
 /// Whoever is kicked or banned also leaves. Within this many seconds that is one thing.
@@ -60,6 +64,8 @@ pub enum Do {
 /// Something that just happened.
 pub enum News {
     Came(Id, Box<Member>),
+    /// Fluxer wrote into a channel that someone joined, and when.
+    Greeted(Id, User, i64),
     Went(Id, Id),
     /// A ban, or the end of one.
     Ban(Id, Id, bool),
@@ -161,6 +167,12 @@ pub struct ModView {
     asked: Option<Instant>,
     looking: bool,
     failed: u32,
+    /// Why that didn't work, whether it ever did, and who came last as far as it says.
+    trouble: Option<String>,
+    listed: bool,
+    newest: Option<i64>,
+    /// Messages and who wrote them, since the log doesn't say whose was deleted.
+    wrote: VecDeque<(Id, Id)>,
     /// Who is on show without a name, and whose name was asked for.
     nameless: Vec<Id>,
     named: HashSet<Id>,
@@ -261,6 +273,45 @@ impl ModView {
         self.moves.insert(at, m);
     }
 
+    /// Takes in that someone came, unless that is known: Fluxer can say it in three ways.
+    fn came(&mut self, who: User, at: i64) -> bool {
+        let same = |m: &&mut Move| m.what == What::Came && m.who.id == who.id && (m.at - at).abs() <= SAME;
+        if let Some(m) = self.moves.iter_mut().find(same) {
+            if m.who.username.is_empty() {
+                m.who = who;
+            }
+            return false;
+        }
+        self.add(Move { who, at, what: What::Came });
+        true
+    }
+
+    /// Keeps what a look at who joined says about itself. Says whether that is news.
+    fn heed(&mut self, joins: &Result<Joined, String>) -> bool {
+        let old = (self.trouble.take(), self.listed, self.indexing, self.newest);
+        match joins {
+            Ok(j) => {
+                (self.listed, self.indexing) = (true, j.indexing);
+                self.newest = self.newest.max(j.list.first().map(|l| l.1));
+            }
+            Err(e) => self.trouble = Some(e.clone()),
+        }
+        old != (self.trouble.clone(), self.listed, self.indexing, self.newest)
+    }
+
+    /// Whose message was deleted, if it was seen before that.
+    fn author(&self, e: &Entry) -> Option<Id> {
+        let id = e.message()?;
+        self.wrote.iter().rev().find(|w| w.0 == id).map(|w| w.1)
+    }
+
+    fn remember(&mut self, message: Id, author: Id) {
+        if self.wrote.len() == WROTE {
+            self.wrote.pop_front();
+        }
+        self.wrote.push_back((message, author));
+    }
+
     /// Takes in those who joined, without saying anything twice.
     fn take(&mut self, j: Joined, older: bool) {
         self.read = if older { self.read } else { 0 } + j.list.len();
@@ -270,31 +321,25 @@ impl ModView {
             self.moves.retain(|m| m.what != What::Came || m.at >= last);
         }
         self.more = !j.list.is_empty() && self.read < j.total;
-        self.indexing = j.indexing;
         for (who, at) in j.list {
-            let same = |m: &Move| m.what == What::Came && m.who.id == who.id && (m.at - at).abs() < 2;
-            if !self.moves.iter().any(same) {
-                self.add(Move { who, at, what: What::Came });
-            }
+            self.came(who, at);
         }
     }
 
     /// Takes in who joined last where that isn't told. Says whether that is news.
     fn fresh(&mut self, j: Joined) -> bool {
         let known = |v: &ModView, id: Id, at: i64| {
-            v.moves.iter().any(|m| m.what == What::Came && m.who.id == id && (m.at - at).abs() < 2)
+            v.moves.iter().any(|m| m.what == What::Came && m.who.id == id && (m.at - at).abs() <= SAME)
         };
         // More joined since then than fit on a page.
         if j.list.len() < j.total && !j.list.iter().any(|(u, at)| known(self, u.id, *at)) {
             self.take(j, false);
             return true;
         }
-        self.indexing = j.indexing;
         let mut news = false;
         for (who, at) in j.list {
-            if !known(self, who.id, at) {
+            if self.came(who, at) {
                 self.read += 1;
-                self.add(Move { who, at, what: What::Came });
                 news = true;
             }
         }
@@ -365,8 +410,16 @@ impl ModView {
                 if let Some(p) = self.person.as_mut().filter(|p| p.user == m.user.id) {
                     p.joined = Some(Some(at));
                 }
+                if !self.came(m.user, at) {
+                    return self.person.is_some();
+                }
                 self.read += 1;
-                self.add(Move { who: m.user, at, what: What::Came });
+            }
+            News::Greeted(_, who, at) => {
+                if !self.came(who, at) {
+                    return false;
+                }
+                self.read += 1;
             }
             News::Went(_, u) => {
                 if let Some(p) = self.person.as_mut().filter(|p| p.user == u) {
@@ -421,6 +474,11 @@ impl Data {
     /// Whether this account has any use for the mod view in a server.
     pub fn moderates(&self, g: Id) -> bool {
         g != 0 && self.guild(g).is_some() && (self.judges(g) || self.can(g, admin::AUDIT))
+    }
+
+    /// Whether this account may look up who joined.
+    fn lists(&self, g: Id) -> bool {
+        self.judges(g) || [admin::GUILD, admin::ROLES, admin::NICKS].iter().any(|p| self.can(g, *p))
     }
 
     /// Whether so many are in a server that Fluxer doesn't say who joins.
@@ -604,7 +662,7 @@ impl App {
         // Only what ends first has to go on.
         let log = self.d.can(guild, admin::AUDIT) && (!older || a.is_some() && a >= b);
         let only = v.only;
-        let joins = only.is_none() && self.d.judges(guild) && (!older || b.is_some() && b >= a);
+        let joins = only.is_none() && self.d.lists(guild) && (!older || b.is_some() && b >= a);
         let before = v.log.as_ref().filter(|_| older).and_then(|l| l.entries().last()).map(|e| e.id);
         let skip = if older { v.read } else { 0 };
         (v.busy, v.error) = (true, None);
@@ -629,8 +687,11 @@ impl App {
     /// Reads on while almost nothing of what came is shown.
     fn mod_fill(&mut self) {
         let Some(v) = &mut self.modview else { return };
-        let thin = v.only.is_none() && v.rows().len() < v.goal && v.ends() != (None, None);
-        if thin && v.hops < 5 && !v.busy && !v.cut && v.error.is_none() {
+        let (a, b) = v.ends();
+        let thin = v.only.is_none() && v.rows().len() < v.goal && (a, b) != (None, None);
+        // Not when it is up to the joins, and those can't be read.
+        let stuck = v.trouble.is_some() && b.is_some() && b >= a;
+        if thin && !stuck && v.hops < 5 && !v.busy && !v.cut && v.error.is_none() {
             v.hops += 1;
             self.mod_fetch(true);
         }
@@ -641,7 +702,9 @@ impl App {
         let v = self.modview.as_ref()?;
         let seen = self.screen == Screen::Main && !self.voice.hidden && self.offline.is_none() && self.mod_open();
         let wanted = seen && v.guild == self.guild_of(self.chan) && v.only.is_none() && !v.busy && !v.looking;
-        if !wanted || !self.d.crowded(v.guild) || !self.d.judges(v.guild) {
+        // What Fluxer is still making, or didn't answer, is worth another look anywhere.
+        let again = v.indexing || v.trouble.is_some();
+        if !wanted || !(self.d.crowded(v.guild) || again) || !self.d.lists(v.guild) {
             return None;
         }
         Some(v.asked? + EVERY * 2u32.pow(v.failed.min(4)))
@@ -788,6 +851,9 @@ impl App {
                     return;
                 }
                 v.looking = false;
+                if v.heed(&joins) {
+                    self.dirty = self.dirty.union(&self.area_right);
+                }
                 let Ok(j) = joins else {
                     v.failed += 1;
                     return;
@@ -838,13 +904,13 @@ impl App {
                     Some(Err(e)) => bad = Some(e),
                     None => {}
                 }
-                match joins {
-                    Some(Ok(j)) => {
-                        unknown.extend(j.list.iter().map(|u| u.0.id));
-                        v.take(j, older);
-                    }
-                    Some(Err(e)) => bad = Some(e),
-                    None => {}
+                if let Some(j) = &joins {
+                    v.heed(j);
+                }
+                // Without them the log is still worth reading.
+                if let Some(Ok(j)) = joins {
+                    unknown.extend(j.list.iter().map(|u| u.0.id));
+                    v.take(j, older);
                 }
                 v.error = bad;
             }
@@ -899,7 +965,11 @@ impl App {
     /// Takes in what Fluxer says is happening.
     pub fn mod_news(&mut self, n: News) {
         let Some(v) = &mut self.modview else { return };
-        let (News::Came(guild, _) | News::Went(guild, _) | News::Ban(guild, ..) | News::Logged(guild, _)) = &n;
+        let (News::Came(guild, _)
+        | News::Greeted(guild, ..)
+        | News::Went(guild, _)
+        | News::Ban(guild, ..)
+        | News::Logged(guild, _)) = &n;
         let guild = *guild;
         if guild != v.guild {
             return;
@@ -908,7 +978,7 @@ impl App {
         let mut new = None;
         match &n {
             News::Came(_, m) => new = Some(m.as_ref().clone()),
-            News::Went(..) => {}
+            News::Greeted(..) | News::Went(..) => {}
             News::Ban(_, u, _) => unknown.push(*u),
             News::Logged(_, e) => unknown.extend([Some(e.user_id), e.about()].into_iter().flatten()),
         }
@@ -933,10 +1003,15 @@ impl App {
 
     /// A message came. If its author is on show, it is the latest of theirs.
     pub fn mod_wrote(&mut self, m: &Message) {
-        let Some(v) = &mut self.modview else { return };
-        let Some(p) = v.person.as_mut().filter(|p| p.user == m.author.id && m.webhook_id == 0) else { return };
-        let here = self.d.channels.get(&m.channel_id).is_some_and(|c| c.guild_id == v.guild);
-        if here && p.page > 0 && !p.said.iter().any(|o| o.id == m.id) {
+        let guild = self.guild_of(m.channel_id);
+        let Some(v) = self.modview.as_mut().filter(|v| v.guild == guild && m.webhook_id == 0) else { return };
+        v.remember(m.id, m.author.id);
+        // Where Fluxer greets everyone, that is the first anyone hears of them.
+        if m.kind == 7 {
+            return self.mod_news(News::Greeted(guild, m.author.clone(), unix_secs(m.id)));
+        }
+        let Some(p) = v.person.as_mut().filter(|p| p.user == m.author.id) else { return };
+        if p.page > 0 && !p.said.iter().any(|o| o.id == m.id) {
             p.said.insert(0, m.clone());
             p.total += 1;
             self.dirty = self.dirty.union(&self.area_right);
@@ -944,8 +1019,17 @@ impl App {
     }
 
     /// Messages were deleted.
-    pub fn mod_gone(&mut self, ids: &[Id]) {
-        let Some(p) = self.modview.as_mut().and_then(|v| v.person.as_mut()) else { return };
+    pub fn mod_gone(&mut self, chan: Id, ids: &[Id]) {
+        let guild = self.guild_of(chan);
+        let Some(v) = self.modview.as_mut().filter(|v| v.guild == guild) else { return };
+        // The log is about to say that they were deleted, but not whose they were.
+        for m in self.logs.get(&chan).iter().flat_map(|l| &l.msgs).filter(|m| m.webhook_id == 0 && ids.contains(&m.id))
+        {
+            if !v.wrote.iter().any(|w| w.0 == m.id) {
+                v.remember(m.id, m.author.id);
+            }
+        }
+        let Some(p) = &mut v.person else { return };
         let n = p.said.len();
         p.said.retain(|m| !ids.contains(&m.id));
         p.total = p.total.saturating_sub((n - p.said.len()) as u32);
@@ -1071,10 +1155,13 @@ impl App {
         }
         let words = v.rows().into_iter().filter_map(|r| match r {
             Row::Day(_) => None,
-            Row::Entry(e) => Some(self.log_words(v.guild, v.log.as_ref()?, e).0),
+            Row::Entry(e) => {
+                let whose = v.author(e).map(|u| format!(" by {}", self.mod_name(v, u)));
+                Some(self.log_words(v.guild, v.log.as_ref()?, e).0 + &whose.unwrap_or_default())
+            }
             Row::Move(m) => Some(self.move_words(v, m)),
         });
-        words.collect::<Vec<_>>().join("; ")
+        self.mod_note(v).into_iter().chain(words).collect::<Vec<_>>().join("; ")
     }
 
     // ---- drawing ----
@@ -1171,7 +1258,7 @@ impl App {
             (Some(u), _) => format!("Only {}", self.mod_name(v, u)),
             (None, [u]) => format!("Without {}", self.mod_name(v, *u)),
             (None, [u, rest @ ..]) => format!("Without {} and {} more", self.mod_name(v, *u), rest.len()),
-            (None, []) if self.d.crowded(v.guild) && self.d.judges(v.guild) => {
+            (None, []) if self.d.crowded(v.guild) && self.d.lists(v.guild) => {
                 format!("Joins are looked up every {} s", EVERY.as_secs())
             }
             (None, []) => "Everyone".into(),
@@ -1179,7 +1266,40 @@ impl App {
         let x = view.x + pad;
         let col = if on { c.accent } else { c.muted };
         self.txt(cv, &self.veil(&s), x, view.y + h / 2, right - x, Face::Small, col);
-        h
+        let Some(note) = self.mod_note(v) else { return h };
+        self.txt(cv, &note, x, view.y + h + self.px(4.0), view.w - 2 * pad, Face::Small, c.muted);
+        h + self.px(18.0)
+    }
+
+    /// Why nobody seems to join, as far as anyone can tell.
+    fn mod_note(&self, v: &ModView) -> Option<String> {
+        if v.only.is_some() || v.stale || v.busy && !v.listed {
+            return None;
+        }
+        let crowded = self.d.crowded(v.guild);
+        if !self.d.lists(v.guild) {
+            return crowded.then(|| "Your roles don't let you look up who joins.".into());
+        }
+        if let Some(e) = &v.trouble {
+            return Some(format!("Can't look up who joined: {e}"));
+        }
+        if v.indexing {
+            return Some("Fluxer is still going through the members.".into());
+        }
+        let heard = v.moves.iter().find(|m| m.what == What::Came).map(|m| m.at);
+        match v.newest.max(heard) {
+            _ if !crowded => None,
+            None => Some("Fluxer lists nobody who joined.".into()),
+            Some(t) if crate::now() - t < QUIET => None,
+            Some(t) => {
+                let day = crate::day_name(t);
+                let near = matches!(day.as_str(), "today" | "yesterday");
+                Some(format!(
+                    "Last join Fluxer lists: {}",
+                    if near { format!("{day}, {}", crate::clock(t)) } else { day }
+                ))
+            }
+        }
     }
 
     fn feed_view(&mut self, cv: &mut Canvas, view: Rect, v: &mut ModView) {
@@ -1193,7 +1313,6 @@ impl App {
             None if v.busy || v.stale => ("Loading".into(), None),
             None if v.cut => ("The rest is in the server settings, under Log.".into(), None),
             None if older => (String::new(), Some("Show older")),
-            None if v.indexing => ("Fluxer is still going through the members.".into(), None),
             None if v.only.is_some() && v.rows().is_empty() => ("Nothing of theirs is in the log.".into(), None),
             None if self.d.can(v.guild, admin::AUDIT) => ("Fluxer keeps 45 days of the log.".into(), None),
             None => ("You can't see the log here, only who joins and leaves.".into(), None),
@@ -1221,10 +1340,14 @@ impl App {
                 }
                 Row::Entry(e) => {
                     let Some(l) = &v.log else { continue };
-                    let (text, sub) = self.log_words(v.guild, l, e);
+                    let (text, mut sub) = self.log_words(v.guild, l, e);
+                    let author = v.author(e);
+                    if let Some(u) = author {
+                        sub += &format!(", written by {}", self.mod_name(v, u));
+                    }
                     let col = if e.out() { c.danger } else { c.muted };
                     nameless.extend(e.about().filter(|u| e.gone() && self.mod_user(v, *u).username.is_empty()));
-                    (e.about().unwrap_or(e.user_id), e.user_id, text, sub, col, e.id)
+                    (e.about().or(author).unwrap_or(e.user_id), e.user_id, text, sub, col, e.id)
                 }
                 Row::Move(m) => {
                     let (mut sub, mut col) = (crate::clock(m.at), c.muted);
@@ -1690,6 +1813,56 @@ mod tests {
         v.hear(News::Logged(9, Box::new(by(2, entry(NOW + 6, 22, 8)))), true, NOW + 6);
         assert_eq!(v.log.as_ref().unwrap().entries().len(), 4);
         assert_eq!(shown(&v)[0], "22");
+    }
+
+    #[test]
+    fn someone_who_joins_is_said_once_however_it_is_heard() {
+        let mut v = ModView::new(9);
+        let greeted = |u: Id, at: i64| News::Greeted(9, User { id: u, username: "x".into(), ..Default::default() }, at);
+        assert!(v.hear(greeted(3, NOW), true, NOW));
+        assert!(!v.hear(greeted(3, NOW + 1), true, NOW + 1));
+        v.hear(came(3, NOW - 1), true, NOW + 1);
+        v.take(joins(&[(3, NOW - 2)], 1), false);
+        assert!(!v.fresh(joins(&[(3, NOW - 2)], 1)));
+        assert_eq!(shown(&v), ["3 Came"]);
+        // Whoever comes back later did join twice.
+        assert!(v.hear(greeted(3, NOW + 60), true, NOW + 60));
+        assert_eq!(shown(&v), ["3 Came", "3 Came"]);
+    }
+
+    #[test]
+    fn it_says_why_nobody_seems_to_join() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.0);
+        a.d.me.id = 1;
+        a.d.guilds.push(Guild { id: 9, owner: 1, count: Some((3, CROWD + 1)), ..Default::default() });
+        let mut v = ModView { stale: false, ..ModView::new(9) };
+        let said = |a: &App, v: &ModView| a.mod_note(v).unwrap_or_default();
+        v.busy = true;
+        assert_eq!(said(&a, &v), "");
+        v.busy = false;
+        assert!(v.heed(&Err("no".into())));
+        assert!(!v.heed(&Err("no".into())));
+        assert_eq!(said(&a, &v), "Can't look up who joined: no");
+        assert!(v.heed(&Ok(Joined { list: vec![], total: 0, indexing: true })));
+        assert_eq!(said(&a, &v), "Fluxer is still going through the members.");
+        assert!(v.heed(&Ok(joins(&[], 0))));
+        assert_eq!(said(&a, &v), "Fluxer lists nobody who joined.");
+        let now = crate::now();
+        v.heed(&Ok(joins(&[(3, now - 5 * 86400)], 1)));
+        assert_eq!(said(&a, &v), format!("Last join Fluxer lists: {}", crate::date(now - 5 * 86400)));
+        // Nothing is wrong once someone comes, in a small server, or with a filter.
+        v.hear(came(4, now), true, now);
+        assert_eq!(said(&a, &v), "");
+        v.moves.clear();
+        v.only = Some(4);
+        assert_eq!(said(&a, &v), "");
+        v.only = None;
+        a.d.guilds[0].count = Some((3, CROWD));
+        assert_eq!(said(&a, &v), "");
+        // Without the permission nobody can tell.
+        (a.d.guilds[0].count, a.d.guilds[0].owner) = (Some((3, CROWD + 1)), 2);
+        assert_eq!(said(&a, &v), "Your roles don't let you look up who joins.");
     }
 
     #[test]

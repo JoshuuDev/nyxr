@@ -1,0 +1,67 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+type !list making
+key enter
+wait 600
+press Mod(Toggle
+wait 1500
+mods making
+shot joins-making.png
+check making
+type !list old
+key enter
+wait 600
+joins
+wait 900
+mods old
+shot joins-old.png
+check old
+type !list broken
+key enter
+wait 600
+joins
+wait 900
+mods broken
+shot joins-broken.png
+check broken
+press Mod(Filter
+press More([("Only what Theo
+press Mod(Hide(1002
+wait 900
+mods broken and hidden
+shot joins-hidden.png
+press Mod(All
+wait 300
+type !greet
+key enter
+wait 1200
+mods greeted
+check greeted
+type !list fine
+key enter
+wait 600
+joins
+joins
+wait 900
+mods fine
+check fine
+type !erase
+key enter
+wait 1500
+mods erased
+shot joins-erased.png
+check erased
+press Mod(Show(1003
+wait 900
+mods whose
+press Mod(Feed
+wait 200
+press Mod(Show(1002
+wait 900
+mods unknown

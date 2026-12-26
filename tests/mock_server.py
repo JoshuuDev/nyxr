@@ -472,10 +472,20 @@ def search_members(g, b):
         return {"id": f"{g['id']}:{u['id']}", "user_id": u["id"], "username": u["username"], "discriminator": "0001", "global_name": u.get("global_name"), "nickname": x["nick"],
                 "role_ids": x["roles"], "joined_at": int(LATE.get(u["id"]) or BEGAN - (600 + 30 * i if new else 86400 * (3 + i) + 3600)), "is_bot": bool(u.get("bot"))}
     young = b.get("user_created_at_gte")
+    # Fluxer takes what is empty for nothing, and nothing isn't a text.
+    if b.get("query") == "":
+        return {"code": "INVALID_FORM_BODY", "message": "Input validation failed.", "errors": [
+            {"path": "query", "code": "INVALID_FORMAT", "message": "The provided value is in an invalid format."}]}, 400
+    if LISTING["how"] == "broken":
+        return {"code": "TWO_FACTOR_REQUIRED", "message": "Two-factor authentication is required."}, 400
+    if LISTING["how"] == "making":
+        return {"guild_id": g["id"], "members": [], "total_result_count": 0, "page_result_count": 0, "indexing": True}, 200
     v = [x for x in g["members"] if (b.get("query") or "").lower() in (x["user"]["username"] + (x["nick"] or "")).lower() and (not young or x["user"] in RAID)]
     v = sorted((one(i, x) for i, x in enumerate(v)), key=lambda m: -m["joined_at"])
+    if LISTING["how"] == "old":
+        v = [m for m in v if m["joined_at"] < BEGAN - 86400]
     at = b.get("offset", 0)
-    return {"guild_id": g["id"], "members": v[at:at + b["limit"]], "total_result_count": len(v), "page_result_count": len(v), "indexing": False}
+    return {"guild_id": g["id"], "members": v[at:at + b["limit"]], "total_result_count": len(v), "page_result_count": len(v), "indexing": False}, 200
 
 
 VISITOR = user(500, "Robin")
@@ -491,7 +501,7 @@ def bond(uid, kind):
 def audit():
     """Sixty entries of every sort, newest first."""
     perms = {"added": ["KICK_MEMBERS"], "removed": ["MENTION_EVERYONE"]}
-    kinds = [(31, G0["roles"][0]["id"], {}, [{"key": "permissions_diff", "new_value": perms}]), (72, "1004", {"channel_id": GEN["id"], "count": 3}, []),
+    kinds = [(31, G0["roles"][0]["id"], {}, [{"key": "permissions_diff", "new_value": perms}]), (72, snow(7200), {"channel_id": GEN["id"]}, []),
              (12, "77", {}, [{"key": "name", "old_value": "old-stuff"}, {"key": "type", "old_value": 0}]), (22, "1005", {}, []), (24, "1003", {}, [{"key": "nick", "old_value": None, "new_value": "June"}]),
              (11, GEN["id"], {}, [{"key": "topic", "old_value": "Everything", "new_value": "Everything that fits nowhere else, and then some more of it"}]), (999, None, {}, [])]
     out = []
@@ -506,16 +516,18 @@ def audit():
     return out
 
 
-def noted(g, kind, target, reason="", changes=(), by=None):
+def noted(g, kind, target, reason="", changes=(), by=None, options=None):
     """Something a moderator did goes into the log, and those who can read it hear of it."""
     e = {"id": snow(), "action_type": kind, "user_id": (by or ME)["id"], "target_id": target, **({"reason": reason} if reason else {})}
-    AUDIT.insert(0, {**e, "options": {}, "changes": list(changes)})
+    AUDIT.insert(0, {**e, "options": options or {}, "changes": list(changes)})
     # Fluxer leaves out what is empty.
-    emit("GUILD_AUDIT_LOG_ENTRY_CREATE", {"guild_id": g["id"], **e, **({"changes": list(changes)} if changes else {})})
+    emit("GUILD_AUDIT_LOG_ENTRY_CREATE", {"guild_id": g["id"], **e, **({"changes": list(changes)} if changes else {}), **({"options": options} if options else {})})
 
 
 # Who joined since this began, by when. Fluxer finds them, but doesn't say that they came.
 LATE, BEGAN = {}, time.time()
+# How well that works: "fine", "old" without anyone new, "making" at first, or "broken".
+LISTING = {"how": "fine"}
 STRANGER = {**user(0, "wanderer"), "id": snow(86400 * 900)}
 
 
@@ -908,6 +920,25 @@ class H(BaseHTTPRequestHandler):
                     self.post(item)
             if text == "!crowd":
                 threading.Timer(.2, lambda: crowd(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
+            if text.startswith("!list "):
+                LISTING["how"] = text[6:]
+            # Fluxer writes that someone joined, a moment after it happened.
+            if text == "!greet":
+                new = {**user(0, "newcomer"), "id": snow(86400 * 500)}
+                LATE[new["id"]] = time.time() - 1
+                next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"]))["members"].append({"user": new, "nick": None, "roles": [], "joined_at": iso()})
+                threading.Timer(.2, lambda: self.post(message(m[1], new, "", type=7))).start()
+            # Someone deletes a message that was just written, and one nobody here has seen.
+            if text == "!erase":
+                g = next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"]))
+                spam = message(m[1], USERS[3], "Cheap followers here")
+                def erase(old=snow(86400)):
+                    noted(g, 72, old, by=USERS[2], options={"channel_id": m[1]})
+                    MSGS[m[1]].remove(spam)
+                    emit("MESSAGE_DELETE", {"channel_id": m[1], "id": spam["id"]})
+                    noted(g, 72, spam["id"], by=USERS[1], options={"channel_id": m[1]})
+                threading.Timer(.2, lambda: self.post(spam)).start()
+                threading.Timer(.6, erase).start()
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!everyone":
@@ -1379,7 +1410,7 @@ class H(BaseHTTPRequestHandler):
                     g["members"] = [x for x in g["members"] if x["user"] is not u]
                     emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": u})
         elif kind == "members-search":
-            return (search_members(g, b),)
+            return search_members(g, b)
         elif kind == "channels":
             c = channel(g["id"], b["name"], b["type"], b.get("parent_id"), 9)
             g["channels"].append(c)

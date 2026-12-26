@@ -139,9 +139,14 @@ impl Record {
 }
 
 impl Entry {
+    /// The message it says was deleted. Nothing in it says whose that was.
+    pub fn message(&self) -> Option<Id> {
+        self.target_id.parse().ok().filter(|_| self.kind == 72)
+    }
+
     /// Whom it is about, if that is a person.
     pub fn about(&self) -> Option<Id> {
-        let person = matches!(self.kind, 20 | 22..=25 | 28 | 72);
+        let person = matches!(self.kind, 20 | 22..=25 | 28);
         self.target_id.parse().ok().filter(|u| person && *u != 0)
     }
 
@@ -188,7 +193,14 @@ impl Log {
         let by = by.map_or(String::new(), |u| format!("&user_id={u}"));
         let mut l = h.get::<Log>(&format!("/guilds/{guild}/audit-logs?limit={PAGE}{by}{before}"))?;
         l.more = l.audit_log_entries.len() >= PAGE;
+        l.order();
         Ok(l)
+    }
+
+    /// Fluxer sums up deleted messages while it answers. That gets a new ID, but stays where
+    /// they were, and asking for what is before it would start over.
+    fn order(&mut self) {
+        self.audit_log_entries.sort_by_key(|e| std::cmp::Reverse(e.id));
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -442,11 +454,6 @@ impl App {
         };
         let text = format!("{who} {verb} {}", self.log_target(g, l, e));
         let mut sub = vec![crate::clock(unix_secs(e.id))];
-        if e.kind == 72 {
-            // Whose message it was.
-            let whose = e.target_id.parse().ok().and_then(|u| self.log_name(g, l, u));
-            sub.extend(whose.map(|w| format!("by {w}")));
-        }
         if let Some(n) = e.options["count"].as_u64().filter(|n| *n > 1) {
             sub.push(format!("{n} times"));
         }
@@ -491,6 +498,18 @@ mod tests {
     fn log(ids: &[u64]) -> Log {
         let v: Vec<Value> = ids.iter().map(|i| json!({"id": i.to_string(), "action_type": 1})).collect();
         serde_json::from_value(json!({"audit_log_entries": v, "users": null})).unwrap()
+    }
+
+    #[test]
+    fn a_page_goes_on_after_its_oldest_entry() {
+        // Three deleted messages were summed up just now, in the middle of the page.
+        let v: Vec<Value> = [90, 80, 99, 40].iter().map(|i| json!({"id": i.to_string(), "action_type": 73})).collect();
+        let mut l: Log = serde_json::from_value(json!({"audit_log_entries": v})).unwrap();
+        l.order();
+        assert_eq!(l.entries().iter().map(|e| e.id).collect::<Vec<_>>(), [99, 90, 80, 40]);
+        let mut l: Log = serde_json::from_value(json!({"audit_log_entries": &v[..3]})).unwrap();
+        l.order();
+        assert_eq!(l.entries().last().unwrap().id, 80);
     }
 
     #[test]

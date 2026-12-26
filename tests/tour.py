@@ -85,6 +85,10 @@ EXPECT = {
     "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
               r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',
               r'log mods hidden: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods restarted: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods shown: (.*; )?Theo ', r'log mods from a menu: Mira [^;]+(; Mira [^;]+)+$'],
+    # It says why nobody seems to join, and nobody joins twice.
+    "modview-joins": [r'log mods making: Fluxer is still going through the members\.; (?!.* joined)', r'log mods old: Last join Fluxer lists: \d+ \w+ \d+; ', r"log mods broken: Can't look up who joined: ", r"log mods broken and hidden: Can't look up who joined: [^;]+; (?!(.*; )?Theo )(.*; )?Mira ",
+                      r'log mods greeted: (.*; )?newcomer joined', r'log mods fine: (?!.*newcomer joined.*newcomer joined)(.*; )?newcomer joined', r'log mods erased: Mira deleted a message in #general by Juniper; Theo deleted a message in #general; ',
+                      r'log mods whose: Juniper was judged ', r'log mods unknown: Theo was judged '],
     # Moving the pointer doesn't take the keys away, and a message is never taken for one.
     "modview-keys": [r'log keys unopened: for the text, wrote ""', r'log keys clicked: for Juniper, wrote ""', r'log keys moved: for Juniper, wrote ""', r'log keys quiet: for a window, wrote ""', r'log keys not sent: for a window, wrote ""', r'log keys kick: for a window', r'log keys ban: for a window',
                      r'log keys erase: for a window', r'log keys left: for Juniper, wrote ""', r'log keys in the text: for the text, wrote "tkbd"', r'log keys escaped: for the text, wrote "tkbdt"', r'log keys other: for the text, wrote "tkbdth"',

@@ -2373,7 +2373,7 @@ impl App {
             Ev::Mentions { path, res } => self.mentions_came(path, res),
             Ev::MentionGone(id) => self.unmention(id),
             Ev::Delete { channel, ids } => {
-                self.mod_gone(&ids);
+                self.mod_gone(channel, &ids);
                 ids.iter().for_each(|id| self.unmention(*id));
                 self.bookmark_deleted(&ids);
                 self.unpick(&ids);

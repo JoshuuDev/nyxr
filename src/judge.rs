@@ -136,11 +136,20 @@ struct Found {
     is_bot: bool,
 }
 
+/// Which members to ask for: those a text fits, or else the ones who joined last. Fluxer
+/// refuses a text that is empty.
+fn wanted(text: &str, skip: usize) -> Value {
+    if text.is_empty() {
+        json!({"limit": PAGE, "offset": skip, "sort_by": "joinedAt", "sort_order": "desc"})
+    } else {
+        json!({"query": text, "limit": PAGE, "offset": skip})
+    }
+}
+
 /// Asks who joined a server last, newest first, after the first `skip` of them. Also
 /// gives how many members there are, and whether Fluxer is still counting them.
 pub fn joined(h: &Http, guild: Id, skip: usize) -> Result<Joined, String> {
-    let b = json!({"query": "", "limit": PAGE, "offset": skip, "sort_by": "joinedAt", "sort_order": "desc"});
-    let b = h.call("POST", &format!("/guilds/{guild}/members-search"), Some(b))?;
+    let b = h.call("POST", &format!("/guilds/{guild}/members-search"), Some(wanted("", skip)))?;
     let p = serde_json::from_slice::<Page1>(&b).map_err(|e| e.to_string())?;
     let one = |m: Found| {
         let global_name = if m.nickname.is_empty() { m.global_name } else { m.nickname };
@@ -917,10 +926,7 @@ impl App {
             Some(Ok(Rows::People(p))) if more && p.asked == asked => p.list.len(),
             _ => 0,
         };
-        let mut b = json!({"query": asked.0, "limit": PAGE, "offset": have});
-        if asked.0.is_empty() {
-            (b["sort_by"], b["sort_order"]) = (json!("joinedAt"), json!("desc"));
-        }
+        let mut b = wanted(&asked.0, have);
         if asked.1 {
             b["user_created_at_gte"] = json!(crate::now() - 30 * DAY);
         }
