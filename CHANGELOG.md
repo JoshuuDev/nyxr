@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- Voice channels have a speaker before their name in the channel list.
+
 ## 0.5.1
 
 **New**
