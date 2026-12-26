@@ -7,7 +7,8 @@ one port. Everything lives in memory. Needs Pillow for the pictures.
 Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
-"!film" brings a film from another site, and a page with one.
+"!film" brings a film from another site, and a page with one, "!stir" has people
+come, leave and be banned.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -498,7 +499,31 @@ def audit():
         out.append({"id": snow(600 + i * 9000), "action_type": k, "user_id": USERS[1 + i % 3]["id"], "target_id": target, "options": options, "changes": changes, **({"reason": "Spam"} if k == 22 else {})})
     past = [(22, "for spam", 40, []), (20, "", 90, []), (24, "Shouting", 3, [{"key": "communication_disabled_until", "new_value": "2026-01-01T00:00:00Z"}])]
     out += [{"id": snow(86400 * days), "action_type": k, "user_id": "1001", "target_id": "1003", "options": {}, "changes": c, "reason": why} for k, why, days, c in past]
+    # More new names than fit on a page, and before them something that counts.
+    out += [{"id": snow(86400 * 91 + 60 * i), "action_type": 24, "user_id": "1002", "target_id": "1004", "options": {}, "changes": [{"key": "nick", "new_value": f"Name {i}"}]} for i in range(120)]
+    out.append({"id": snow(86400 * 92), "action_type": 24, "user_id": "1002", "target_id": "1003", "options": {}, "changes": past[2][3], "reason": "Long ago"})
     return out
+
+
+def noted(g, kind, target, reason="", changes=(), by=None):
+    """Something a moderator did goes into the log, and those who can read it hear of it."""
+    e = {"id": snow(), "action_type": kind, "user_id": (by or ME)["id"], "target_id": target, **({"reason": reason} if reason else {})}
+    AUDIT.insert(0, {**e, "options": {}, "changes": list(changes)})
+    # Fluxer leaves out what is empty.
+    emit("GUILD_AUDIT_LOG_ENTRY_CREATE", {"guild_id": g["id"], **e, **({"changes": list(changes)} if changes else {})})
+
+
+def stir(g):
+    """Someone new joins, one leaves, one is banned and one only kicked."""
+    new = {**user(0, "brand_new"), "id": snow(3600)}
+    emit("GUILD_MEMBER_ADD", {"guild_id": g["id"], "user": new, "nick": None, "roles": [], "joined_at": iso(), "communication_disabled_until": None})
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1007"}})
+    # The three things a ban causes come in any order.
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1005"}})
+    noted(g, 22, "1005", "Sold followers", by=USERS[1])
+    emit("GUILD_BAN_ADD", {"guild_id": g["id"], "user": {"id": "1005"}})
+    noted(g, 20, "1006", by=USERS[2])
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1006"}})
 
 
 SOCKS = {}
@@ -866,6 +891,8 @@ class H(BaseHTTPRequestHandler):
                 import mock_audio
                 for item in mock_audio.messages(BASE, snow, message, m[1], USERS):
                     self.post(item)
+            if text == "!stir":
+                threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
             if text == "!ping":
@@ -1004,6 +1031,7 @@ class H(BaseHTTPRequestHandler):
         if a := self.bonds(method, path, b):
             return self.out(*a)
         if m := re.fullmatch(r"/guilds/(\d+)/audit-logs", path):
+            LOG.append(["GET", path, q])
             v = [e for e in AUDIT if q.get("action_type") in (None, str(e["action_type"])) and q.get("user_id") in (None, e["user_id"])]
             v = [e for e in v if int(e["id"]) < int(q.get("before", 1 << 63))][:int(q["limit"])]
             return self.out({"audit_log_entries": v, "users": USERS, "webhooks": []})
@@ -1315,6 +1343,9 @@ class H(BaseHTTPRequestHandler):
             if method == "GET":
                 return (BANS,)
             BANS[:] = [x for x in BANS if x["user"]["id"] != i]
+            why = unquote(self.headers.get("X-Audit-Log-Reason", ""))
+            emit("GUILD_BAN_ADD" if method == "PUT" else "GUILD_BAN_REMOVE", {"guild_id": g["id"], "user": {"id": i}})
+            noted(g, 22 if method == "PUT" else 23, i, why)
             if method == "PUT":
                 u = next((x["user"] for x in g["members"] if x["user"]["id"] == i), None) or next((u for u in USERS if u["id"] == i), {**user(0, "stranger"), "id": i})
                 last = b.get("ban_duration_seconds") or 0
@@ -1365,6 +1396,8 @@ class H(BaseHTTPRequestHandler):
                 return b"", 204
             elif method == "PATCH":
                 x.update(b)
+                why = unquote(self.headers.get("X-Audit-Log-Reason", ""))
+                noted(g, 24, i, why, [{"key": k, "old_value": None, "new_value": v} for k, v in b.items()])
             emit("GUILD_MEMBER_UPDATE", {"guild_id": g["id"], **x})
         return b"", 204
 
@@ -1475,6 +1508,8 @@ class H(BaseHTTPRequestHandler):
                 if not f["d"].get("flags", 0) & 4:
                     LOG.append("NO THREADS FLAG")
                 self.ignored = f["d"].get("ignored_events", ())
+                heard = [t for t in ("GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE") if t not in self.ignored]
+                LOG.append(["HEARS", "/gateway", heard])
                 if not f["d"].get("flags", 0) & 16:
                     LOG.append("NO STAGES FLAG")
                 guilds = [{**g, "threads": [seen(t) for t in THREADS if t["guild_id"] == g["id"] and t["id"] in JOINED and not t["thread_metadata"]["archived"]]} if "threads" in g else g for g in GUILDS]

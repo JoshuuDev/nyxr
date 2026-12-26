@@ -4,8 +4,9 @@
 use crate::admin::{self, req, sure, Admin, Line, Listing, Page, Req, Rows};
 use crate::app::*;
 use crate::canvas::{Canvas, Rect};
+use crate::log::Record;
 use crate::model::*;
-use crate::net::Ev;
+use crate::net::{Ev, Http};
 use crate::view::{Face, EDGE};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -56,6 +57,8 @@ pub enum Do {
     Pick(Id),
     /// Selects all messages here of whoever wrote the selected ones.
     PickAll,
+    /// Selects everything someone wrote here, and asks whether to delete it.
+    PickOf(Id),
     Unpick,
     AskErase,
     Erase,
@@ -85,8 +88,8 @@ pub struct Case {
     pub why: String,
     /// When they joined, and None in it if they are not in the server.
     joined: Option<Option<i64>>,
-    /// What was done to them before, newest first.
-    past: Option<Vec<crate::log::Past>>,
+    /// What was done to them before.
+    past: Option<Record>,
 }
 
 /// The messages that are selected.
@@ -130,8 +133,27 @@ struct Found {
     is_bot: bool,
 }
 
+/// Asks who joined a server last, newest first, after the first `skip` of them. Also
+/// gives how many members there are, and whether Fluxer is still counting them.
+pub fn joined(h: &Http, guild: Id, skip: usize) -> Result<Joined, String> {
+    let b = json!({"query": "", "limit": PAGE, "offset": skip, "sort_by": "joinedAt", "sort_order": "desc"});
+    let b = h.call("POST", &format!("/guilds/{guild}/members-search"), Some(b))?;
+    let p = serde_json::from_slice::<Page1>(&b).map_err(|e| e.to_string())?;
+    let one = |m: Found| {
+        let global_name = if m.nickname.is_empty() { m.global_name } else { m.nickname };
+        (User { id: m.user_id, username: m.username, global_name, bot: m.is_bot, ..Default::default() }, m.joined_at)
+    };
+    Ok(Joined { list: p.members.into_iter().map(one).collect(), total: p.total_result_count, indexing: p.indexing })
+}
+
+pub struct Joined {
+    pub list: Vec<(User, i64)>,
+    pub total: usize,
+    pub indexing: bool,
+}
+
 /// A length of time in words.
-fn long(secs: i64) -> String {
+pub(crate) fn long(secs: i64) -> String {
     let (n, unit) = match secs {
         s if s < MINUTE => (s, "second"),
         s if s < HOUR => (s / MINUTE, "minute"),
@@ -144,7 +166,7 @@ fn long(secs: i64) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-fn ago(t: i64) -> String {
+pub(crate) fn ago(t: i64) -> String {
     let past = crate::now() - t;
     if past < MINUTE {
         "just now".into()
@@ -153,7 +175,7 @@ fn ago(t: i64) -> String {
     }
 }
 
-fn count(n: usize, what: &str) -> String {
+pub(crate) fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -196,7 +218,7 @@ impl Data {
     }
 
     /// Whether messages can be selected in a channel, to delete them.
-    fn may_pick(&self, chan: Id) -> bool {
+    pub(crate) fn may_pick(&self, chan: Id) -> bool {
         self.guild_of(chan) != 0 && self.can_in(chan, admin::MESSAGES)
     }
 
@@ -274,6 +296,19 @@ impl App {
             Do::Undo => return self.undo_deed(),
             Do::Pick(id) => self.pick_message(id),
             Do::Unpick => self.picks = None,
+            Do::PickOf(u) => {
+                if !self.d.may_pick(self.chan) {
+                    return self.say("You can't delete messages in this channel.");
+                }
+                let theirs = |m: &&Message| m.author.id == u && m.webhook_id == 0;
+                let ids: BTreeSet<Id> = self.log().msgs.iter().filter(theirs).map(|m| m.id).collect();
+                if ids.is_empty() {
+                    return self.say("Nothing they wrote is loaded in this channel.");
+                }
+                self.sel = None;
+                self.picks = Some(Picks { ids, last: 0 });
+                return self.judge(Do::AskErase);
+            }
             Do::PickAll => {
                 let chan = self.chan;
                 let (Some(p), Some(log)) = (&mut self.picks, self.logs.get(&chan)) else { return };
@@ -359,7 +394,7 @@ impl App {
                     Ok(m) => iso_secs(&m.joined_at).map(Some),
                     Err((code, _)) => (code == "UNKNOWN_MEMBER").then_some(None),
                 };
-                let past = if log { crate::log::past(h, guild, u) } else { None };
+                let past = if log { Record::new().read(h, guild, u) } else { None };
                 Some(Ev::Case { guild, user: u, joined: member, past })
             });
         }
@@ -369,7 +404,7 @@ impl App {
         self.all();
     }
 
-    pub fn case_came(&mut self, guild: Id, user: Id, joined: Option<Option<i64>>, past: Option<Vec<crate::log::Past>>) {
+    pub fn case_came(&mut self, guild: Id, user: Id, joined: Option<Option<i64>>, past: Option<Record>) {
         let Some(Popup::Case(c)) = &mut self.popup else { return };
         if c.guild != guild || c.who != [user] {
             return;
@@ -385,6 +420,8 @@ impl App {
     pub fn case_key(&mut self, e: &KeyIn) {
         let Some(Popup::Case(c)) = &mut self.popup else { return };
         match e.k {
+            // Enter alone is pressed too easily.
+            K::Enter if e.ctrl => return self.sentence(),
             K::Enter => return,
             K::Tab => {
                 let n = c.can.len();
@@ -483,6 +520,7 @@ impl App {
 
     pub fn judged(&mut self, text: String, undo: Vec<Req>) {
         self.done(Ok(""));
+        self.mod_judged();
         self.say(text);
         if !undo.is_empty() {
             self.undo = undo;
@@ -582,12 +620,15 @@ impl App {
                     Some(None) => line += ", not in this server",
                     None => {}
                 }
-                if let Some(v) = &c.past {
+                if let Some(r) = &c.past {
+                    let v = &r.past;
                     before = match v.first() {
+                        None if r.more() => "Nothing in the newest part of the log about them.".into(),
                         None => "Nothing in the log about them.".into(),
                         Some(e) => {
                             let what = match v.len() {
                                 1 => String::new(),
+                                n if r.more() => format!("At least {n} times before, last "),
                                 n => format!("{n} times before, last "),
                             };
                             format!(
@@ -609,7 +650,7 @@ impl App {
             }
         }
         self.txt(cv, &line, tx, y + self.px(27.0), tw, Face::Small, col.muted);
-        let had = c.past.as_ref().is_some_and(|v| !v.is_empty());
+        let had = c.past.as_ref().is_some_and(|r| !r.past.is_empty());
         self.txt(cv, &before, tx, y + self.px(42.0), tw, Face::Small, if had { col.accent } else { col.muted });
         y += self.px(48.0) + gap;
 
@@ -643,7 +684,9 @@ impl App {
         let b = Rect::new(r.right() - p - bw, y, bw, self.px(34.0));
         self.danger_button(cv, b, &words, act(Do::Go));
         let cw = self.px(90.0);
-        self.button(cv, Rect::new(b.x - cw - self.px(8.0), y, cw, b.h), "Cancel", Act::Close, false);
+        let cancel = Rect::new(b.x - cw - self.px(8.0), y, cw, b.h);
+        self.button(cv, cancel, "Cancel", Act::Close, false);
+        self.txt(cv, "Ctrl+Enter does it", x, y + b.h / 2, cancel.x - x, Face::Small, col.faint);
     }
 
     /// Rows of choices, which wrap. Without a canvas it only measures. Gives the height.

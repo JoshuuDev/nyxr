@@ -70,6 +70,15 @@ EXPECT = {
                 r'POST /channels/\d+/messages/bulk-delete .*"message_ids": \["\d+", "\d+"', r'POST /guilds/\d+/members-search .*"query": "sash"', r'POST /guilds/\d+/members-search .*"user_created_at_gte": \d+',
                 r'PUT /guilds/\d+/bans/\d{15,} .*"reason": "Spam"', r'PUT /guilds/\d+/bans/123456789012345678 ', r'PATCH /channels/\d+ .*"rate_limit_per_user": 30',
                 r'PUT /channels/\d+/permissions/\d+ .*"deny": "274877908992', r'PUT /channels/\d+/permissions/\d+ .*"deny": "0"'],
+    "modview": [r'HEARS /gateway \[\]', r'HEARS /gateway \["GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE"\]',
+                r'log mods at first: closed', r'log mods opened: .*free_gifts_0 joined', r'log mods opened: .* banned ',
+                # One line each: whoever was banned or kicked didn't also leave.
+                r'log mods stirred: (?!.*(Sasha|Beatriz) left)', r'log mods stirred: .*Kaito left.*brand_new joined',
+                r'GET /guilds/\d+/audit-logs .*"before": "\d+"', r'log mods card: \S.* was judged 3 times, wrote [1-9]', r'log mods further: .* was judged 4 times',
+                r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
+                r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
+                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+    "modview-call": [r'log mods in a call: .* joined', r'log mods after it: .* joined', r'log mods closed: closed', r'log mods once more: .* joined', r'WS 4 .*"channel_id": null'],
     "me": [r'copied "1003"', r'PATCH /users/@me .*"accent_color": 16746496, "bio": "First line\\nand \*a second\* one with <:nod:5004>", "global_name": "Nyx", "pronouns": "they/them"',
            r'PATCH /users/@me .*"avatar": "data:image/png', r'PATCH /users/@me .*"banner": null', r'PATCH /users/@me/settings .*"status": "dnd"', r'WS 3 .*"status": "dnd"',
            r'PATCH /users/@me/settings .*"text": "on the roof"', r'PATCH /users/@me/settings .*"expires_at": "20', r'WS 3 .*"on the roof"',
@@ -346,6 +355,13 @@ def run(tour, binary, out, verbose=False, server_args=()):
     bad += [f"must not be sent: {s}" for s in sent if any(re.search(n, s) for n in NEVER)]
     if tour.stem == "commands" and any('"content": "/msg' in s or "/bans/" in s for s in sent):
         bad.append("a private command went to chat or a cancelled ban was submitted")
+    if tour.stem.startswith("modview"):
+        # Whether these events come is settled with the session. One new session is enough, and none during a call.
+        heard = [(i, bool(x[2])) for i, x in enumerate(log) if isinstance(x, list) and x[0] == "HEARS"]
+        if [h for _, h in heard] != [False, True]:
+            bad.append(f"expected one new session, for the first time it opens: {heard}")
+        elif tour.stem == "modview-call" and not any(x[0] == "WS" and x[1] == 4 and not x[2]["channel_id"] for x in log[:heard[1][0]] if isinstance(x, list)):
+            bad.append("a new session began during a call")
     if tour.stem == "older" and sum(s.startswith("POST /search/messages ") and '"content": "weather"' in s for s in sent) != 2:
         bad.append("the recent search did not run again")
     if tour.stem == "recording" and sum("voice-message.ogg" in s and s.startswith("POST ") for s in sent) != 1:

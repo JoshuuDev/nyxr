@@ -10,6 +10,7 @@ use crate::stage::StageEv;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue, Value};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{protocol::WebSocketConfig, stream::MaybeTlsStream, Message as Ws, WebSocket};
@@ -196,8 +197,12 @@ pub enum Ev {
         guild: Id,
         user: Id,
         joined: Option<Option<i64>>,
-        past: Option<Vec<crate::log::Past>>,
+        past: Option<crate::log::Record>,
     },
+    /// Something the mod view shows, as it happens.
+    Watched(crate::modview::News),
+    /// What the mod view asked for.
+    Mods(Box<crate::modview::Got>),
     /// How moderating went, and what would take it back.
     Judged {
         text: String,
@@ -682,7 +687,16 @@ pub struct Net {
     post: mpsc::Sender<Job>,
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
+    live: Arc<Live>,
     pub tx: Tx,
+}
+
+/// Whether Fluxer tells what moderators watch: who comes and goes, bans and the log.
+/// That is settled when a session begins and can't change during it.
+#[derive(Default)]
+struct Live {
+    wanted: AtomicBool,
+    now: AtomicBool,
 }
 
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
@@ -707,7 +721,8 @@ impl Net {
                 delay = (delay * 2).min(60);
             }
         });
-        Net { http, api: mpsc::channel().0, post: mpsc::channel().0, img: mpsc::channel().0, cmd: None, tx }
+        let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
+        Net { http, api, post, img, cmd: None, live: Default::default(), tx }
     }
 
     pub fn start(mut http: Http, tx: Tx) -> Net {
@@ -725,7 +740,7 @@ impl Net {
                 t(Ev::Image(key, images::fetch(&h, &req)));
             });
         }
-        Net { http, api, post, img, cmd: None, tx }
+        Net { http, api, post, img, cmd: None, live: Default::default(), tx }
     }
 
     fn scoped(&self, f: impl FnOnce(&Http) -> Option<Ev> + Send + 'static) -> Job {
@@ -770,8 +785,28 @@ impl Net {
         let (tx, rx) = mpsc::channel();
         let Ok((a, b)) = Wake::pair() else { return };
         self.cmd = Some((tx, a));
-        let (url, ev) = (self.http.gateway.clone(), self.tx.clone());
-        spawn("gateway", move || gateway(url, token, rx, b, ev));
+        let (url, ev, live) = (self.http.gateway.clone(), self.tx.clone(), self.live.clone());
+        self.live.now.store(false, Relaxed);
+        spawn("gateway", move || gateway(url, token, rx, b, ev, live));
+    }
+
+    /// Says whether what moderators watch is wanted. Nothing changes before `renew`
+    /// or the next session.
+    pub fn want_live(&self, on: bool) {
+        self.live.wanted.store(on, Relaxed);
+    }
+
+    /// Whether that is wanted but this session was told to leave it out.
+    pub fn deaf(&self) -> bool {
+        self.live.wanted.load(Relaxed) && !self.live.now.load(Relaxed)
+    }
+
+    /// Begins a new session in place of the one there is.
+    pub fn renew(&mut self) {
+        let token = self.http.token();
+        if self.cmd.is_some() && !token.is_empty() {
+            self.connect(token);
+        }
     }
 
     pub fn disconnected(&mut self) {
@@ -862,14 +897,16 @@ struct Session {
     id: String,
     seq: Option<u64>,
     me: Id,
+    /// Whether it tells what moderators watch.
+    live: Arc<Live>,
 }
 
-fn gateway(url: String, token: String, rx: mpsc::Receiver<Value>, wake: Wake, tx: Tx) {
+fn gateway(url: String, token: String, rx: mpsc::Receiver<Value>, wake: Wake, tx: Tx, live: Arc<Live>) {
     let mut ses = Session::default();
     let mut delay = 1;
     while !wake.drain() {
         let began = Instant::now();
-        let end = run_gateway(&url, &token, &rx, &wake, &tx, &mut ses);
+        let end = run_gateway(&url, &token, &rx, &wake, &tx, &mut ses, &live);
         if wake.drain() {
             return;
         }
@@ -946,7 +983,15 @@ pub fn nonblocking(ws: &Sock) -> Option<crate::os::Fd> {
 
 const HEARTBEAT_GRACE: Duration = Duration::from_secs(12);
 
-fn run_gateway(url: &str, token: &str, rx: &mpsc::Receiver<Value>, wake: &Wake, tx: &Tx, ses: &mut Session) -> End {
+fn run_gateway(
+    url: &str,
+    token: &str,
+    rx: &mpsc::Receiver<Value>,
+    wake: &Wake,
+    tx: &Tx,
+    ses: &mut Session,
+    live: &Arc<Live>,
+) -> End {
     let sep = if url.contains('?') { "&" } else { "/?" };
     let mut ws = match dial(&format!("{url}{sep}v=1&encoding=json")) {
         Ok(w) => w,
@@ -988,7 +1033,7 @@ fn run_gateway(url: &str, token: &str, rx: &mpsc::Receiver<Value>, wake: &Wake, 
                             every = Duration::from_millis(h.heartbeat_interval.clamp(1000, 300_000));
                             beat = Instant::now() + every;
                             let hello = if ses.id.is_empty() {
-                                identify(token)
+                                ses.begin(token, live)
                             } else {
                                 json!({"op": 6, "d": {"token": token, "session_id": ses.id, "seq": ses.seq}})
                             };
@@ -1015,7 +1060,7 @@ fn run_gateway(url: &str, token: &str, rx: &mpsc::Receiver<Value>, wake: &Wake, 
                             }
                             ready = false;
                             *ses = Session::default();
-                            let _ = ws.send(Ws::text(identify(token).to_string()));
+                            let _ = ws.send(Ws::text(ses.begin(token, live).to_string()));
                         }
                         0 => {
                             if let Err(end) = ses.event(f, &mut ready, tx) {
@@ -1081,19 +1126,41 @@ fn run_gateway(url: &str, token: &str, rx: &mpsc::Receiver<Value>, wake: &Wake, 
     }
 }
 
-fn identify(token: &str) -> Value {
+/// What moderators watch. The mod view is the only thing that shows it.
+const WATCHED: [&str; 5] =
+    ["GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE"];
+
+impl Session {
+    /// What starts a new session, with what is wanted from it now.
+    fn begin(&mut self, token: &str, live: &Arc<Live>) -> Value {
+        let on = live.wanted.load(Relaxed);
+        live.now.store(on, Relaxed);
+        self.live = live.clone();
+        identify(token, on)
+    }
+}
+
+fn identify(token: &str, live: bool) -> Value {
+    // Things this client doesn't show, so they never cross the network.
+    let mut ignored = vec![
+        "FAVORITE_MEME_CREATE",
+        "FAVORITE_MEME_UPDATE",
+        "FAVORITE_MEME_DELETE",
+        "INVITE_CREATE",
+        "INVITE_DELETE",
+        "WEBHOOKS_UPDATE",
+        "CHANNEL_PINS_UPDATE",
+        "SESSIONS_REPLACE",
+    ];
+    if !live {
+        ignored.extend(WATCHED);
+    }
     json!({"op": 2, "d": {
         "token": token,
         "properties": {"os": crate::os::NAME, "browser": "nyxr", "device": "desktop", "e2ee_capable": true},
         // Merged reactions, threads, and the Favorites collection.
         "flags": 1 << 1 | 1 << 2 | 1 << 4 | 1 << 5,
-        // Things this client doesn't show, so they never cross the network.
-        "ignored_events": [
-            "GUILD_AUDIT_LOG_ENTRY_CREATE",
-            "FAVORITE_MEME_CREATE", "FAVORITE_MEME_UPDATE", "FAVORITE_MEME_DELETE", "INVITE_CREATE", "INVITE_DELETE",
-            "WEBHOOKS_UPDATE", "CHANNEL_PINS_UPDATE", "SESSIONS_REPLACE", "GUILD_MEMBER_ADD",
-            "GUILD_MEMBER_REMOVE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE",
-        ],
+        "ignored_events": ignored,
     }})
 }
 
@@ -1165,6 +1232,17 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         features: Vec<String>,
     }
     let ev = match name {
+        // Once the mod view is closed they still come until the session ends.
+        n if WATCHED.contains(&n) => {
+            let on = ses.live.now.load(Relaxed) && ses.live.wanted.load(Relaxed);
+            match if on { crate::modview::News::event(n, d.1) } else { Ok(None) } {
+                Ok(news) => news.map(Ev::Watched),
+                Err(e) => {
+                    eprintln!("{}", skipped(n, &e));
+                    None
+                }
+            }
+        }
         "READY" => p::<Ready>(d).filter(|r| r.user.id != 0 && !r.session_id.is_empty()).map(|mut r| {
             r.traits = own_traits(d.1);
             ses.id = r.session_id.clone();
@@ -1408,7 +1486,7 @@ mod tests {
     /// What is ignored never comes, so nothing may wait for it.
     #[test]
     fn nothing_that_is_used_is_ignored() {
-        let v = identify("t");
+        let v = identify("t", false);
         let ignored: Vec<&str> =
             v["d"]["ignored_events"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
         let d = r#"{"id": "5", "user": {"id": "5"}, "status": "idle"}"#;
@@ -1425,6 +1503,33 @@ mod tests {
         for name in ignored {
             assert!(!told(name), "{name}");
         }
+    }
+
+    #[test]
+    fn what_moderators_watch_only_comes_when_it_is_wanted() {
+        let live = Arc::new(Live::default());
+        let mut ses = Session { me: 1, ..Default::default() };
+        let d = r#"{"id": "5", "guild_id": "9", "action_type": 22, "target_id": "5", "user": {"id": "5"}}"#;
+        for on in [false, true, false] {
+            live.wanted.store(on, Relaxed);
+            let v = ses.begin("t", &live);
+            let left_out = v["d"]["ignored_events"].as_array().unwrap().clone();
+            assert_eq!(live.now.load(Relaxed), on);
+            for name in WATCHED {
+                let (tx, rx) = mpsc::channel();
+                let tx = Mutex::new(tx);
+                let tx: Tx = Arc::new(move |e| drop(tx.lock().unwrap().send(e)));
+                dispatch(name, d, &tx, &mut ses);
+                assert_eq!(rx.try_recv().is_ok(), on, "{name}");
+                assert_eq!(left_out.contains(&json!(name)), !on, "{name}");
+            }
+        }
+        // Closed while the session goes on: nothing is read any more.
+        live.wanted.store(true, Relaxed);
+        ses.begin("t", &live);
+        live.wanted.store(false, Relaxed);
+        let tx: Tx = Arc::new(|_| panic!("nobody watches"));
+        WATCHED.iter().for_each(|name| dispatch(name, d, &tx, &mut ses));
     }
 
     fn offline() -> Net {

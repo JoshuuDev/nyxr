@@ -354,6 +354,7 @@ pub fn run(path: &str) {
                 );
             }
             "where" => println!("log where {arg}: {}", a.d.chan_name(a.chan)),
+            "mods" => println!("log mods {arg}: {}", a.mod_words()),
             "hidden" => a.video_hidden(n[0] != 0),
             "feeds" => {
                 let wanted = a.watch.as_ref().unwrap().wanted();

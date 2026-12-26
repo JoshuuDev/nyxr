@@ -260,6 +260,7 @@ pub enum Act {
     NoteClick,
     SaveNote,
     Judge(crate::judge::Do),
+    Mod(crate::modview::Do),
     Report(crate::report::Do),
     Admin(Id, Page),
     PersonMenu(Id),
@@ -711,6 +712,8 @@ pub struct Config {
     /// Percentages, in the order of `SIZES`.
     pub sizes: [i32; 4],
     pub people: bool,
+    /// Whether servers that this account moderates show the mod view.
+    pub mod_view: bool,
     pub animate: bool,
     pub auto_update: bool,
     pub notify: bool,
@@ -779,6 +782,7 @@ impl Config {
         Config {
             sizes: SIZES.map(|s| size(s.1)),
             people: on("people"),
+            mod_view: t.get("mod_view").and_then(|v| v.as_bool()).unwrap_or(false),
             animate: on("animate"),
             auto_update: on("auto_update"),
             notify: on("notify"),
@@ -849,6 +853,7 @@ impl Config {
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
+        t.insert("mod_view".into(), self.mod_view.into());
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
@@ -983,6 +988,8 @@ pub struct App {
     pub devices: Option<Result<Vec<crate::devices::Device>, String>>,
     pub people: Option<People>,
     pub search: Option<Search>,
+    /// What the mod view shows, while it is open.
+    pub modview: Option<crate::modview::ModView>,
     /// The open forum, kept while one of its posts is open.
     pub forum: Option<Forum>,
     /// Selected message text, from where the drag began to where it is.
@@ -1139,6 +1146,7 @@ impl People {
 
 impl App {
     pub fn new(net: Net, cfg: Config, scale: f32) -> App {
+        net.want_live(cfg.mod_view);
         let (theme, err) = match theme::load(&cfg.theme) {
             Ok(t) => (t, None),
             Err(e) => (theme::load("dusk").expect("built-in theme"), Some(format!("Theme problem: {e}"))),
@@ -1237,6 +1245,7 @@ impl App {
             binding: None,
             devices: None,
             search: None,
+            modview: None,
             forum: None,
             sel: None,
             texts: Vec::new(),
@@ -1780,6 +1789,8 @@ impl App {
                 subs.insert(guild.to_string(), self.listen(guild));
             }
             self.net.gateway(14, json!({"subscriptions": subs}));
+            // What happened in a large server before it was open wasn't told.
+            self.mod_stale();
         }
         let frame = self.imgs.frame;
         let mark = self.d.read_to(id);
@@ -2178,6 +2189,21 @@ impl App {
         }
     }
 
+    /// Someone and their place in a server, as Fluxer has just told.
+    pub fn meet(&mut self, guild: Id, m: Member) {
+        if m.user.id == 0 {
+            return;
+        }
+        if !m.user.username.is_empty() {
+            self.know(&m.user);
+        }
+        if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
+            if g.meet(m.user.id, m) {
+                self.lay.clear();
+            }
+        }
+    }
+
     pub fn learn(&mut self, m: &Message) {
         if m.webhook_id == 0 {
             self.know(&m.author);
@@ -2236,7 +2262,7 @@ impl App {
                 self.typing.clear();
                 self.status_at = None;
                 self.recorder = None;
-                (self.popup, self.under) = (None, None);
+                (self.popup, self.under, self.modview) = (None, None, None);
                 self.give_up();
                 self.leave();
                 self.stop_audio();
@@ -2320,6 +2346,7 @@ impl App {
             Ev::Mentions { path, res } => self.mentions_came(path, res),
             Ev::MentionGone(id) => self.unmention(id),
             Ev::Delete { channel, ids } => {
+                self.mod_gone(&ids);
                 ids.iter().for_each(|id| self.unmention(*id));
                 self.bookmark_deleted(&ids);
                 self.unpick(&ids);
@@ -2637,6 +2664,8 @@ impl App {
             Ev::ReportFlow(at, result) => self.report_flow(at, result),
             Ev::Reported(at, result) => self.reported(at, result),
             Ev::Judged { text, undo } => self.judged(text, undo),
+            Ev::Watched(news) => self.mod_news(news),
+            Ev::Mods(got) => self.mod_got(*got),
             Ev::People { guild, have, rows } => self.members_came(guild, have, rows),
             Ev::AdminRows { guild, page, rows } => {
                 let top = self.popup.as_mut().filter(|p| p.stays());
@@ -2885,7 +2914,7 @@ impl App {
                 self.drafts_written.clear();
                 self.pending.clear();
                 self.polls = Default::default();
-                (self.popup, self.under) = (None, None);
+                (self.popup, self.under, self.modview) = (None, None, None);
                 (self.edits, self.devices) = (None, None);
                 (self.favs, self.fav_next) = (Vec::new(), None);
                 (self.search, self.forum, self.sel, self.picks, self.comp, self.flash) =
@@ -2940,6 +2969,7 @@ impl App {
         self.logs.clear();
         self.refresh_bookmarks();
         self.people = None;
+        self.mod_stale();
         self.forum_anew();
         self.asked.clear();
         self.linked.clear();
@@ -3066,6 +3096,7 @@ impl App {
 
     fn created(&mut self, mut m: Message) {
         self.learn(&m);
+        self.mod_wrote(&m);
         if m.channel_id == self.chan {
             // The author came along, those mentioned or answered didn't.
             let guild = self.guild_of(m.channel_id);
@@ -3585,6 +3616,7 @@ impl App {
             Act::SaveNote => self.save_note(),
             Act::Admin(g, p) => self.admin(g, p),
             Act::Judge(d) => self.judge(d),
+            Act::Mod(d) => self.moderate(d),
             Act::Report(d) => self.report(d),
             Act::PersonMenu(u) => {
                 let items = self.person_items(u);
@@ -3679,7 +3711,12 @@ impl App {
             }
             Act::People => {
                 self.search = None;
-                self.cfg.people = !self.cfg.people;
+                // The mod view is where the members would be.
+                let hid = self.mod_open();
+                if hid {
+                    self.mod_close();
+                }
+                self.cfg.people = hid || !self.cfg.people;
                 self.cfg.save();
             }
             Act::Search | Act::SearchField => {
@@ -4328,8 +4365,13 @@ impl App {
             return;
         }
         if self.area_right.contains(x, y) {
+            let mods = self.mod_open();
             let scroll = match (&mut self.search, &mut self.people) {
                 (Some(s), _) => &mut s.scroll,
+                _ if mods => match &mut self.modview {
+                    Some(v) => v.scrolled(),
+                    None => return,
+                },
                 (None, Some(p)) => &mut p.scroll,
                 _ => return,
             };
@@ -4394,7 +4436,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.navigate(&e) {
+        if self.mod_key(&e) || self.navigate(&e) {
             return;
         }
         if self.screen != Screen::Main {

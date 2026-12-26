@@ -1,0 +1,125 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+mods at first
+key ctrl+shift+l
+wait 1500
+mods opened
+shot mods-feed.png
+check opened
+type !stir
+key enter
+wait 900
+mods stirred
+shot mods-stirred.png
+check stirred
+hover Mod(Show(1005
+wait 100
+check hovered
+wheel -20
+wait 200
+check scrolled
+type !stir
+key enter
+wait 900
+mods again
+check again
+wheel -9000
+wait 200
+press Mod(Older
+wait 500
+shot mods-older.png
+check older
+press Mod(Show(1003
+wait 900
+mods card
+shot mods-card.png
+check card
+hover Judge(PickOf
+wheel -200
+wait 200
+press Mod(Past
+wait 500
+mods further
+wheel -200
+wait 200
+shot mods-further.png
+check further
+press-right Goto(
+wait 100
+shot mods-message.png
+press Sure("Delete
+wait 100
+press Do(*DELETE
+wait 500
+mods deleted
+check deleted
+key ctrl+shift+l
+wait 100
+shot mods-keys.png
+check keys
+key t
+wait 300
+shot mods-quiet.png
+type Too loud
+wait 100
+check quiet
+key enter
+wait 100
+key ctrl+enter
+wait 700
+mods judged
+theme dusk
+shot mods-dusk.png
+check dusk
+key d
+wait 200
+shot mods-erase.png
+key esc
+key esc
+theme page
+shot mods-page.png
+check page
+press Mod(Feed
+wait 200
+mods back
+shot mods-page-feed.png
+hover Mod(Show(
+wheel 9000
+wait 200
+press-right Mod(Show(1006
+wait 100
+shot mods-menu.png
+press Mod(Show(1006
+wait 900
+mods from the menu
+check from the menu
+key ctrl+shift+l
+key back
+wait 100
+mods by key
+theme wired
+press People
+wait 300
+mods closed
+check closed
+type !stir
+key enter
+wait 700
+mods still closed
+size 820 600
+wait 100
+press Mod(Toggle
+wait 300
+toast
+shot mods-narrow.png
+check narrow
+size 1180 760
+wait 1200
+mods open again
+check open again

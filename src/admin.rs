@@ -558,6 +558,9 @@ impl App {
         }
         v.push(gap());
         v.extend(self.deed_items(g, u));
+        if self.d.moderates(g) {
+            v.push(("Open in the mod view".into(), Act::Mod(crate::modview::Do::Show(u, 0))));
+        }
         v.push(gap());
         v.push(("Copy user ID".into(), Act::CopyText(u.to_string())));
         if !me {

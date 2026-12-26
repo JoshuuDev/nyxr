@@ -24,6 +24,7 @@ pub enum Sign {
     Threads,
     Pins,
     People,
+    Mods,
     Friends,
     Group,
     Follow,
@@ -181,6 +182,20 @@ const PEOPLE: &[S] = &[
     Arc(15.0, 8.0, 3.7, 285.0, 435.0),
     Arc(14.5, 20.5, 6.5, 295.0, 360.0),
 ];
+const SHIELD: &[S] = &[
+    Line(&[
+        (12.0, 3.0),
+        (19.5, 5.8),
+        (19.5, 11.5),
+        (17.8, 16.0),
+        (12.0, 21.0),
+        (6.2, 16.0),
+        (4.5, 11.5),
+        (4.5, 5.8),
+        (12.0, 3.0),
+    ]),
+    Line(&[(8.8, 11.8), (11.2, 14.2), (15.4, 9.4)]),
+];
 const BELL: &[S] = &[
     Arc(12.0, 9.5, 5.5, 180.0, 360.0),
     Line(&[(6.5, 9.5), (6.5, 13.5), (4.5, 17.0), (19.5, 17.0), (17.5, 13.5), (17.5, 9.5)]),
@@ -337,6 +352,7 @@ impl Sign {
             Sign::Threads => ("threads", "Threads", None, TREE),
             Sign::Pins => ("pins", "Pinned messages", None, PIN),
             Sign::People => ("people", "Members", Some(Cmd::People), PEOPLE),
+            Sign::Mods => ("mods", "Mod view", Some(Cmd::Mods), SHIELD),
             Sign::Friends => ("friends", "Friends", None, FRIEND),
             Sign::Group => ("new group", "New group", None, GROUP),
             Sign::Follow => ("follow", "Follow", None, BELL),
@@ -590,7 +606,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 59] = [
+    const ALL: [Sign; 60] = [
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,
@@ -603,6 +619,7 @@ mod tests {
         Sign::Threads,
         Sign::Pins,
         Sign::People,
+        Sign::Mods,
         Sign::Friends,
         Sign::Group,
         Sign::Follow,

@@ -578,14 +578,16 @@ impl App {
         let left = w - x;
         let ch = self.d.channels.get(&self.chan);
         let many = ch.is_some_and(|c| c.guild_id != 0 || c.kind == 3);
-        let list = self.search.is_none() && self.cfg.people && many;
+        let mods = self.mod_open();
+        let list = self.search.is_none() && self.cfg.people && many && !mods;
         let mut right = match (self.search.is_some(), list) {
             (true, _) => self.px(340.0),
+            _ if mods => self.mod_wide(),
             (_, true) => self.px(self.cfg.lists[1] as f32),
             _ => 0,
         };
         if left - right < self.px(340.0) {
-            // Too narrow for both: results cover the chat, the member list waits.
+            // Too narrow for both: results cover the chat, the other two wait.
             right = if self.search.is_some() { left } else { 0 };
         }
         if right < left {
@@ -606,6 +608,8 @@ impl App {
             cv.fill(area, c.sidebar);
             if self.search.is_some() {
                 self.search_view(cv, area);
+            } else if mods {
+                self.mod_view(cv, area);
             } else {
                 self.people_view(cv, area);
             }
@@ -1136,7 +1140,10 @@ impl App {
             tools.push((Sign::Pins, Act::Pins, matches!(self.popup, Some(Popup::Pins(_)))));
         }
         if ch.guild_id != 0 || ch.kind == 3 {
-            tools.push((Sign::People, Act::People, self.cfg.people && self.search.is_none()));
+            tools.push((Sign::People, Act::People, self.cfg.people && self.search.is_none() && !self.mod_open()));
+        }
+        if self.d.moderates(ch.guild_id) {
+            tools.push((Sign::Mods, Act::Mod(crate::modview::Do::Toggle), self.mod_open()));
         }
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == ch.id);
         match ch.kind {
@@ -2981,6 +2988,21 @@ impl App {
     }
 
     /// Lays out messages that were found for a list `width` wide. Gives their heights.
+    /// The beginning of a message without its looks, or what else is in it.
+    pub fn gist(&self, m: &Message, guild: Id) -> String {
+        let said = crate::polls::brief(m).unwrap_or_else(|| text::plain(&m.content, &|s| self.d.mention(s, guild).0));
+        let mut body = self.veil(&said).into_owned();
+        if body.trim().is_empty() {
+            body = match (m.attachments.first(), m.embeds.first()) {
+                (Some(a), _) => a.filename.clone(),
+                (_, Some(e)) if !e.title.is_empty() => e.title.clone(),
+                _ if !m.stickers.is_empty() => "Sticker".into(),
+                _ => "Preview".into(),
+            };
+        }
+        body.chars().take(300).collect()
+    }
+
     fn lay_hits(&mut self, s: &Search, width: i32) -> Vec<i32> {
         let t = self.theme.clone();
         let c = &t.colors;
@@ -2992,19 +3014,7 @@ impl App {
         }
         let size = t.fonts.size * self.scale * self.cfg.size(Sz::Text);
         for m in &s.hits[self.lay.found.0.len().min(s.hits.len())..] {
-            let said =
-                crate::polls::brief(m).unwrap_or_else(|| text::plain(&m.content, &|s| self.d.mention(s, guild).0));
-            let mut body = self.veil(&said).into_owned();
-            if body.trim().is_empty() {
-                body = match (m.attachments.first(), m.embeds.first()) {
-                    (Some(a), _) => a.filename.clone(),
-                    (_, Some(e)) if !e.title.is_empty() => e.title.clone(),
-                    _ if !m.stickers.is_empty() => "Sticker".into(),
-                    _ => "Preview".into(),
-                };
-            }
-            let body: String = body.chars().take(300).collect();
-            let runs = [Run { text: body, st: 0, span: None }];
+            let runs = [Run { text: self.gist(m, guild), st: 0, span: None }];
             let b = self.rich(&runs, size, c.text, w - 2 * pad, guild, false);
             self.lay.found.0.push(b);
         }

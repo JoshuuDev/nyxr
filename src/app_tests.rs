@@ -1163,3 +1163,41 @@ fn deleting_the_open_channel_closes_its_topic_and_pins() {
     assert_eq!(d.a.chan, 0);
     assert!(d.a.popup.is_none());
 }
+
+#[test]
+fn the_mod_view_costs_nothing_until_it_is_open() {
+    use crate::modview::{Do, News};
+    let mut d = desk();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().owner = ME;
+    d.a.cfg.people = true;
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    d.paint();
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert!(d.a.dirty.empty() && d.a.modview.is_none());
+    d.a.act(Act::Mod(Do::Toggle));
+    d.paint();
+    d.on(Ev::Watched(News::Went(ROCKS, MIRA)));
+    assert_eq!(d.a.mod_words(), "");
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert_eq!(d.a.mod_words(), "u2 left");
+    // Only its own column is drawn again.
+    assert_eq!(d.a.dirty, d.a.area_right);
+    // Letters reach it only while the keyboard is there.
+    let text = |d: &mut Desk, s: &str| d.a.typed(s);
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    d.a.act(Act::Mod(Do::Show(MIRA, 0)));
+    d.a.act(Act::Mod(Do::Key));
+    d.paint();
+    text(&mut d, "b");
+    assert!(matches!(d.a.popup, Some(Popup::Case(_))));
+    d.a.act(Act::Close);
+    // The members take its place again.
+    d.a.act(Act::People);
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view && d.a.cfg.people);
+    // Where nothing can be moderated it doesn't open.
+    d.open(QUARTZ, 990..1001);
+    d.a.act(Act::Mod(Do::Toggle));
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view);
+}
