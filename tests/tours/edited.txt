@@ -1,0 +1,36 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+edited
+hint before
+wait 800
+hint resting
+shot edited-hint.png
+check hint
+move 600 730
+wait 100
+hint away
+check away
+type Frist
+key enter
+wait 700
+key up
+key ctrl+a
+type First
+key enter
+wait 900
+edited
+wait 800
+hint in a new one
+shot edited-new.png
+theme dusk
+shot edited-dusk.png
+check dusk
+theme page
+shot edited-page.png
+check page

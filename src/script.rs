@@ -17,11 +17,13 @@
 //! voice-settings NAME (as they are saved, and how loud the microphone is that is being tried),
 //! tiles NAME (fill the grid with test pictures), hidden 0|1 (show or hide the window), feeds NAME (requested layers),
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
+//! edited (points at the mark of a changed message), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
 use crate::app::{App, Config, KeyIn, Screen, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
+use crate::icons::Named;
 use crate::net::{Ev, Net};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,6 +68,13 @@ pub fn run(path: &str) {
             "size" => a.resize(n[0], n[1], n.get(2).map_or(1.0, |s| *s as f32 / 100.0)),
             "wait" => wait = n[0] as u64,
             "move" => drop(a.pointer(n[0], n[1])),
+            "edited" => {
+                let edited = |a: &App| a.signs.iter().rev().find(|s| matches!(s.1, Named::Edited(_))).map(|s| s.0);
+                let r = appear(&mut a, &rx, &mut buf, edited).expect("a message that was changed");
+                let (x, y) = middle(&r);
+                a.pointer(x, y);
+            }
+            "hint" => println!("log hint {arg}: {}", a.hint_words()),
             "click" | "right" => {
                 a.pointer(n[0], n[1]);
                 paint(&mut a, &mut buf);

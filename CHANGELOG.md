@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- "(edited)" is smaller and no longer looks like part of the message. Rest the pointer
+  on it to see when that was last.
+
 ## 0.5.1
 
 **New**

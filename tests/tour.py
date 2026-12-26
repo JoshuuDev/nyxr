@@ -39,6 +39,7 @@ EXPECT = {
                  r'log target mouse: None'],
     "first": [r'log sign-in: Sign-in declined.*new code', r'log sign-in: Code expired.*new code',
               r'log where empty: Mira', r'POST /search/messages .*"content": "absent"', r'RESULT /search/messages 0'],
+    "edited": [r'log hint before: nothing', r'log hint resting: Last edited (1 January 2026|31 December 2025), \d\d:\d\d', r'log hint away: nothing', r'log hint in a new one: Last edited (1 January 2026|31 December 2025)'],
     "handy": [r'log over lower: the second of two', r'log over upper half: the second of two', r'log over left it: (?!the second)', r'DELETE /channels/\d+/messages/\d+ ',
               r'log faces at first: \d+ emoji \["unicode:thumbsup", "unicode:heart", "custom:\d+:\d+"\] stickers \[\]', r'log faces one more: .*"unicode:grinning"\]',
               r'log faces as before: .*"custom:\d+:\d+"\] ', r'log faces sticker: .*stickers \[\d+\]', r'log faces round: 50 ', r'log faces square: 0 '],
