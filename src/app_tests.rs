@@ -1183,16 +1183,21 @@ fn the_mod_view_costs_nothing_until_it_is_open() {
     assert_eq!(d.a.mod_words(), "u2 left");
     // Only its own column is drawn again.
     assert_eq!(d.a.dirty, d.a.area_right);
-    // Letters reach it only while the keyboard is there.
+    // Letters are for someone only once they were chosen there. Moving the pointer
+    // doesn't change that, but going back to the text does.
     let text = |d: &mut Desk, s: &str| d.a.typed(s);
     text(&mut d, "b");
     assert!(d.a.popup.is_none());
     d.a.act(Act::Mod(Do::Show(MIRA, 0)));
-    d.a.act(Act::Mod(Do::Key));
     d.paint();
+    d.a.pointer(5, 5);
     text(&mut d, "b");
     assert!(matches!(d.a.popup, Some(Popup::Case(_))));
     d.a.act(Act::Close);
+    d.a.act(Act::Editor(0, 0));
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    assert_eq!(d.a.ed_string().len(), 2);
     // The members take its place again.
     d.a.act(Act::People);
     assert!(d.a.modview.is_none() && !d.a.cfg.mod_view && d.a.cfg.people);
