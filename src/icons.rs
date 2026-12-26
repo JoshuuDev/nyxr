@@ -502,19 +502,31 @@ impl App {
 
     /// An icon in the middle of a place, or its word.
     pub fn sign(&mut self, cv: &mut Canvas, s: Sign, r: Rect, face: Face, col: Color) {
-        let (word, _, _, strokes) = s.row();
         if !self.cfg.icons {
-            return self.centre(cv, word, r, face, col);
+            return self.centre(cv, s.row().0, r, face, col);
         }
         self.signs.push((r, s));
-        let n = self.icon_size();
+        self.drawing(cv, s, r, self.icon_size(), col);
+    }
+
+    /// What stands before a channel in a list. A sound shows where people talk.
+    pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
+        if ch.kind == 2 && self.cfg.icons {
+            let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
+            return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
+        }
+        self.mark_txt(cv, ch.mark(), r, col);
+    }
+
+    /// An icon of any size in the middle of a place.
+    fn drawing(&mut self, cv: &mut Canvas, s: Sign, r: Rect, n: i32, col: Color) {
         let (x, y) = (r.x + (r.w - n) / 2, r.y + (r.h - n) / 2);
         if cv.visible(&Rect::new(x, y, n, n)) {
             // Another zoom makes the old sizes useless.
             if self.drawn.len() > 60 {
                 self.drawn.clear();
             }
-            let mask = self.drawn.entry((s, n)).or_insert_with(|| draw(strokes, n));
+            let mask = self.drawn.entry((s, n)).or_insert_with(|| draw(s.row().3, n));
             cv.mask(x, y, n, n, mask, col);
         }
     }

@@ -1040,7 +1040,7 @@ impl App {
                 if ch.is_thread() && place != Place::Favs {
                     x += step;
                 }
-                self.mark_txt(cv, ch.mark(), Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
+                self.chan_mark(cv, &ch, Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
                 x += step;
             }
             if place == Place::Favs {
@@ -3696,7 +3696,7 @@ impl App {
             let name = self.d.chan_name(id);
             let col = if on { c.selected_text } else { c.text };
             let sign = Rect::new(row.x + p, y, self.px(8.0), rh);
-            self.mark_txt(cv, ch.mark(), sign, if on { col } else { c.faint });
+            self.chan_mark(cv, &ch, sign, if on { col } else { c.faint });
             let tx = sign.right() + self.px(4.0);
             let g = self.d.guild(ch.guild_id).map(|g| g.name.clone()).unwrap_or_default();
             let gw = self.tw(&g, Face::Small).min(w / 3);
