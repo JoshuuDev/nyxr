@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixes**
+
+- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
+  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
+
 ## 0.5.1
 
 **New**
