@@ -22,6 +22,8 @@
 
 - Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
   newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
+- Letting everyone write again in a channel you closed brings back exactly what was
+  allowed before, not only what wasn't forbidden.
 
 ## 0.5.1
 
@@ -52,8 +54,6 @@
   nothing it asked for is sent or shown.
 - Editing a message that someone deletes brings back what you were writing before.
 - Deleting the open channel closes its topic and pins.
-- Letting everyone write again in a channel you closed brings back exactly what was
-  allowed before, not only what wasn't forbidden.
 - Stickers and emoji that you can't use in a channel are no longer offered there.
 - Ctrl+Shift+E takes the marks off a selected block of code instead of adding more.
 
