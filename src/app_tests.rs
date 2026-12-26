@@ -1201,3 +1201,28 @@ fn the_mod_view_costs_nothing_until_it_is_open() {
     d.a.act(Act::Mod(Do::Toggle));
     assert!(d.a.modview.is_none() && !d.a.cfg.mod_view);
 }
+
+#[test]
+fn how_a_channel_was_is_kept_only_while_it_is_closed() {
+    use crate::judge::Do;
+    let mut d = desk();
+    let up = |d: &mut Desk, allow: u64, deny: u64| {
+        let to = json!([{"id": "10", "type": 0, "allow": allow.to_string(), "deny": deny.to_string()}]);
+        let c = json!({"id": "100", "name": "general", "guild_id": "10", "permission_overwrites": to});
+        d.on(Ev::ChannelUp(Box::new(from(c))));
+    };
+    let send = 1 << crate::admin::SEND;
+    let both = send | 1 << crate::admin::IN_THREADS;
+    up(&mut d, send, 0);
+    d.a.judge(Do::Shut(GENERAL));
+    assert_eq!(d.a.cfg.closed.get(&GENERAL), Some(&(send, 0)));
+    up(&mut d, 0, both);
+    assert_eq!(d.a.cfg.closed.get(&GENERAL), Some(&(send, 0)));
+    // Open again, whoever did that. The next one to close it may find it otherwise.
+    up(&mut d, 0, 0);
+    assert!(d.a.cfg.closed.is_empty());
+    d.a.judge(Do::Shut(GENERAL));
+    up(&mut d, 0, both);
+    d.on(Ev::ChannelDel(GENERAL));
+    assert!(d.a.cfg.closed.is_empty());
+}

@@ -750,6 +750,9 @@ pub struct Config {
     pub inbox_off: u8,
     /// The reasons a moderator gave last.
     pub reasons: Vec<String>,
+    /// What everyone may and may not do in channels that were closed for writing here,
+    /// from before that.
+    pub closed: HashMap<Id, (u64, u64)>,
     /// Server folders that are open, by ID.
     pub folders: HashSet<i64>,
     /// How wide the channel list and the member list are.
@@ -828,6 +831,12 @@ impl Config {
             reasons: (t.get("reasons").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
+            closed: (t.get("closed").and_then(|v| v.as_table()).into_iter().flatten())
+                .filter_map(|(c, v)| {
+                    let bits = |i: usize| v.get(i)?.as_str()?.parse().ok();
+                    Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
+                })
+                .collect(),
             keys: crate::keys::Keys::load(t.get("keys").and_then(|v| v.as_table())),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
             theme: s("theme").unwrap_or_else(|| "wired".into()),
@@ -860,6 +869,8 @@ impl Config {
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
+        let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
+        t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("mod_view".into(), self.mod_view.into());
         let hidden = self.mod_hidden.iter().map(|(g, v)| {
             let ids: Vec<String> = v.iter().map(|u| u.to_string()).collect();
@@ -1087,7 +1098,7 @@ pub struct App {
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
     /// Where icons are, their drawings by size, and the one whose name shows.
-    pub signs: Vec<(Rect, crate::icons::Sign)>,
+    pub signs: Vec<(Rect, crate::icons::Named)>,
     pub drawn: HashMap<(crate::icons::Sign, i32), Vec<u8>>,
     pub hint: Option<crate::icons::Hint>,
     pub motion: crate::motion::Motion,
@@ -2461,7 +2472,9 @@ impl App {
                 for u in &c.recipients {
                     self.d.users.entry(u.id).or_insert_with(|| u.clone());
                 }
+                let id = c.id;
                 self.put_channel(*c);
+                self.unshut(id);
                 self.check_entry();
                 self.arrived();
                 self.all();
@@ -2500,6 +2513,7 @@ impl App {
             Ev::ChannelDel(id) => {
                 let gone = self.d.channels.remove(&id);
                 self.d.channels.retain(|_, c| !c.is_thread() || c.parent_id != id);
+                self.unshut(id);
                 self.logs.remove(&id);
                 self.lay.forget(id);
                 if self.chan != 0 && !self.d.channels.contains_key(&self.chan) {
@@ -2853,7 +2867,9 @@ impl App {
         }
         for mut c in channels {
             c.guild_id = g.id;
-            self.d.channels.insert(c.id, c);
+            let id = c.id;
+            self.d.channels.insert(id, c);
+            self.unshut(id);
         }
         let old = self.d.guilds.iter().position(|o| o.id == g.id);
         let joined = iso_secs(&g.joined_at).map(first_id).or(old.map(|i| self.d.guilds[i].joined)).unwrap_or(Id::MAX);

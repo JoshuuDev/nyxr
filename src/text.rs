@@ -33,6 +33,8 @@ pub enum Span {
     Tint(crate::syntax::Tint),
     /// A word of a system line that opens something.
     Tap(crate::system::Tap),
+    /// Says that a message was changed, and when that was last.
+    Edited(i64),
 }
 
 #[derive(Clone)]
@@ -505,6 +507,8 @@ pub struct Look<'a> {
     pub link: Color,
     pub mention: Color,
     pub code_color: Color,
+    /// What isn't part of what someone wrote.
+    pub note: Color,
     /// Keywords, strings, numbers and comments in code.
     pub tint: [Color; 4],
     pub emoji: f32,
@@ -874,6 +878,9 @@ impl Fonts {
                     // Names stay as the line, the rest looks like a link.
                     Span::Tap(crate::system::Tap::Person(_)) => {}
                     Span::Tap(_) => a = a.color(ct(look.link)),
+                    Span::Edited(_) => {
+                        a = a.color(ct(look.note)).metrics(Metrics::new((look.size * 0.8).round(), look.line));
+                    }
                     Span::Jump(_) | Span::Spoiler | Span::Code => {}
                 }
             }
@@ -1211,6 +1218,7 @@ mod tests {
             link: 0,
             mention: 0,
             code_color: 0,
+            note: 0,
             emoji: 1.4,
             uni: 1.2,
             tint: Default::default(),
@@ -1355,6 +1363,7 @@ mod font_tests {
             link: color,
             mention: color,
             code_color: color,
+            note: color,
             emoji: 20.0,
             uni: 1.0,
             tint: [color; 4],

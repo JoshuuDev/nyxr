@@ -8,7 +8,7 @@ use crate::canvas::{with_alpha, Canvas, Color, Rect};
 use crate::folders::{Do, Item, What};
 use crate::friends::Circle;
 use crate::haul::Load;
-use crate::icons::Sign;
+use crate::icons::{Named, Sign};
 use crate::images::{ImgReq, Pic};
 use crate::keep::Keep;
 use crate::mark::Mark;
@@ -1949,6 +1949,9 @@ impl App {
                 };
                 self.hits.push(Hit { r: sr.intersect(&area), act: a, alt });
             }
+            if let Span::Edited(at) = &b.spans[*i] {
+                self.signs.push((sr.intersect(&area), Named::Edited(*at)));
+            }
         }
         // Over the background of code and mentions, which would hide it.
         for s in selected {
@@ -1983,6 +1986,7 @@ impl App {
             link: col,
             mention: col,
             code_color: col,
+            note: col,
             tint: [col; 4],
             emoji: size,
             uni: 1.0,
@@ -2008,6 +2012,7 @@ impl App {
             link: c.link,
             mention: c.mention,
             code_color: c.code_text,
+            note: c.muted,
             tint: [c.code_keyword, c.code_string, c.code_number, c.code_comment],
             emoji: emoji + 2.0 * self.scale,
         };
@@ -2028,17 +2033,18 @@ impl App {
         mut y: i32,
         w: i32,
         guild: Id,
-        tail: Option<&str>,
+        edited: Option<i64>,
     ) -> i32 {
         let t = self.theme.clone();
         let c = &t.colors;
         let mut blocks = text::parse(&self.veil(src));
-        let big = tail.is_none() && text::only_emoji(&blocks);
-        if let Some(s) = tail {
-            let run = Run { text: format!(" {s}"), st: 0, span: None };
+        let big = edited.is_none() && text::only_emoji(&blocks);
+        if let Some(at) = edited {
+            let runs = [(" ", None), ("(edited)", Some(Span::Edited(at)))];
+            let runs = runs.map(|(s, span)| Run { text: s.into(), st: 0, span });
             match blocks.last_mut() {
-                Some(b) if b.kind == Kind::Para => b.runs.push(run),
-                _ => blocks.push(text::Block { kind: Kind::Small, runs: vec![run] }),
+                Some(b) if b.kind == Kind::Para => b.runs.extend(runs),
+                _ => blocks.push(text::Block { kind: Kind::Para, runs: runs.into() }),
             }
         }
         let gap = self.px(4.0);
@@ -2288,7 +2294,7 @@ impl App {
         mut y: i32,
         w: i32,
         guild: Id,
-        tail: Option<&str>,
+        edited: Option<i64>,
         // The channel and message, unless it was forwarded from elsewhere.
         at: Option<(Id, Id)>,
     ) -> i32 {
@@ -2300,8 +2306,8 @@ impl App {
             && matches!(s.embeds[0].kind.as_str(), "gifv" | "image")
             && !s.content.trim().contains(char::is_whitespace)
             && s.content.trim().starts_with("http");
-        if !only && (!s.content.is_empty() || tail.is_some()) {
-            y = self.markup(out, &s.content, x, y, w, guild, tail) + self.px(2.0);
+        if !only && (!s.content.is_empty() || edited.is_some()) {
+            y = self.markup(out, &s.content, x, y, w, guild, edited) + self.px(2.0);
         }
         for a in &s.attachments {
             let k = &a.media.content_type;
@@ -2581,7 +2587,7 @@ impl App {
             }
             y += h;
         }
-        let tail = m.edited_timestamp.is_some().then_some("(edited)");
+        let edited = m.edited_timestamp.as_ref().map(|t| iso_secs(t).unwrap_or(0));
         let own = Snapshot {
             flags: m.flags,
             content: m.content.clone(),
@@ -2589,7 +2595,7 @@ impl App {
             attachments: m.attachments.clone(),
             stickers: m.stickers.clone(),
         };
-        y = self.body(&mut out, &own, m.id, x, y, w, guild, tail, Some((m.channel_id, m.id)));
+        y = self.body(&mut out, &own, m.id, x, y, w, guild, edited, Some((m.channel_id, m.id)));
         y = self.poll_parts(&mut out, m, x, y, w);
         for code in self.invite_codes(m) {
             let r = Rect::new(x, y + self.px(2.0), w.min(self.px(420.0)), self.invite_height());

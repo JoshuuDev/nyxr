@@ -8,7 +8,8 @@ Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
 "!film" brings a film from another site, and a page with one, "!stir" has people
-come, leave and be banned, "!crowd" has strangers come and leave.
+come, leave and be banned, "!crowd" has strangers come and leave, "!everyone" lets
+everyone write in a channel.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -909,6 +910,10 @@ class H(BaseHTTPRequestHandler):
                 threading.Timer(.2, lambda: crowd(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
+            if text == "!everyone":
+                c = next(c for g in GUILDS for c in g["channels"] if c["id"] == m[1])
+                c["permission_overwrites"] = [{"id": c["guild_id"], "type": 0, "allow": str(1 << 11 | 1 << 15 | 1 << 38), "deny": "0"}]
+                emit("CHANNEL_UPDATE", c)
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
             if text == "!ping":

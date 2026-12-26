@@ -131,12 +131,12 @@ press Do(*rate_limit_per_user": Number(30
 wait 400
 right 150 151
 wait 100
-press Sure("Close
+press More(*Shut(
 wait 100
-press Do(*PUT
+press Judge(Shut(
 wait 500
 right 150 151
 wait 100
-press Do(*PUT
+press Judge(Reopen(
 wait 500
 toast

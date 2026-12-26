@@ -39,6 +39,7 @@ EXPECT = {
                  r'log target mouse: None'],
     "first": [r'log sign-in: Sign-in declined.*new code', r'log sign-in: Code expired.*new code',
               r'log where empty: Mira', r'POST /search/messages .*"content": "absent"', r'RESULT /search/messages 0'],
+    "edited": [r'log hint before: nothing', r'log hint resting: Last edited (1 January 2026|31 December 2025), \d\d:\d\d', r'log hint away: nothing', r'log hint in a new one: Last edited (1 January 2026|31 December 2025)'],
     "handy": [r'log over lower: the second of two', r'log over upper half: the second of two', r'log over left it: (?!the second)', r'DELETE /channels/\d+/messages/\d+ ',
               r'log faces at first: \d+ emoji \["unicode:thumbsup", "unicode:heart", "custom:\d+:\d+"\] stickers \[\]', r'log faces one more: .*"unicode:grinning"\]',
               r'log faces as before: .*"custom:\d+:\d+"\] ', r'log faces sticker: .*stickers \[\d+\]', r'log faces round: 50 ', r'log faces square: 0 '],
@@ -77,7 +78,9 @@ EXPECT = {
                 r'GET /guilds/\d+/audit-logs .*"before": "\d+"', r'log mods card: \S.* was judged 3 times, wrote [1-9]', r'log mods further: .* was judged 4 times',
                 r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
                 r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
-                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed',
+                # Everyone could write and send files before; both come back.
+                r'PUT /channels/\d+/permissions/\d+ .*"allow": "32768", "deny": "274877908992"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "274877941760", "deny": "0"'],
     # Fluxer didn't say that someone joined, and only gave the number of whoever left.
     "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
               r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',

@@ -462,9 +462,27 @@ fn draw(strokes: &[S], size: i32) -> Vec<u8> {
     out
 }
 
+/// What says more about itself when the pointer rests on it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Named {
+    Icon(Sign),
+    /// A changed message, and when that was last. 0 if that isn't known.
+    Edited(i64),
+}
+
+impl Named {
+    fn name(self) -> String {
+        match self {
+            Named::Icon(s) => s.row().1.into(),
+            Named::Edited(0) => "Edited".into(),
+            Named::Edited(at) => format!("Last edited {}", crate::full_time(at)),
+        }
+    }
+}
+
 /// What the pointer rests on, until its name shows and after.
 pub struct Hint {
-    sign: Sign,
+    sign: Named,
     r: Rect,
     /// When to show it. None once shown.
     pub at: Option<Instant>,
@@ -505,7 +523,7 @@ impl App {
         if !self.cfg.icons {
             return self.centre(cv, s.row().0, r, face, col);
         }
-        self.signs.push((r, s));
+        self.signs.push((r, Named::Icon(s)));
         self.drawing(cv, s, r, self.icon_size(), col);
     }
 
@@ -589,6 +607,11 @@ impl App {
         }
     }
 
+    /// The name on show, for the tests.
+    pub fn hint_words(&self) -> String {
+        self.hint.as_ref().filter(|h| h.at.is_none()).map_or("nothing".into(), |h| h.sign.name())
+    }
+
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
@@ -598,7 +621,8 @@ impl App {
         };
         let t = self.theme.clone();
         let c = &t.colors;
-        let (_, name, cmd, _) = sign.row();
+        let name = &sign.name();
+        let cmd = if let Named::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };

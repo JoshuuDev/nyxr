@@ -14,6 +14,14 @@
   that is looked up every 30 seconds.
 - Past actions can be read back as far as Fluxer keeps the log, 45 days.
 - Ctrl+Enter does what the window to time out, kick or ban says.
+- Voice channels have a speaker before their name in the channel list.
+- "(edited)" is smaller and no longer looks like part of the message. Rest the pointer
+  on it to see when that was last.
+
+**Fixes**
+
+- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
+  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
 
 ## 0.5.1
 
@@ -44,6 +52,8 @@
   nothing it asked for is sent or shown.
 - Editing a message that someone deletes brings back what you were writing before.
 - Deleting the open channel closes its topic and pins.
+- Letting everyone write again in a channel you closed brings back exactly what was
+  allowed before, not only what wasn't forbidden.
 - Stickers and emoji that you can't use in a channel are no longer offered there.
 - Ctrl+Shift+E takes the marks off a selected block of code instead of adding more.
 
