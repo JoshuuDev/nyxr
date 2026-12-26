@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Slow mode is also shown below the message box when your roles let you ignore it. It
+  says that you're immune.
+
 ## 0.5.1
 
 **New**

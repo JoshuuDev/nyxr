@@ -212,7 +212,7 @@ pub fn fit(w: u32, h: u32, mw: i32, mh: i32, scale: f32) -> (i32, i32) {
 }
 
 /// A length of time in the largest unit that fits it.
-fn span(secs: u32) -> String {
+pub(crate) fn span(secs: u32) -> String {
     let (n, unit) = match secs {
         0..=59 => (secs, "second"),
         60..=3599 => (secs / 60, "minute"),
@@ -1378,18 +1378,17 @@ impl App {
                 (self.d.user_name(t.1, guild), col)
             })
             .collect();
-        let slow = self.d.channels.get(&self.chan).map_or(0, |c| c.rate_limit_per_user);
+        // What is on the left ends before what is on the right.
+        let mut end = outer.right();
         self.slow_at = Rect::default();
         self.slow_shown = crate::compose::wait_text(self.slow_left(self.chan));
-        if slow > 0 && !self.d.can_in(self.chan, crate::admin::HURRY) {
-            let (s, col) = match self.slow_shown.as_str() {
-                "" => (format!("slow mode, one message every {}", span(slow)), c.faint),
-                left => (format!("slow mode, wait {left}"), c.accent),
-            };
+        if let Some((s, waits)) = self.slow_words(self.chan) {
+            let col = if waits { c.accent } else { c.faint };
             let w = self.tw(&s, Face::Small);
             let x = outer.right() - w - self.px(4.0);
             self.txt(cv, &s, x, area.bottom() - foot / 2, w + 1, Face::Small, col);
             self.slow_at = Rect::new(outer.x, area.bottom() - foot, outer.w, foot);
+            end = x - self.px(8.0);
         }
         // Everyone in the colour of their role.
         let mut line: Vec<(String, Color)> = Vec::new();
@@ -1408,7 +1407,7 @@ impl App {
         }
         let mut x = outer.x + self.px(4.0);
         for (s, col) in line {
-            x += self.txt(cv, &s, x, area.bottom() - foot / 2, (outer.right() - x).max(0), Face::Small, col);
+            x += self.txt(cv, &s, x, area.bottom() - foot / 2, (end - x).max(0), Face::Small, col);
         }
         outer.y - self.px(8.0)
     }
