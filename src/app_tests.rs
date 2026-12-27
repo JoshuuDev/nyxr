@@ -276,6 +276,7 @@ fn show_more_anchors_the_first_line_and_lasts_for_this_visit() {
 
 #[test]
 fn stamp_hints_and_only_visible_relative_times_wake() {
+    use crate::icons::Caption;
     let mut d = desk();
     d.open(GENERAL, 990..1001);
     let mut m = msg(1001, GENERAL, ME);
@@ -285,7 +286,8 @@ fn stamp_hints_and_only_visible_relative_times_wake() {
     d.paint();
     assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(1));
     for secs in [1700000003, 1767225600] {
-        let (r, _) = d.a.signs.iter().find(|s| matches!(s.1, crate::icons::Caption::Time(t) if t == secs)).unwrap();
+        let (r, _) =
+            d.a.signs.iter().find(|s| matches!(s.1, Caption::Time(t) | Caption::Edited(t) if t == secs)).unwrap();
         d.a.pointer(r.x + r.w / 2, r.y + r.h / 2);
         assert!(d.a.hint.is_some());
     }
@@ -1229,6 +1231,99 @@ fn found_messages_follow_edits_and_deletions() {
 }
 
 #[test]
+fn a_reaction_counts_wherever_the_message_is_on_show() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    // One is from the open channel, the other isn't.
+    let hits = vec![msg(990, GENERAL, MIRA), msg(700, RANDOM, MIRA)];
+    d.a.search = Some(Search { hits, total: 2, ..Default::default() });
+    d.a.popup = Some(Popup::Pins(Search { hits: vec![msg(990, GENERAL, MIRA)], total: 1, ..Default::default() }));
+    // The pins are still there below a picture.
+    d.a.act(Act::Zoom(Default::default()));
+    assert!(matches!(d.a.under.as_deref(), Some(Popup::Pins(_))));
+    let thumb = || Emoji { name: "👍".into(), ..Default::default() };
+    let count = |m: &Message| m.reactions.iter().map(|r| r.count).sum::<u32>();
+    let all = |d: &Desk| {
+        let Some(Popup::Pins(p)) = d.a.under.as_deref() else { panic!("the pins went away") };
+        let s = d.a.search.as_ref().unwrap();
+        let log = d.a.logs[&GENERAL].msgs.iter().find(|m| m.id == 990).unwrap();
+        [count(log), count(&s.hits[0]), count(&p.hits[0]), count(&s.hits[1])]
+    };
+    d.a.act(Act::React(990, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 0]);
+    d.a.act(Act::React(700, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 1]);
+    assert_eq!(d.a.shown(700).map(|m| m.channel_id), Some(RANDOM));
+    // Again takes it back.
+    d.a.act(Act::React(700, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 0]);
+    d.on(Ev::ReactionsCleared { channel: GENERAL, message: 990, emoji: None });
+    assert_eq!(all(&d), [0; 4]);
+}
+
+#[test]
+fn what_was_found_stands_below_its_channel_and_works() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let with = |mut m: Message, text: &str| {
+        m.content = text.into();
+        m
+    };
+    let long = vec!["line"; 60].join("\n");
+    let hits = vec![
+        with(msg(995, GENERAL, MIRA), "see <#101> and https://example.org/a"),
+        msg(994, GENERAL, MIRA),
+        with(msg(700, RANDOM, MIRA), &long),
+        msg(993, GENERAL, MIRA),
+    ];
+    d.a.search = Some(Search { hits, total: 4, done: Some("x".into()), ..Default::default() });
+    d.a.resize(1100, 1400, 1.0);
+    d.paint();
+    let right = d.a.area_right;
+    let there = |d: &Desk, f: fn(&Act) -> bool| -> Vec<Rect> {
+        let mut v: Vec<Rect> =
+            d.a.hits.iter().filter(|h| right.contains(h.r.x, h.r.y) && f(&h.act)).map(|h| h.r).collect();
+        v.sort_by_key(|r| r.y);
+        v
+    };
+    // Three channels: the second message goes on in the first one.
+    let names = there(&d, |a| matches!(a, Act::Open(GENERAL | RANDOM)));
+    let cards = there(&d, |a| matches!(a, Act::Goto(..)));
+    assert_eq!(cards.len(), 4);
+    let inside = |r: &Rect| cards.iter().any(|c| c.contains(r.x, r.y));
+    assert_eq!(names.iter().filter(|r| !inside(r)).count(), 3);
+    // What is in a message does its own thing, and lies on top of the way to it.
+    assert_eq!(names.iter().filter(|r| inside(r)).count(), 1);
+    let link = there(&d, |a| matches!(a, Act::Url(u) if u == "https://example.org/a"))[0];
+    assert!(matches!(d.a.hit(link.x + 2, link.y + 2).unwrap().act, Act::Url(_)));
+    assert!(d.a.hits.iter().filter(|h| inside(&h.r)).all(|h| !matches!(h.alt, Some(Act::MsgMenu(_)))));
+    // A long one is cut off until it is asked for.
+    let more = there(&d, |a| matches!(a, Act::Found(_)));
+    assert_eq!(more.len(), 1);
+    assert!(cards[2].h < 500);
+    d.a.act(Act::Found(crate::view::found::Do::Whole(700)));
+    d.paint();
+    assert!(there(&d, |a| matches!(a, Act::Found(_))).is_empty());
+    assert!(there(&d, |a| matches!(a, Act::Goto(..)))[2].h > 700);
+}
+
+#[test]
+fn what_blocked_people_wrote_is_found_but_hidden() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": "2", "type": 2})))));
+    d.a.search =
+        Some(Search { hits: vec![msg(995, RANDOM, MIRA)], total: 1, done: Some("x".into()), ..Default::default() });
+    d.paint();
+    let right = d.a.area_right;
+    let hides = |d: &Desk| d.a.hits.iter().any(|h| right.contains(h.r.x, h.r.y) && matches!(h.act, Act::Spoiler(995)));
+    assert!(hides(&d));
+    d.a.act(Act::Spoiler(995));
+    d.paint();
+    assert!(!hides(&d));
+}
+
+#[test]
 fn an_edit_brings_along_who_it_names() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
@@ -1983,6 +2078,194 @@ fn deleting_the_open_channel_closes_its_topic_and_pins() {
     d.on(Ev::GuildDel(ROCKS));
     assert_eq!(d.a.chan, 0);
     assert!(d.a.popup.is_none());
+}
+
+#[test]
+fn a_deleted_message_leads_to_who_wrote_it() {
+    use crate::modview::{Do, News};
+    let mut d = desk();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().owner = ME;
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Mod(Do::Toggle));
+    d.paint();
+    d.said(1001, RANDOM, 7);
+    // The log only has the ID of the message, which isn't anyone's.
+    let gone = |d: &mut Desk, chan: Id, id: Id, entry: Id| {
+        d.on(Ev::Delete { channel: chan, ids: vec![id] });
+        d.on(Ev::Watched(News::Logged(
+            TEA,
+            Box::new(from(json!({
+                "id": entry.to_string(), "action_type": 72, "user_id": "8", "target_id": id.to_string(),
+                "options": {"channel_id": chan.to_string()},
+            }))),
+        )));
+        d.paint();
+        let shown = |h: &Hit| match h.act {
+            Act::Mod(Do::Show(u, e)) if e == entry => Some(u),
+            _ => None,
+        };
+        d.a.hits.iter().find_map(shown)
+    };
+    assert_eq!(gone(&mut d, GENERAL, 995, 5001), Some(MIRA));
+    assert_eq!(gone(&mut d, RANDOM, 1001, 5002), Some(7));
+    // Whose it was isn't known. Who deleted it is.
+    assert_eq!(gone(&mut d, RANDOM, 600, 5003), Some(8));
+}
+
+#[test]
+fn the_mod_view_costs_nothing_until_it_is_open() {
+    use crate::modview::{Do, News};
+    let mut d = desk();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().owner = ME;
+    d.a.cfg.people = true;
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    d.paint();
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert!(d.a.dirty.empty() && d.a.modview.is_none());
+    d.a.act(Act::Mod(Do::Toggle));
+    d.paint();
+    d.on(Ev::Watched(News::Went(ROCKS, MIRA)));
+    assert_eq!(d.a.mod_words(), "");
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert_eq!(d.a.mod_words(), "u2 left");
+    // Only its own column is drawn again.
+    assert_eq!(d.a.dirty, d.a.area_right);
+    // Letters are for someone only once they were chosen there. Moving the pointer
+    // doesn't change that, but going back to the text does.
+    let text = |d: &mut Desk, s: &str| d.a.typed(s);
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    d.a.act(Act::Mod(Do::Show(MIRA, 0)));
+    d.paint();
+    d.a.pointer(5, 5);
+    text(&mut d, "b");
+    assert!(matches!(d.a.popup, Some(Popup::Case(_))));
+    d.a.act(Act::Close);
+    d.a.act(Act::Editor(0, 0));
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    assert_eq!(d.a.ed_string().len(), 2);
+    // The members take its place again.
+    d.a.act(Act::People);
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view && d.a.cfg.people);
+    // Where nothing can be moderated it doesn't open.
+    d.open(QUARTZ, 990..1001);
+    d.a.act(Act::Mod(Do::Toggle));
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view);
+}
+
+#[test]
+fn long_text_scrolls_in_the_message_box() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_editor("short");
+    d.paint();
+    assert!(!d.a.box_scrolls());
+    d.a.set_editor(&(1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n"));
+    d.paint();
+    let (shown, lh) = (d.a.area_box, d.a.area_ed.h / 30);
+    assert_eq!(shown.h, 9 * lh);
+    // The end is in view, where the cursor is. The conversation stays where it was.
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom());
+    let at = (shown.x + shown.w / 2, shown.y + 5);
+    d.a.pointer(at.0, at.1);
+    d.a.wheel(5.0 * lh as f32);
+    d.paint();
+    assert_eq!((d.a.area_ed.bottom(), d.a.log().scroll), (shown.bottom() + 5 * lh, 0.0));
+    d.paint();
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom() + 5 * lh, "painting alone doesn't scroll back");
+    // Neither end can be passed.
+    d.a.wheel(1e6);
+    d.paint();
+    assert_eq!(d.a.area_ed.y, shown.y);
+    d.a.wheel(-1e6);
+    d.paint();
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom());
+    // A click goes to the line that is seen there, and typing brings the cursor back.
+    d.a.wheel(1e6);
+    d.paint();
+    d.a.pointer(d.a.area_ed.x + 2, shown.y + 2 * lh + 3);
+    d.a.click(false);
+    assert_eq!(cosmic_text::Edit::cursor(&d.a.ed).line, 2);
+    d.a.wheel(-1e6);
+    d.paint();
+    d.a.typed("x");
+    d.paint();
+    assert_eq!(d.a.area_ed.y, shown.y - 2 * lh);
+    assert!(d.a.ed_string().contains("\nxline 3\n"));
+}
+
+#[test]
+fn what_is_too_long_is_counted_and_stays_in_the_box() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.d.max_message = 2000;
+    for (n, left) in [(1499, None), (1500, Some(500)), (2000, Some(0)), (2293, Some(-293))] {
+        d.a.set_editor(&"a".repeat(n));
+        d.paint();
+        assert_eq!(d.a.room_left(), left, "{n}");
+    }
+    d.press_key(K::Enter, false);
+    assert_eq!((d.a.ed_text.len(), d.a.pending.len()), (2293, 0));
+    assert_eq!(d.a.toast.as_ref().unwrap().0, "Shorten the message to 2000 characters.");
+    // An emoji is two, and what goes out counts, not what is seen: a mention is longer.
+    d.a.set_editor(&"\u{1f600}".repeat(1000));
+    assert_eq!(d.a.room_left(), Some(0));
+    d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
+    let seen = d.a.room_left().unwrap();
+    d.a.picked = vec![(format!("@u{MIRA}"), MIRA)];
+    d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
+    assert_eq!(d.a.room_left().unwrap(), seen - 1);
+    d.a.picked.clear();
+    d.a.set_editor(&"a".repeat(2000));
+    d.press_key(K::Enter, false);
+    assert_eq!((d.a.ed_text.len(), d.a.pending.len()), (0, 1));
+}
+
+#[test]
+fn buttons_over_selected_text_mark_it() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_editor("some words");
+    d.paint();
+    assert!(d.a.format_at.empty());
+    d.a.key(KeyIn { k: K::Char, text: "a".into(), ctrl: true, shift: false, alt: false });
+    d.paint();
+    let bar = d.a.format_at;
+    assert!(!bar.empty() && bar.bottom() <= d.a.area_ed.y);
+    let press = |d: &mut Desk, mark: &str| {
+        let hit = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::Wrap(m) if m == mark)).unwrap().r;
+        d.a.pointer(hit.x + hit.w / 2, hit.y + hit.h / 2);
+        // As the mouse does it: over messages a press counts once it is let go.
+        d.a.down();
+        d.a.up();
+        d.paint();
+    };
+    press(&mut d, "||");
+    press(&mut d, "**");
+    assert_eq!(d.a.ed_string(), "||**some words**||");
+    press(&mut d, "**");
+    press(&mut d, "||");
+    assert_eq!(d.a.ed_string(), "some words");
+    for mark in ["*", "__", "~~", "`"] {
+        press(&mut d, mark);
+        assert_eq!(d.a.ed_string(), format!("{mark}some words{mark}"));
+        press(&mut d, mark);
+    }
+    // It waits while the mouse still selects, and goes with what was selected.
+    let r = d.a.area_ed;
+    d.a.pointer(r.x + 1, r.y + 5);
+    d.a.down();
+    d.a.drag(r.x + 60, r.y + 5);
+    d.paint();
+    assert!(d.a.format_at.empty());
+    d.a.up();
+    d.paint();
+    assert!(!d.a.format_at.empty());
+    d.a.typed("x");
+    d.paint();
+    assert!(d.a.format_at.empty());
 }
 
 #[test]

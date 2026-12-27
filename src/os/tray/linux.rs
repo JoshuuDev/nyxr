@@ -78,6 +78,7 @@ fn serve(tx: &Tx, live: &AtomicBool, mut reader: UnixStream, latest: &Mutex<Stat
     let mut state = *latest.lock().map_err(|_| ())?;
     loop {
         while let Some(m) = b.next()? {
+            #[allow(clippy::collapsible_match)]
             match (m.kind(), m.member()) {
                 (4, b"NameOwnerChanged" | b"StatusNotifierHostUnregistered") => return Ok(()),
                 (1, _) => {

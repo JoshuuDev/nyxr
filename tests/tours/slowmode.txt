@@ -7,6 +7,7 @@ type general museum
 key enter
 wait 900
 where museum
+slow off
 type !slow
 key enter
 wait 800
@@ -17,6 +18,7 @@ type two
 key enter
 wait 300
 text held
+slow held
 check held
 shot slow.png
 wait 6500
@@ -24,3 +26,20 @@ check waited
 key enter
 wait 600
 text later
+wait 6500
+slow over
+# Its owner never has to wait.
+key ctrl+k
+type general night
+key enter
+wait 900
+type !slow
+key enter
+wait 800
+slow immune
+type three
+key enter
+wait 600
+slow immune
+shot slow-immune.png
+check immune

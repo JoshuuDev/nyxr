@@ -26,6 +26,7 @@ pub enum Sign {
     PinnedChat,
     Message,
     People,
+    Mods,
     Friends,
     Group,
     Follow,
@@ -80,6 +81,12 @@ pub enum Sign {
     Reply,
     CopyCode,
     More,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Spoiler,
 }
 
 /// A stroke on a grid of 24 by 24.
@@ -189,6 +196,20 @@ const PEOPLE: &[S] = &[
     Arc(9.0, 20.5, 6.5, 180.0, 360.0),
     Arc(15.0, 8.0, 3.7, 285.0, 435.0),
     Arc(14.5, 20.5, 6.5, 295.0, 360.0),
+];
+const SHIELD: &[S] = &[
+    Line(&[
+        (12.0, 3.0),
+        (19.5, 5.8),
+        (19.5, 11.5),
+        (17.8, 16.0),
+        (12.0, 21.0),
+        (6.2, 16.0),
+        (4.5, 11.5),
+        (4.5, 5.8),
+        (12.0, 3.0),
+    ]),
+    Line(&[(8.8, 11.8), (11.2, 14.2), (15.4, 9.4)]),
 ];
 const BELL: &[S] = &[
     Arc(12.0, 9.5, 5.5, 180.0, 360.0),
@@ -301,6 +322,32 @@ const SMILE: &[S] = &[
     Bold((15.2, 9.7), (15.2, 9.7), 2.6),
     Arc(12.0, 12.0, 4.8, 25.0, 155.0),
 ];
+/// A letter B, as heavy as what it makes.
+const HEAVY_B: &[S] = &[
+    Bold((7.5, 5.0), (7.5, 19.0), 2.8),
+    Bold((7.5, 5.0), (12.5, 5.0), 2.8),
+    Bold((12.5, 5.0), (15.3, 6.6), 2.8),
+    Bold((15.3, 6.6), (15.3, 9.8), 2.8),
+    Bold((15.3, 9.8), (12.5, 11.6), 2.8),
+    Bold((7.5, 11.6), (13.2, 11.6), 2.8),
+    Bold((13.2, 11.6), (16.6, 13.6), 2.8),
+    Bold((16.6, 13.6), (16.6, 17.0), 2.8),
+    Bold((16.6, 17.0), (13.2, 19.0), 2.8),
+    Bold((13.2, 19.0), (7.5, 19.0), 2.8),
+];
+const STRUCK_S: &[S] = &[
+    Line(&[(16.8, 7.6), (15.7, 5.4), (13.3, 4.2), (10.6, 4.2), (8.3, 5.4), (7.4, 7.6), (8.1, 9.6)]),
+    Line(&[(15.6, 14.2), (16.7, 16.3), (15.8, 18.6), (13.4, 19.8), (10.6, 19.8), (8.2, 18.6), (7.1, 16.4)]),
+    Line(&[(4.0, 12.0), (20.0, 12.0)]),
+];
+/// An eye, struck out.
+const NO_EYE: &[S] = &[
+    Line(&[(2.5, 12.0), (5.0, 8.7), (8.3, 6.5), (12.0, 5.7), (15.7, 6.5), (19.0, 8.7), (21.5, 12.0)]),
+    Line(&[(2.5, 12.0), (5.0, 15.3), (8.3, 17.5), (12.0, 18.3), (15.7, 17.5), (19.0, 15.3), (21.5, 12.0)]),
+    Arc(12.0, 12.0, 3.0, 0.0, 360.0),
+    Cut(SLASH.0, SLASH.1),
+    Line(&[SLASH.0, SLASH.1]),
+];
 const REPLY: &[S] = &[
     Line(&[(9.0, 5.0), (3.5, 10.5), (9.0, 16.0)]),
     Line(&[(3.5, 10.5), (14.0, 10.5)]),
@@ -348,6 +395,7 @@ impl Sign {
             Sign::PinnedChat => ("pin", "Pinned chat", None, PIN),
             Sign::Message => ("Message", "Send a direct message", None, BUBBLE),
             Sign::People => ("people", "Members", Some(Cmd::People), PEOPLE),
+            Sign::Mods => ("mods", "Mod view", Some(Cmd::Mods), SHIELD),
             Sign::Friends => ("friends", "Friends", None, FRIEND),
             Sign::Group => ("new group", "New group", None, GROUP),
             Sign::Follow => ("follow", "Follow", None, BELL),
@@ -421,6 +469,40 @@ impl Sign {
                 ],
             ),
             Sign::More => ("more", "More", None, DOTS),
+            Sign::Bold => ("B", "Bold", Some(Cmd::Bold), HEAVY_B),
+            Sign::Italic => (
+                "I",
+                "Italic",
+                Some(Cmd::Italic),
+                &[
+                    Line(&[(10., 4.5), (17.5, 4.5)]),
+                    Line(&[(6.5, 19.5), (14., 19.5)]),
+                    Line(&[(14., 4.5), (10., 19.5)]),
+                ],
+            ),
+            Sign::Underline => (
+                "U",
+                "Underline",
+                Some(Cmd::Underline),
+                &[
+                    Line(&[(7., 3.5), (7., 11.)]),
+                    Arc(12., 11., 5., 0., 180.),
+                    Line(&[(17., 11.), (17., 3.5)]),
+                    Line(&[(5.5, 20.), (18.5, 20.)]),
+                ],
+            ),
+            Sign::Strike => ("S", "Strikethrough", Some(Cmd::Strike), STRUCK_S),
+            Sign::Code => (
+                "<>",
+                "Code",
+                Some(Cmd::Code),
+                &[
+                    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
+                    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
+                    Line(&[(14., 4.5), (10., 19.5)]),
+                ],
+            ),
+            Sign::Spoiler => ("||", "Spoiler", Some(Cmd::Spoiler), NO_EYE),
         }
     }
 }
@@ -472,10 +554,14 @@ fn draw(strokes: &[S], size: i32) -> Vec<u8> {
     out
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// What says more about itself when the pointer rests on it.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Caption {
     Icon(Sign),
+    /// A moment.
     Time(i64),
+    /// A changed message, and when that was last.
+    Edited(i64),
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -518,19 +604,31 @@ impl App {
 
     /// An icon in the middle of a place, or its word.
     pub fn sign(&mut self, cv: &mut Canvas, s: Sign, r: Rect, face: Face, col: Color) {
-        let (word, _, _, strokes) = s.row();
         if !self.cfg.icons {
-            return self.centre(cv, word, r, face, col);
+            return self.centre(cv, s.row().0, r, face, col);
         }
         self.signs.push((r, Caption::Icon(s)));
-        let n = self.icon_size();
+        self.drawing(cv, s, r, self.icon_size(), col);
+    }
+
+    /// What stands before a channel in a list. A sound shows where people talk.
+    pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
+        if ch.kind == 2 && self.cfg.icons {
+            let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
+            return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
+        }
+        self.mark_txt(cv, ch.mark(), r, col);
+    }
+
+    /// An icon of any size in the middle of a place.
+    fn drawing(&mut self, cv: &mut Canvas, s: Sign, r: Rect, n: i32, col: Color) {
         let (x, y) = (r.x + (r.w - n) / 2, r.y + (r.h - n) / 2);
         if cv.visible(&Rect::new(x, y, n, n)) {
             // Another zoom makes the old sizes useless.
             if self.drawn.len() > 60 {
                 self.drawn.clear();
             }
-            let mask = self.drawn.entry((s, n)).or_insert_with(|| draw(strokes, n));
+            let mask = self.drawn.entry((s, n)).or_insert_with(|| draw(s.row().3, n));
             cv.mask(x, y, n, n, mask, col);
         }
     }
@@ -597,6 +695,27 @@ impl App {
         }
     }
 
+    /// What it says, and a second line that may be empty.
+    fn caption(&self, s: Caption) -> (String, String) {
+        let exact = |secs| self.cfg.display.exact_time(secs);
+        match s {
+            Caption::Icon(s) => (s.row().1.into(), String::new()),
+            Caption::Edited(at) => (format!("Last edited {}", exact(at)), crate::judge::away(at)),
+            Caption::Time(at) => (exact(at), crate::judge::away(at)),
+        }
+    }
+
+    /// The name on show, for the tests.
+    pub fn hint_words(&self) -> String {
+        let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return "nothing".into() };
+        let (name, more) = self.caption(h.sign);
+        if more.is_empty() {
+            name
+        } else {
+            format!("{name} / {more}")
+        }
+    }
+
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
@@ -606,27 +725,24 @@ impl App {
         };
         let t = self.theme.clone();
         let c = &t.colors;
-        let date;
-        let (name, cmd) = match sign {
-            Caption::Icon(icon) => {
-                let (_, name, cmd, _) = icon.row();
-                (name, cmd)
-            }
-            Caption::Time(secs) => {
-                date = format!("{}, {}", crate::date(secs), self.cfg.display.exact_clock(secs));
-                (date.as_str(), None)
-            }
-        };
+        let (name, more) = &self.caption(sign);
+        let cmd = if let Caption::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
         let nw = self.tw(name, Face::Small);
-        let (w, h) = (nw + kw + 2 * p, self.px(26.0));
+        let (mw, line) = (self.tw(more, Face::Small), self.px(18.0));
+        let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
         // Below the button, or above where that has no room.
         let y = if r.bottom() + gap + h <= self.size.1 { r.bottom() + gap } else { r.y - gap - h };
         let b = Rect::new(x, y, w, h);
         cv.boxed(b, self.px(t.shape.radius as f32), self.px(1.0), c.border, c.raised);
+        if mw > 0 {
+            let first = Rect::new(b.x, b.y + self.px(4.0), w, line);
+            self.centre(cv, name, first, Face::Small, c.bright);
+            return self.centre(cv, more, Rect { y: first.bottom(), ..first }, Face::Small, c.muted);
+        }
         self.txt(cv, name, b.x + p, b.y + h / 2, nw, Face::Small, c.text);
         self.txt(cv, &key, b.x + 2 * p + nw, b.y + h / 2, kw, Face::Small, c.muted);
     }
@@ -636,7 +752,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 68] = [
+    const ALL: [Sign; 69] = [
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,
@@ -651,6 +767,7 @@ mod tests {
         Sign::PinnedChat,
         Sign::Message,
         Sign::People,
+        Sign::Mods,
         Sign::Friends,
         Sign::Group,
         Sign::Follow,

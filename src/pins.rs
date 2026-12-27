@@ -43,8 +43,20 @@ impl App {
         self.net.side(move |h| Some(Ev::Pins(now, h.get(&path))));
     }
 
+    /// Closes them, even below something else.
+    pub fn pins_close(&mut self) {
+        let other = |p: &Popup| !matches!(p, Popup::Pins(_));
+        self.popup = self.popup.take().filter(other);
+        self.under = self.under.take().filter(|p| other(p));
+    }
+
     pub fn pins_came(&mut self, now: Instant, result: Result<Pins, String>) {
-        let Some(Popup::Pins(s)) = &mut self.popup else { return };
+        for i in result.iter().flat_map(|p| &p.items) {
+            self.learn(&i.message);
+        }
+        // A picture from one of them may be open above them.
+        let top = self.popup.as_mut().filter(|p| p.stays());
+        let Some(Popup::Pins(s)) = top.or(self.under.as_deref_mut()) else { return };
         if s.pin_request != Some(now) {
             return;
         }

@@ -277,7 +277,7 @@ impl App {
         }
         cv.rrect(play, rad.min(side / 2), if self.hot(&play) { c.selected } else { c.accent });
         self.sign(cv, sign, play, Face::Small, if self.hot(&play) { c.selected_text } else { c.on_accent });
-        let alt = (msg != 0).then_some(Act::MsgMenu(msg));
+        let alt = self.menu_of(msg);
         let act = if inline { Act::Audio(clip.url.clone(), None) } else { Act::Play(clip.original.clone()) };
         self.hits.push(Hit { r: play.intersect(&area), act, alt: alt.clone() });
         let left = play.right() + pad;

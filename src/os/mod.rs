@@ -72,7 +72,6 @@ pub use {
 };
 
 /// Lets fonts that the system brings along stand in for those the themes name.
-#[cfg(any(windows, target_os = "macos"))]
 fn replace(db: &mut cosmic_text::fontdb::Database, list: &[(&str, &[&str])]) {
     for (name, others) in list {
         let has = |f: &cosmic_text::fontdb::FaceInfo, n: &str| f.families.iter().any(|x| x.0 == n);
@@ -163,6 +162,13 @@ pub fn capture(
     _: impl FnMut(Option<Desktop>) -> Result<(), String>,
 ) -> Result<(), String> {
     Err("nyxr can't share a screen on this system yet.".into())
+}
+
+/// How many threads share work that is too much for one: up to four, and half of what
+/// the computer can do at once.
+pub fn hands() -> usize {
+    static HANDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *HANDS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(4))
 }
 
 #[cfg(test)]

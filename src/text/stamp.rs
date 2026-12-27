@@ -4,6 +4,11 @@ use super::{Display, Span};
 
 const WEEK: [&str; 7] = ["Thursday", "Friday", "Saturday", "Sunday", "Monday", "Tuesday", "Wednesday"];
 
+/// The day of the week, for days since 1970.
+pub fn weekday(day: i64) -> &'static str {
+    WEEK[day.rem_euclid(7) as usize]
+}
+
 pub(super) fn parse(display: &Display, raw: &str) -> Option<(String, Span)> {
     let (number, style) = raw.split_once(':').unwrap_or((raw, "f"));
     let secs: i64 = number.parse().ok()?;
@@ -24,7 +29,7 @@ pub(super) fn parse(display: &Display, raw: &str) -> Option<(String, Span)> {
         "d" => numeric(),
         "D" => crate::date(secs),
         "f" => display.full_time(secs),
-        "F" => format!("{}, {}", WEEK[day.rem_euclid(7) as usize], display.full_time(secs)),
+        "F" => format!("{}, {}", weekday(day), display.full_time(secs)),
         "s" => format!("{}, {}", numeric(), short()),
         "S" => format!("{}, {}", numeric(), long()),
         _ => return None,

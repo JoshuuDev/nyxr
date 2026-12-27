@@ -100,6 +100,7 @@ licence texts for a release, and says if one is missing.
 | `src/folders.rs` | Server folders and the order of servers |
 | `src/haul.rs` | Dragging servers, channels, roles and the edges of lists |
 | `src/judge.rs` | The window to time out, kick or ban someone |
+| `src/modview.rs` | The mod view: what happens in a server, and one person's card |
 | `src/me.rs` | Your own settings and profile |
 | `src/here.rs` | Your profile in one server |
 | `src/keys.rs` | Keyboard shortcuts |

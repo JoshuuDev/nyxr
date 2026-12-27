@@ -746,12 +746,14 @@ impl App {
     /// Keys in a forum. False when the composer should have them.
     pub fn forum_key(&mut self, e: &KeyIn) -> bool {
         let page = self.area_forum().h as f32 * 0.85;
+        let mods = self.mod_open();
         let Some(f) = self.forum.as_mut().filter(|f| f.id == self.chan) else { return false };
         match (f.writing, e.k) {
             (true, K::Esc) => (f.writing, f.in_title) = (false, false),
             (true, K::Enter | K::Tab | K::Down) if f.in_title => f.in_title = false,
             (true, K::Tab) if e.shift => f.in_title = true,
             (true, _) if !f.in_title => return false,
+            (false, K::Esc) if mods && f.q.is_empty() => return self.mod_escape(),
             (false, K::Esc) => {
                 f.q.clear();
                 self.search_posts();

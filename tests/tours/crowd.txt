@@ -1,0 +1,68 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+press Mod(Toggle
+wait 1500
+mods open
+type !crowd
+key enter
+wait 1200
+mods unsaid
+check unsaid
+joins
+wait 900
+mods looked up
+shot crowd-joined.png
+check looked up
+press Mod(Filter
+wait 100
+shot crowd-filter.png
+press More([("Only what Theo
+wait 100
+shot crowd-choice.png
+press Mod(Only(1002
+wait 900
+mods only
+shot crowd-only.png
+check only
+wheel -9000
+wait 200
+press Mod(Older
+wait 700
+mods only older
+check only older
+press Mod(All
+wait 900
+mods all
+press Mod(Filter
+press More([("Only what Theo
+press Mod(Hide(1002
+wait 900
+mods hidden
+shot crowd-hidden.png
+check hidden
+theme dusk
+shot crowd-dusk.png
+check dusk
+theme page
+shot crowd-page.png
+check page
+theme wired
+restart
+wait 3500
+mods restarted
+press Mod(All
+wait 900
+mods shown
+check shown
+press-right Mod(Show(1001
+wait 100
+shot crowd-menu.png
+press Mod(Only(1001
+wait 900
+mods from a menu

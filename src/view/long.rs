@@ -14,6 +14,11 @@ impl App {
 
     /// Keep the start of the message in place as either its text or a file grows.
     pub(crate) fn resize_message(&mut self, id: Id) {
+        if self.shown(id).is_some() {
+            // It may also be among what was found, whether or not the chat has it.
+            self.lay.forget_card(id);
+            self.all();
+        }
         let Some(&(_, old)) = self.lay.heights.get(&id) else { return };
         let Some(mut log) = self.logs.remove(&self.chan) else { return };
         if let Some(i) = log.msgs.iter().position(|m| m.id == id) {

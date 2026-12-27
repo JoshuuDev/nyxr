@@ -435,7 +435,7 @@ impl App {
             for run in &mut b.runs {
                 run.span = match run.span.take() {
                     Some(Span::Link(url)) if crate::web(&url) => Some(Span::External(url)),
-                    s @ Some(Span::Code | Span::Tint(_)) => s,
+                    s @ Some(Span::Code | Span::Tint(_) | Span::Time(..)) => s,
                     _ => None,
                 };
             }

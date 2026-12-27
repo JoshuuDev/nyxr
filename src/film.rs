@@ -59,6 +59,8 @@ pub struct Film {
     grab: Option<float::Grab>,
     pub bottom: i32,
     shared: Arc<Shared>,
+    /// The picture on show. The worker never waits until it is drawn.
+    front: Picture,
     pub area: Rect,
     pub drag: Option<Control>,
 }
@@ -217,6 +219,7 @@ impl App {
             url: url.clone(),
             original,
             shared: shared.clone(),
+            front: Picture::default(),
             area: Rect::default(),
         }));
         spawn("film", move || {
@@ -389,8 +392,10 @@ impl App {
         let visible = r.intersect(&area);
         p.area = p.area.union(&visible);
         let mut s = p.shared.state.lock().unwrap();
-        s.fresh = false;
-        if s.picture.w == 0 {
+        if std::mem::take(&mut s.fresh) {
+            std::mem::swap(&mut s.picture, &mut p.front);
+        }
+        if p.front.w == 0 {
             drop(s);
             let c = self.theme.colors.clone();
             cv.fill(r, c.raised);
@@ -403,11 +408,11 @@ impl App {
         let h = r.h.min((r.w as f32 / ratio).round() as i32).max(1);
         let dst = Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w, h);
         let c = self.theme.colors.clone();
-        cv.fill(r, c.bg);
-        cv.video(dst, &s.picture);
         let (paused, ms, len, volume) =
             (s.paused, s.seek.unwrap_or(s.ms), s.duration, if s.mute { 0 } else { s.volume });
         drop(s);
+        cv.fill(r, c.bg);
+        cv.video(dst, &p.front);
         let drag = p.drag.is_some();
         let hit = |r: Rect, act| Hit { r: r.intersect(&visible), act: Act::Movie(act), alt: alt.clone() };
         self.hits.push(hit(r, Control::Toggle));

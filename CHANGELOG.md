@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- A mod view for servers where you can moderate (Ctrl+Shift+L, or the shield above the
+  chat). It shows who joins and leaves, bans, and what other moderators do as it
+  happens. Click anyone for their account's age, past actions, your note and all they
+  wrote, shown like search results, and time out, kick, ban or delete from there or from
+  the keyboard. Show only what one person does, or leave someone out, such as a busy
+  bot. Esc closes it. Nothing is asked for while it is closed. Opening it the first time
+  reconnects once. In servers with more than 250 members Fluxer doesn't say who joins,
+  so while it is open there, that is looked up every 30 seconds. It says so when that
+  doesn't work.
+- Past actions can be read back as far as Fluxer keeps the log, 45 days.
+- Ctrl+Enter does what the window to time out, kick or ban says.
+- Search results and pinned messages show all that is in them: pictures, videos, sound,
+  files, link previews and reactions. Links, names, channels and reactions in them can be
+  clicked as in the chat, and a click anywhere else still goes to the message. Results
+  stand below the name of their channel, which is only said again when it changes.
+  Right-click one to react to it, copy it or delete it without leaving the list. Long
+  ones open up on a click.
+- Voice channels have a speaker before their name in the channel list.
+- Slow mode is also shown below the message box when your roles let you ignore it. It
+  says that you're immune.
+- On Linux, videos up to 4K play in the chat instead of opening in another app.
+- Videos load up to 8 MB ahead, with larger requests while they play on. 4K needs that.
+- The exact time under the pointer now also says the day of the week and how long ago
+  that was or how far ahead it is. It works for link previews, closed polls and lines
+  such as "joined the server" too.
+- Text that is taller than the message box scrolls with the wheel, or by dragging past
+  its edge while selecting.
+- The number below the message box counts down what still fits, from 500 characters
+  before the limit on. It turns from grey through amber to red, and is negative for what
+  is too much.
+- Select text in the message box for buttons that make it bold, italic, underlined,
+  struck through, code or a spoiler. A second press takes that away again.
+
+**Fixes**
+
+- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
+  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
+- The members in the server settings no longer stay away until you search for someone.
+  Fluxer refuses an empty search.
+- Pictures, videos, sound and files whose name has letters such as é or Ж no longer
+  fail to load, play or save. Pictures said "Preview unavailable".
+
 ## 0.6.0
 
 **Getting around**

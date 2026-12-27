@@ -37,6 +37,8 @@ pub enum Span {
     Code,
     /// Unix seconds and when the label changes next (zero for a fixed time).
     Time(i64, i64),
+    /// A moment that nyxr wrote itself, not someone in a message.
+    When(i64),
     Edited(i64),
     Cell(Align),
     /// A word of a code block in its own colour.
@@ -988,7 +990,13 @@ impl Fonts {
                             a = a.color(ct(col));
                         }
                     }
-                    Span::Cell(_) | Span::Time(..) | Span::Jump(_) | Span::Spoiler | Span::Hidden(_) | Span::Code => {}
+                    Span::Cell(_)
+                    | Span::Time(..)
+                    | Span::When(_)
+                    | Span::Jump(_)
+                    | Span::Spoiler
+                    | Span::Hidden(_)
+                    | Span::Code => {}
                 }
             }
             for (t, emoji) in split_emoji(&shown) {
@@ -1284,6 +1292,7 @@ mod tests {
                             Some(Span::Emoji(e)) => format!("@e{}", e.name),
                             Some(Span::Spoiler) => "@spoiler".into(),
                             Some(Span::Code) => "@code".into(),
+                            Some(Span::Time(at, _)) => format!("@t{at}"),
                             Some(_) => "@other".into(),
                         };
                         format!("{}{}{sp}", r.text, if r.st > 0 { format!("/{}", r.st) } else { String::new() })

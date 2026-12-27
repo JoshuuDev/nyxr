@@ -58,6 +58,10 @@ EXPECT = {
                  r'log target mouse: None'],
     "first": [r'log sign-in: Sign-in declined.*new code', r'log sign-in: Code expired.*new code',
               r'log where empty: Mira', r'POST /search/messages .*"content": "absent"', r'RESULT /search/messages 0'],
+    "edited": [r'log hint before: nothing', r'log hint resting: Last edited (Thursday, 1 January 2026|Wednesday, 31 December 2025), \d\d:\d\d:\d\d / \d+ [a-z]+ ago', r'log hint away: nothing', r'log hint in a new one: Last edited (Thursday, 1 January 2026|Wednesday, 31 December 2025)'],
+    "times": [r'log hint before: nothing', r'log hint written: (Friday, 1 January 2100|Thursday, 31 December 2099), \d\d:\d\d:07 / in 7\d years',
+              r'log hint past: Thursday, 1 January 1970, \d\d:\d\d:05 / \d\d years ago|log hint past: Wednesday, 31 December 1969, \d\d:\d\d:05 / \d\d years ago',
+              r'log hint of a preview: [A-Z][a-z]+day, \d+ [A-Z][a-z]+ \d{4}, \d\d:\d\d:\d\d / (just now|\d+ [a-z]+ ago)', r'log hint of a message: [A-Z][a-z]+day, \d+ [A-Z][a-z]+ \d{4}, \d\d:\d\d:\d\d / (just now|\d+ [a-z]+ ago)', r'log hint away: nothing'],
     "handy": [r'log over lower: the second of two', r'log over upper half: the second of two', r'log over left it: (?!the second)', r'DELETE /channels/\d+/messages/\d+ ',
               r'log faces at first: \d+ emoji \["unicode:thumbsup", "unicode:heart", "custom:\d+:\d+"\] stickers \[\]', r'log faces one more: .*"unicode:grinning"\]',
               r'log faces as before: .*"custom:\d+:\d+"\] ', r'log faces sticker: .*stickers \[\d+\]', r'log faces round: 50 ', r'log faces square: 0 '],
@@ -94,6 +98,10 @@ EXPECT = {
     "reactors": [r'PUT /channels/\d+/messages/\d+/reactions/nod:5004/@me',
                  r'REACTORS /channels/\d+/messages/\d+/reactions/nod:5004 .*"me": true, "count": 1',
                  r'DELETE /channels/\d+/messages/\d+/reactions/nod:5004/@me'],
+    "message-box": [r'log count far: None', r'log count near: Some\(500\)', r'log count warm: Some\(300\)', r'log count warmer: Some\(100\)',
+                  r'log count over: Some\(-293\)', r'log count kept: Some\(-293\)', r'log count empty: None',
+                  r'log composer struck: "~~some words to mark~~"', r'log composer spoiler: "~~\|\|some words to mark\|\|~~"',
+                  r'log composer no spoiler: "~~some words to mark~~"'],
     "format": [r'log composer bold: "\*\*letters\*\*"', r'log composer underline: "__letters__"',
                r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^: ]+/@me', r'PUT /channels/\d+/messages/\d+/reactions/blobcat:5001/@me',
                r'log composer reacted: ""', r'POST /channels/\d+/messages .*"sticker_ids": \["7002"\]', r'log composer sent: ""'],
@@ -108,6 +116,28 @@ EXPECT = {
                 r'POST /channels/\d+/messages/bulk-delete .*"message_ids": \["\d+", "\d+"', r'POST /guilds/\d+/members-search .*"query": "sash"', r'POST /guilds/\d+/members-search .*"user_created_at_gte": \d+',
                 r'PUT /guilds/\d+/bans/\d{15,} .*"reason": "Spam"', r'PUT /guilds/\d+/bans/123456789012345678 ', r'PATCH /channels/\d+ .*"rate_limit_per_user": 30',
                 r'PUT /channels/\d+/permissions/\d+ .*"deny": "274877908992', r'PUT /channels/\d+/permissions/\d+ .*"deny": "0"'],
+    "modview": [r'HEARS /gateway \[\]', r'HEARS /gateway \["GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD"\]',
+                r'log mods at first: closed', r'log mods opened: .*free_gifts_0 joined', r'log mods opened: .* banned ',
+                # One line each: whoever was banned or kicked didn't also leave.
+                r'log mods stirred: (?!.*(Sasha|Beatriz) left)', r'log mods stirred: .*Kaito left.*brand_new joined',
+                r'GET /guilds/\d+/audit-logs .*"before": "\d+"', r'log mods card: \S.* was judged 3 times, wrote [1-9]', r'log mods further: .* was judged 4 times',
+                r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'log mods wrote: Juniper was judged',
+                r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
+                r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
+                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+    # Fluxer didn't say that someone joined, and only gave the number of whoever left.
+    "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
+              r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',
+              r'log mods hidden: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods restarted: (?!(.*; )?Theo )(.*; )?Mira ', r'log mods shown: (.*; )?Theo ', r'log mods from a menu: Mira [^;]+(; Mira [^;]+)+$'],
+    # It says why nobody seems to join, and nobody joins twice.
+    "modview-joins": [r'log mods making: Fluxer is still going through the members\.; (?!.* joined)', r'log mods old: Last join Fluxer lists: \d+ \w+ \d+; ', r"log mods broken: Can't look up who joined: ", r"log mods broken and hidden: Can't look up who joined: [^;]+; (?!(.*; )?Theo )(.*; )?Mira ",
+                      r'log mods greeted: (.*; )?newcomer joined', r'log mods fine: (?!.*newcomer joined.*newcomer joined)(.*; )?newcomer joined', r'log mods erased: Mira deleted a message in #general by Juniper; Theo deleted a message in #general; ',
+                      r'log mods whose: Juniper was judged ', r'log mods unknown: Theo was judged '],
+    # Moving the pointer doesn't take the keys away, and a message is never taken for one.
+    "modview-keys": [r'log keys unopened: for the text, wrote ""', r'log keys clicked: for Juniper, wrote ""', r'log keys moved: for Juniper, wrote ""', r'log keys quiet: for a window, wrote ""', r'log keys not sent: for a window, wrote ""', r'log keys kick: for a window', r'log keys ban: for a window',
+                     r'log keys erase: for a window', r'log keys left: for Juniper, wrote ""', r'log keys in the text: for the text, wrote "tkbd"', r'log mods escaped: closed', r'log mods still there: Juniper', r'log mods escaped again: closed', r'log keys escaped: for the text, wrote "tkbdt"', r'log keys other: for the text, wrote "tkbdth"',
+                     r'log keys by key: for Juniper', r'log keys in the list: for nobody', r'log keys row: for (?!nobody|the text|a window)', r'log keys elsewhere: for the text', r'log mods before: Juniper was judged 3 times', r'log mods unharmed: Juniper was judged 3 times'],
+    "modview-call": [r'log mods in a call: .* joined', r'log mods after it: .* joined', r'log mods closed: closed', r'log mods once more: .* joined', r'WS 4 .*"channel_id": null'],
     "me": [r'copied "1003"', r'PATCH /users/@me .*"accent_color": 16746496, "bio": "First line\\nand \*a second\* one with <:nod:5004>", "global_name": "Nyx", "pronouns": "they/them"',
            r'PATCH /users/@me .*"avatar": "data:image/png', r'PATCH /users/@me .*"banner": null', r'PATCH /users/@me/settings .*"status": "dnd"', r'WS 3 .*"status": "dnd"',
            r'PATCH /users/@me/settings .*"text": "on the roof"', r'PATCH /users/@me/settings .*"expires_at": "20', r'WS 3 .*"on the roof"',
@@ -174,6 +204,9 @@ EXPECT = {
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
                   r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
+    # What was found works where it stands: a reaction goes to its own channel, which isn't open.
+    "found": [r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "http://\S+/channels/\d+/\d+/\d+"',
+              r'log where still: general', r'log where next: (?!general)', r'log audio plays: \d+ / 6', r'DELETE /channels/\d+/messages/\d+ '],
     "finding": [r'log down: 2\d\d messages, scroll 0, ', r'POST /search/messages .*"author_id": \["1001"\].*"content": "the"', r'"page": 2',
                 r'WS 14 .*"member_list_channels": \{"\d+": \[\[0, 99\], \[100, 199\]\]', r'WS 14 .*"member_list_channels": \{"\d+": \[\]\}'],
     "composing": [r'log where draft: general', r'log composer draft: "unfinished"',
@@ -210,7 +243,9 @@ EXPECT = {
     "replying": [r'POST /channels/\d+/messages .*"replied_user": false.*"content": "quiet".*"message_reference"',
                  r'POST /channels/\d+/messages .*"replied_user": true.*"content": "with a mention".*"message_reference"'],
     "mentions": [r'POST /channels/\d+/messages .*"content": "@everyone <@&8000> <#\d+>"', r'log composer editing: "@everyone @Operators #relay" reply false edit true'],
-    "slowmode": [r'log composer held: "two"', r'log composer later: ""', r'POST /channels/\d+/messages .*"content": "two"'],
+    "slowmode": [r'log composer held: "two"', r'log composer later: ""', r'POST /channels/\d+/messages .*"content": "two"',
+                 r'log slow off: None', r"log slow held: Some\(\(\"slow mode, wait \d s\", true\)\)", r'log slow over: Some\(\("slow mode, one message every 6 seconds", false\)\)',
+                 r'log slow immune: Some\(\("slow mode, one message every 6 seconds \(you\'re immune\)", false\)\)'],
     "friends": [r'POST /users/@me/relationships .*"discriminator": "0005", "username": "sasha"|POST /users/@me/relationships .*"username": "sasha", "discriminator": "0005"', r'DELETE /users/@me/relationships/1005 ', r'PATCH /users/@me/relationships/1001 .*"nickname": "Mimi"',
                 r'PUT /users/@me/relationships/1003 .*"type": 1', r'PUT /users/@me/relationships/1004 .*"type": 2', r'DELETE /users/@me/relationships/1004 ', r'POST /users/@me/relationships/1006 '],
     "order": [r'PATCH /guilds/\d+/channels .*"lock_permissions": false', r'PATCH /guilds/\d+/roles .*"id": "8001", "position": 2|PATCH /guilds/\d+/roles .*"position": 2, "id": "8001"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "0", "deny": "2048", "type": 0',
@@ -464,6 +499,13 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append("expected one confirmed reset and no request on cancel")
     if tour.stem == "commands" and any('"content": "/msg' in s or "/bans/" in s for s in sent):
         bad.append("a private command went to chat or a cancelled ban was submitted")
+    if tour.stem.startswith("modview"):
+        # Whether these events come is settled with the session. One new session is enough, and none during a call.
+        heard = [(i, bool(x[2])) for i, x in enumerate(log) if isinstance(x, list) and x[0] == "HEARS"]
+        if [h for _, h in heard] != [False, True]:
+            bad.append(f"expected one new session, for the first time it opens: {heard}")
+        elif tour.stem == "modview-call" and not any(x[0] == "WS" and x[1] == 4 and not x[2]["channel_id"] for x in log[:heard[1][0]] if isinstance(x, list)):
+            bad.append("a new session began during a call")
     if tour.stem == "older" and sum(s.startswith("POST /search/messages ") and '"content": "weather"' in s for s in sent) != 2:
         bad.append("the recent search did not run again")
     if tour.stem == "recording" and sum("voice-message.ogg" in s and s.startswith("POST ") for s in sent) != 1:
