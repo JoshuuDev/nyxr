@@ -175,3 +175,36 @@ fn signing_in_again_leaves_nothing_waiting_for_the_old_session() {
     assert_eq!(d.a.pending.len(), 1);
     assert!(d.a.pending[0].error.is_some() && !d.a.grid_busy);
 }
+
+#[test]
+fn an_old_server_cannot_open_a_chat_or_restore_a_login() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.drafts_read = false; // This desk has no directory on disk.
+    d.a.typed("private draft");
+    d.a.d.hosts.push("previous.example".into());
+    let scope = d.a.net.lifetime();
+    let old = crate::notify::Notice {
+        server: d.a.notice_server(),
+        account: ME,
+        chan: RANDOM,
+        message: 1001,
+        read: false,
+        can_reply: true,
+    };
+    d.a.act(Act::ChangeServer);
+    assert!(matches!(d.a.screen, Screen::Server { .. }));
+    assert!(d.a.logs.is_empty() && d.a.d.hosts.is_empty() && d.a.ed_string().is_empty());
+    assert!(d.a.d.channels.is_empty() && d.a.drafts.is_empty() && d.a.voice.call.is_none());
+    assert_eq!(d.a.title(), ("nyxr".into(), 0));
+    d.on(Ev::From(scope.clone(), Box::new(Ev::LoggedIn("late".into()))));
+    d.on(Ev::From(scope, Box::new(Ev::Ready(Box::new(from(ready()))))));
+    assert!(matches!(d.a.screen, Screen::Server { .. }));
+    d.a.cfg.instance = "https://new.example".into();
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Notice(old));
+    d.on(Ev::ReplyNotice(old, "old reply".into()));
+    assert_eq!(d.a.chan, GENERAL);
+    assert!(d.a.pending.is_empty());
+}

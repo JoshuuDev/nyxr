@@ -1,0 +1,279 @@
+use super::{agent, Http, Res};
+use crate::instance::{base, official, origin, HOME};
+use serde_json::Value;
+use std::time::Duration;
+
+const INVALID: &str = "This isn't a Fluxer server.";
+const UNSAFE: &str = "The server gave an unsafe address.";
+const NEW: &str = "This server needs a newer nyxr.";
+const OLD: &str = "This server is too old for nyxr.";
+pub(super) const OFFLINE: &str = "Can't reach this server.";
+
+fn failure(e: ureq::Error) -> String {
+    let certificate = match e {
+        ureq::Error::Rustls(rustls::Error::InvalidCertificate(_)) => true,
+        ureq::Error::Io(ref err) => matches!(
+            err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+            Some(rustls::Error::InvalidCertificate(_))
+        ),
+        _ => false,
+    };
+    if certificate { "The server's certificate isn't trusted." } else { OFFLINE }.into()
+}
+
+/// Keep credentials and browser handoff on the chosen origin, including its
+/// port. Only the built-in service has known, separate sign-in hosts.
+fn endpoint(server: &str, name: &str, url: &str) -> Res<String> {
+    let socket = name == "gateway";
+    let url = url.trim_end_matches('/');
+    let web = if socket { format!("http{}", url.strip_prefix("ws").ok_or(UNSAFE)?) } else { url.into() };
+    let host = base(&web).ok_or(UNSAFE)?;
+    let (_, rest) = web.split_once("://").ok_or(UNSAFE)?;
+    let path = rest.find('/').map_or("", |i| &rest[i..]);
+    if web.contains(['?', '#'])
+        || path
+            .split('/')
+            .any(|p| p == "." || p == ".." || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)))
+    {
+        return Err(UNSAFE.into());
+    }
+    let builtin = server == HOME
+        && match name {
+            "api" => {
+                matches!(host.as_str(), "https://api.fluxer.app" | "https://api.fluxer.com" | "https://web.fluxer.app")
+            }
+            "gateway" => matches!(host.as_str(), "https://gateway.fluxer.app" | "https://gateway.fluxer.com"),
+            "webapp" => matches!(host.as_str(), "https://web.fluxer.app" | "https://fluxer.app"),
+            _ => false,
+        };
+    if host != server
+        && !builtin
+        && (matches!(name, "api" | "gateway" | "webapp")
+            || !host.starts_with("https://")
+            || (server != HOME && official(&host)))
+    {
+        return Err(UNSAFE.into());
+    }
+    let url = format!("{host}{path}");
+    Ok(if socket { url.replacen("http", "ws", 1) } else { url })
+}
+
+impl Http {
+    pub fn discover(input: &str) -> Res<Http> {
+        let server = origin(input)?;
+        let agent = agent(&server);
+        for prefix in ["", "/api"] {
+            let request = agent.get(format!("{server}{prefix}/.well-known/fluxer")).config();
+            let mut r = request.timeout_global(Some(Duration::from_secs(15))).build().call().map_err(failure)?;
+            if r.status().is_server_error() {
+                return Err(OFFLINE.into());
+            }
+            if r.status().is_redirection() {
+                return Err("Enter the server's final address.".into());
+            }
+            if r.status().is_success() {
+                let body = r.body_mut().with_config().limit(1 << 20).read_to_vec().map_err(|_| INVALID)?;
+                if let Ok(doc) = serde_json::from_slice::<Value>(&body) {
+                    return Self::document(&server, &doc);
+                }
+            }
+        }
+        Err(INVALID.into())
+    }
+
+    pub(super) fn document(server: &str, v: &Value) -> Res<Http> {
+        let endpoints = v["endpoints"].as_object().ok_or(INVALID)?;
+        if let Some(version) = v["api_code_version"].as_i64() {
+            if version != 1 {
+                return Err(if version < 1 { OLD } else { NEW }.into());
+            }
+        } else if !v["api_code_version"].is_null() {
+            return Err(INVALID.into());
+        }
+        if !matches!(v["codename"].as_str(), None | Some("" | "tungsten")) {
+            return Err(NEW.into());
+        }
+        let get = |k: &str| endpoints.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
+        let declared = get("api_public").or_else(|| get("api_client")).or_else(|| get("api")).ok_or(INVALID)?;
+        let api = endpoint(server, "api", declared)?;
+        let gateway = endpoint(server, "gateway", get("gateway").ok_or(INVALID)?)?;
+        let web = endpoint(server, "webapp", get("webapp").unwrap_or(server))?;
+        let service = |name: &str, default: &str| endpoint(server, name, get(name).unwrap_or(default));
+        let media = service("media", &format!("{server}/media"))?;
+        let cdn = service("static_cdn", &media)?;
+        let invite = service("invite", &format!("{web}/invite"))?;
+        let features = &v["features"];
+        let gift =
+            if features["premium_enabled"] == false { String::new() } else { service("gift", &format!("{web}/gift"))? };
+        Ok(Http {
+            agent: agent(server),
+            origin: server.into(),
+            api,
+            gateway,
+            media,
+            cdn,
+            web,
+            invite,
+            gift,
+            per_server: crate::here::gate(&v["limits"]),
+            hosts: crate::jump::hosts(server),
+            limits: v["limits"].clone(),
+            enforced: features["interaction_tier"] == "enforced",
+            dms_disabled: v["community"]["direct_messages_disabled"] == true,
+            presigned: features["presigned_attachment_uploads"] == true,
+            discovery: features["discovery_enabled"] != false,
+            voice: features["voice_enabled"] != false,
+            gifs: v["services"]["gif_enabled"] != false,
+            ..Self::empty()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const SERVER: &str = "https://chat.example.org:8080";
+
+    fn document() -> Value {
+        json!({"api_code_version":1, "codename":"tungsten", "endpoints":{
+            "api":"https://chat.example.org:8080/api/",
+            "gateway":"wss://chat.example.org:8080/gateway",
+            "media":"https://media.example.org",
+            "static_cdn":"https://cdn.example.org",
+            "marketing":"https://fluxer.com"
+        }, "features":{"self_hosted":false,"voice_enabled":false,"premium_enabled":false,"discovery_enabled":false},
+        "services":{"gif_enabled":false}})
+    }
+
+    #[test]
+    fn the_origin_decides_which_links_are_ours() {
+        let h = Http::document(SERVER, &document()).unwrap();
+        assert_eq!(h.api, format!("{SERVER}/api"));
+        assert_eq!(h.web, SERVER);
+        assert_eq!(h.media, "https://media.example.org");
+        assert_eq!(h.cdn, "https://cdn.example.org");
+        assert_eq!(h.invite, format!("{SERVER}/invite"));
+        assert_eq!(h.hosts, ["chat.example.org:8080"]);
+        assert!(h.gift.is_empty() && !h.voice && !h.discovery && !h.gifs);
+        let mut v = document();
+        v["features"]["premium_enabled"] = true.into();
+        for (name, url) in [
+            ("api_public", "https://other.example.org/api"),
+            ("api", "http://127.0.0.1/api"),
+            ("api", "https://chat.example.org:8080@other.example.org/api"),
+            ("api", "https://chat.example.org:8080/api?redirect=1"),
+            ("gateway", "wss://chat.example.org/gateway"),
+            ("gateway", "ws://chat.example.org:8080/gateway"),
+            ("gateway", "wss://gateway.fluxer.app"),
+            ("webapp", "https://fluxer.com"),
+            ("webapp", "file:///tmp/x"),
+            ("invite", "https://fluxer.gg"),
+            ("gift", "https://fluxer.gift"),
+            ("media", "http://192.168.1.1"),
+            ("static_cdn", "javascript:alert(1)"),
+        ] {
+            let mut bad = v.clone();
+            bad["endpoints"][name] = url.into();
+            assert!(Http::document(SERVER, &bad).is_err(), "{name} {url}");
+        }
+    }
+
+    #[test]
+    fn versions_explain_which_side_needs_an_update() {
+        let mut v = document();
+        for (version, error) in [(0, OLD), (2, NEW)] {
+            v["api_code_version"] = version.into();
+            assert_eq!(Http::document(SERVER, &v).err().as_deref(), Some(error));
+        }
+        v["api_code_version"] = 1.into();
+        v["codename"] = "future".into();
+        assert_eq!(Http::document(SERVER, &v).err().as_deref(), Some(NEW));
+    }
+
+    #[test]
+    fn migrating_never_removes_the_only_copy_or_relabels_a_token() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("nyxr-migration-{}", std::process::id()));
+        crate::os::own_dir(&root).unwrap();
+        let path = root.join("session");
+        let home = Http::document(
+            HOME,
+            &json!({"endpoints":{
+                "api_public":"https://api.fluxer.app","gateway":"wss://gateway.fluxer.app",
+                "webapp":"https://web.fluxer.app","invite":"https://fluxer.gg","gift":"https://fluxer.gift"
+            }}),
+        )
+        .unwrap();
+        let mut other = Http::document(SERVER, &document()).unwrap();
+        crate::instance::write(&path, b"legacy").unwrap();
+        assert!(other.saved(&path).is_none());
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
+        assert_eq!(fs::read(&path).unwrap(), b"legacy");
+        fs::remove_dir(tmp).unwrap();
+        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["origin"], HOME);
+        assert!(other.saved(&path).is_none());
+        other.save_session(&path, "custom").unwrap();
+        assert!(home.saved(&path).is_none());
+        assert_eq!(other.saved(&path).as_deref(), Some("custom"));
+        other.gateway.push_str("/changed");
+        assert!(other.saved(&path).is_none());
+        other.gateway.truncate(other.gateway.len() - "/changed".len());
+        other.api.push_str("/changed");
+        assert!(other.saved(&path).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_api_attachments_can_use_the_session() {
+        let h = Http::document(SERVER, &document()).unwrap();
+        let path = "/v1/channels/1/attachments/2/a.txt";
+        assert!(h.api_file(&format!("{}{path}", h.api)));
+        for host in [
+            "https://chat.example.org/api",
+            "https://chat.example.org:8080.example.org/api",
+            "https://other.example.org/api",
+            "https://media.example.org",
+            SERVER,
+        ] {
+            assert!(!h.api_file(&format!("{host}{path}")));
+        }
+        for path in ["/v1/users/@me", "/v1/channels/1/attachments/2/../x", "/channels/1/attachments/2/%2f.."] {
+            assert!(!h.api_file(&format!("{}{path}", h.api)));
+        }
+    }
+
+    #[test]
+    fn discovery_and_authenticated_requests_never_follow_redirects() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let entry = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = entry.local_addr().unwrap();
+        let server = format!("http://{}", entry.local_addr().unwrap());
+        let join = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut client, _) = entry.accept().unwrap();
+                let mut bytes = [0; 4096];
+                let n = client.read(&mut bytes).unwrap();
+                let request = String::from_utf8_lossy(&bytes[..n]);
+                assert!(!request.contains("/other"), "a redirect was followed");
+                write!(client, "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            }
+        });
+        assert!(Http::discover(&server).is_err());
+        let http = Http::document(
+            &server,
+            &json!({"endpoints":{"api":format!("{server}/api"),
+            "gateway": server.replacen("http", "ws", 1)}}),
+        )
+        .unwrap();
+        http.set_token("bound");
+        assert!(http.call("GET", "/users/@me", None).is_err());
+        assert!(super::super::dial(&format!("ws://{target}/gateway")).is_err());
+        join.join().unwrap();
+    }
+}

@@ -54,6 +54,7 @@ impl App {
             "/ban" => guild != 0 && self.d.can(guild, admin::BAN),
             "/tts" => self.d.can_in(self.chan, 12),
             "/msg" => !self.net.http.dms_disabled,
+            "/gif" => self.net.http.gifs,
             _ => true,
         }
     }

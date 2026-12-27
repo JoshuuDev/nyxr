@@ -77,6 +77,7 @@ pub fn preview(d: &Data, m: &Message, show: bool, display: &crate::view::display
 /// A desktop click can arrive after signing out or even after a restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Notice {
+    pub server: u128,
     pub account: Id,
     pub chan: Id,
     /// Zero for a call.
@@ -86,9 +87,15 @@ pub struct Notice {
 }
 
 impl App {
+    pub fn notice_server(&self) -> u128 {
+        let hash = ring::digest::digest(&ring::digest::SHA256, self.cfg.instance.as_bytes());
+        u128::from_be_bytes(hash.as_ref()[..16].try_into().unwrap())
+    }
+
     /// The desktop may have taken a moment to answer.
     pub fn message_cue(&mut self, n: Notice) {
         if self.screen == Screen::Main
+            && n.server == self.notice_server()
             && self.d.me.id == n.account
             && self.cfg.notify
             && !self.cfg.streamer
@@ -117,6 +124,7 @@ impl App {
     /// directly, without running commands or borrowing its files or mentions.
     pub fn reply_notice(&mut self, n: Notice, text: String) {
         if self.screen != Screen::Main
+            || n.server != self.notice_server()
             || self.d.me.id != n.account
             || n.message == 0
             || !n.can_reply
@@ -149,7 +157,11 @@ impl App {
     }
 
     pub fn clicked_notice(&mut self, n: Notice) {
-        if self.screen != Screen::Main || n.account != self.d.me.id || !self.d.sees(n.chan) {
+        if self.screen != Screen::Main
+            || n.server != self.notice_server()
+            || n.account != self.d.me.id
+            || !self.d.sees(n.chan)
+        {
             return;
         }
         if n.read {

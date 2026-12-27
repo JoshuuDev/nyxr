@@ -34,6 +34,7 @@ mod here;
 mod icons;
 mod images;
 mod inbox;
+mod instance;
 mod join;
 mod judge;
 mod jump;

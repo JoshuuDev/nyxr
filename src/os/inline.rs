@@ -16,6 +16,32 @@ const PATH: &CStr = c"/org/freedesktop/Notifications";
 // Only the newest message behind the id can take the reply.
 static ACTIVE: Mutex<Vec<(u32, Notice)>> = Mutex::new(Vec::new());
 
+pub fn clear() {
+    let notices = std::mem::take(&mut *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()));
+    if notices.is_empty() {
+        return;
+    }
+    crate::net::spawn("dismiss", move || {
+        let Ok(b) = Bus::open() else { return };
+        for (id, _) in notices {
+            // SAFETY: CloseNotification takes the unsigned id returned by Notify.
+            unsafe {
+                (b.call)(
+                    b.raw,
+                    NAME.as_ptr(),
+                    PATH.as_ptr(),
+                    NAME.as_ptr(),
+                    c"CloseNotification".as_ptr(),
+                    null_mut(),
+                    null_mut(),
+                    c"u".as_ptr(),
+                    id,
+                );
+            }
+        }
+    });
+}
+
 fn capable(b: &Bus) -> Result<bool> {
     let mut m = Message(null_mut(), b);
     // SAFETY: GetCapabilities takes nothing and returns one array of strings.
@@ -50,7 +76,7 @@ pub fn show(title: &str, body: &str, n: Notice) -> Result<Option<Ev>> {
     b.watch(c"type='signal',sender='org.freedesktop.Notifications',interface='org.freedesktop.Notifications',path='/org/freedesktop/Notifications'")?;
     let title = CString::new(title).map_err(|_| ())?;
     let body = CString::new(body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")).map_err(|_| ())?;
-    let group = CString::new(format!("nyxr-{}-{}", n.account, n.chan)).map_err(|_| ())?;
+    let group = CString::new(format!("nyxr-{}-{}-{}", n.server, n.account, n.chan)).map_err(|_| ())?;
     let mut m = Message(null_mut(), &b);
     let mut id = 0u32;
     // SAFETY: six strings for three actions, four key/variant pairs for the

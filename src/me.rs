@@ -795,6 +795,12 @@ impl App {
                     });
                 }
                 v.push(Line {
+                    text: "Fluxer server".into(),
+                    sub: self.cfg.instance.clone(),
+                    acts: vec![("Switch server", Act::ChangeServer)],
+                    ..Default::default()
+                });
+                v.push(Line {
                     text: "This device".into(),
                     acts: vec![("Sign out", Act::AskLogout)],
                     ..Default::default()

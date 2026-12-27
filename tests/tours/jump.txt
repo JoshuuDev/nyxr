@@ -86,7 +86,7 @@ key ctrl+k
 type gen
 key enter
 wait 500
-hold official Night Relay
+hold web.fluxer.app
 release
 wait 900
 where official

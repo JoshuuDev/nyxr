@@ -251,6 +251,11 @@ pub enum Act {
     RetryHistory,
     CancelCtx,
     Login,
+    ChangeServer,
+    CheckServer,
+    AllowHttp,
+    HomeServer,
+    BackServer,
     Logout,
     Jump(Id),
     Complete(usize),
@@ -780,6 +785,7 @@ pub struct Config {
     /// Light, then dark.
     pub themes: [String; 2],
     pub instance: String,
+    pub allow_http: bool,
     pub follow_zone: String,
     pub last: Id,
     /// The channel last open in each server.
@@ -872,7 +878,10 @@ impl Config {
         };
         let on = |k: &str| t.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
-        Config {
+        let raw = s("instance").unwrap_or_else(|| crate::instance::HOME.into());
+        let instance = crate::instance::origin(&raw).unwrap_or(raw);
+        let mut cfg = Config {
+            allow_http: s("allow_http").as_ref() == Some(&instance),
             display: crate::view::display::Display::load(&t),
             follow_zone: s("follow_zone").unwrap_or_default(),
             sizes: SIZES.map(|s| size(s.1)),
@@ -939,11 +948,28 @@ impl Config {
                 s("theme_dark").unwrap_or_else(|| "wired".into()),
             ],
             theme: s("theme").unwrap_or_else(|| "wired".into()),
-            instance: s("instance").unwrap_or_else(|| "https://fluxer.com".into()),
+            instance,
             last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
             been: been.filter_map(|(g, c)| Some((g.parse().ok()?, c.as_str()?.parse().ok()?))).collect(),
             collapsed: ids.into_iter().flatten().filter_map(|v| v.as_str()?.parse().ok()).collect(),
+        };
+        if s("state_for").as_deref().unwrap_or(crate::instance::HOME) != cfg.instance {
+            cfg.clear_places();
         }
+        cfg
+    }
+
+    pub fn clear_places(&mut self) {
+        self.follow_zone.clear();
+        self.last = 0;
+        self.been.clear();
+        self.collapsed.clear();
+        self.mod_hidden.clear();
+        self.volumes.clear();
+        self.local_mutes.clear();
+        self.reasons.clear();
+        self.folders.clear();
+        self.tabs = None;
     }
 
     pub fn save(&self) {
@@ -957,6 +983,10 @@ impl Config {
         t.insert("theme_light".into(), self.themes[0].clone().into());
         t.insert("theme_dark".into(), self.themes[1].clone().into());
         t.insert("instance".into(), self.instance.clone().into());
+        t.insert("state_for".into(), self.instance.clone().into());
+        if self.allow_http {
+            t.insert("allow_http".into(), self.instance.clone().into());
+        }
         t.insert("last_channel".into(), self.last.to_string().into());
         let mut c: Vec<String> = self.collapsed.iter().map(|i| i.to_string()).collect();
         c.sort();
@@ -1047,23 +1077,10 @@ impl Drop for Waits {
     }
 }
 
-pub fn token_path() -> std::path::PathBuf {
-    crate::config_dir().join("session")
-}
-
-fn save_token(t: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    crate::os::own_dir(&crate::config_dir())?;
-    let tmp = token_path().with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::os::private_file(&tmp)?;
-    f.write_all(t.as_bytes())?;
-    std::fs::rename(tmp, token_path())
-}
-
 #[derive(Clone, PartialEq)]
 pub enum Screen {
     Leaving,
+    Server { address: String, error: Option<String>, warn: bool, busy: bool },
     Login { code: Option<(String, String)>, error: Option<String>, busy: bool },
     Connecting,
     Incompatible,
@@ -1507,10 +1524,11 @@ impl App {
         a
     }
 
-    fn sign_in(&mut self) {
+    pub(crate) fn sign_in(&mut self) {
         self.offline = None;
-        match std::fs::read_to_string(token_path()) {
-            Ok(t) if !t.trim().is_empty() => self.net.connect(t.trim().to_string()),
+        self.screen = Screen::Connecting;
+        match self.net.http.saved(&self.net.http.session_path()) {
+            Some(t) => self.net.connect(t),
             _ => self.screen = Screen::Login { code: None, error: None, busy: false },
         }
     }
@@ -2524,11 +2542,12 @@ impl App {
             Ev::FileText(msg, id, got) => self.received_text(msg, id, got),
             Ev::PictureCopied(data) => self.picture_ready(data),
             Ev::Checked(r) => self.checked(r),
-            Ev::Discovered(h) => {
-                self.net = Net::start(*h, self.net.tx.clone());
-                self.sign_in();
-                self.all();
+            Ev::From(scope, event) => {
+                if scope.strong_count() != 0 {
+                    self.on_ev(*event);
+                }
             }
+            Ev::Discovered(server, result) => self.discovered(server, result),
             Ev::Ready(r) => self.ready(*r),
             Ev::Resumed => {
                 self.refresh_bookmarks();
@@ -2576,7 +2595,7 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                let _ = std::fs::remove_file(token_path());
+                let _ = std::fs::remove_file(self.net.http.session_path());
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
@@ -2596,7 +2615,7 @@ impl App {
                 self.all();
             }
             Ev::LoggedIn(t) => {
-                if let Err(e) = save_token(&t) {
+                if let Err(e) = self.net.http.save_session(&self.net.http.session_path(), &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -2606,7 +2625,11 @@ impl App {
             Ev::Create(m) => self.created(*m),
             Ev::VoiceState(v) => self.voice_state(*v),
             Ev::Way(w) => self.way_came(*w),
-            Ev::Call(c, over) => self.call_state(*c, over),
+            Ev::Call(c, over) => {
+                if self.net.http.voice {
+                    self.call_state(*c, over);
+                }
+            }
             Ev::Refused(code) => self.refused(&code),
             Ev::Stage(e) => self.stage_ev(e),
             Ev::Voice(no, n) => self.voice_news(no, n),
@@ -3721,10 +3744,18 @@ impl App {
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
-        let notice = crate::notify::Notice { account: self.d.me.id, chan, message, read: false, can_reply };
+        let notice = crate::notify::Notice {
+            server: self.notice_server(),
+            account: self.d.me.id,
+            chan,
+            message,
+            read: false,
+            can_reply,
+        };
         let waits = Waits::new();
+        let alive = self.net.lifetime();
         crate::net::spawn("notify", move || {
-            if crate::os::quiet() {
+            if crate::os::quiet() || alive.strong_count() == 0 {
                 return;
             }
             if sound && !crate::os::SYSTEM_SOUND {
@@ -3756,10 +3787,13 @@ impl App {
             Act::Block | Act::Row | Act::Volume(_) => {}
             Act::AgeMenu(id) => self.age_menu(id),
             Act::AcceptEntry => self.accept_entry(),
+            Act::Join(_) | Act::Call(_) | Act::RingMenu(_) | Act::RingPerson(..) if !self.net.http.voice => {
+                self.say("Calls are off on this server.")
+            }
             Act::Voice(id) if self.ask_entry(id, Act::Voice(id)) => {}
             Act::Voice(id) => {
                 self.open(id);
-                if self.d.can_in(id, 20) {
+                if self.net.http.voice && self.d.can_in(id, 20) {
                     self.join(id);
                 }
             }
@@ -3979,7 +4013,7 @@ impl App {
                     items.extend(self.bond_items(u.id).into_iter().filter(|(s, _)| s == "Friend nickname"));
                     items.push(("Copy user ID".into(), Act::CopyText(u.id.to_string())));
                 }
-                if self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
+                if self.net.http.voice && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
                     let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == id);
                     let voice = if ours { ("Leave", Act::Leave) } else { ("Join", Act::Join(id)) };
                     items.insert(0, (voice.0.into(), voice.1));
@@ -4038,6 +4072,7 @@ impl App {
             }
             Act::MarkRead(id) => self.ack(id),
             Act::MarkUnread(id) => self.mark_unread(id),
+            Act::Picker(Tab::Gifs, _) if !self.net.http.gifs => self.say("GIF search is off on this server."),
             Act::Picker(tab, react) => {
                 let same =
                     matches!(&self.popup, Some(Popup::Picker { tab: t, react: r, .. }) if *t == tab && *r == react);
@@ -4215,7 +4250,15 @@ impl App {
             Act::Rework(n) => self.rework(&n),
             Act::Unsend(n) => self.unsend(&n),
             Act::RetryHistory => self.heal(),
+            Act::ChangeServer => self.change_server(),
+            Act::CheckServer => self.check_server(false),
+            Act::AllowHttp => self.check_server(true),
+            Act::HomeServer => self.try_server(crate::instance::HOME.into(), false),
+            Act::BackServer => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
             Act::Login => {
+                if !matches!(self.screen, Screen::Login { busy: false, .. }) {
+                    return;
+                }
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
@@ -4226,9 +4269,9 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                let _ = std::fs::remove_file(token_path());
-                crate::compose::forget_saved();
-                crate::recent::forget();
+                let _ = std::fs::remove_file(self.net.http.session_path());
+                crate::compose::forget_saved(&self.net.http.origin);
+                crate::recent::forget(&self.net.http.origin);
                 if self.cfg.tabs.take().is_some() {
                     self.cfg.save();
                 }
@@ -5146,6 +5189,9 @@ impl App {
         if self.line_key(&e) || self.mod_key(&e) || self.navigate(&e) {
             return;
         }
+        if matches!(self.screen, Screen::Server { .. }) {
+            return self.server_key(e);
+        }
         if self.screen != Screen::Main {
             if e.k == K::Enter && matches!(self.screen, Screen::Login { busy: false, .. }) {
                 self.act(Act::Login);
@@ -5309,6 +5355,15 @@ impl App {
         }
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
+        if let Screen::Server { address, error, warn, busy: false } = &mut self.screen {
+            self.line.put(address, &line);
+            *error = None;
+            *warn = false;
+            return self.all();
+        }
+        if self.screen != Screen::Main {
+            return;
+        }
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
             Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),

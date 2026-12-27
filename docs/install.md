@@ -2,9 +2,37 @@
 
 [Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Updates](#updates)
 
-Sign in with the button and approve the code in your browser. The session is stored
-in `~/.config/nyxr/session`, readable only by you. Signing out deletes it and ends the
-session at Fluxer.
+Choose **Sign in**, then approve the code in your browser. Registration, password
+recovery, CAPTCHA and two-step sign-in happen on the server's own website.
+
+## Using another Fluxer server
+
+Choose **Change server** before signing in, or **Settings → Account → Switch
+server** while connected. This leaves any call and saves your draft texts.
+Enter an address like `chat.example.org` or `chat.example.org:8443`, then choose
+**Continue**. Check the address above **Sign in**. To return to the public
+service, choose **Use fluxer.com**. To return to another server, enter its
+address again. nyxr reconnects with its saved session.
+
+nyxr expects HTTPS and a trusted certificate. It checks `/.well-known/fluxer`
+or `/api/.well-known/fluxer` without following redirects. For self-hosting,
+serve the web app, public API and gateway on the same host and port, for
+example at `/`, `/api` and `/gateway`. Separate HTTPS media, CDN, invite and
+gift addresses are supported. HTTP is available only for localhost, loopback
+and private IP addresses. Anyone on the network could read your session.
+Choose **Use insecure HTTP** only on a network you trust.
+
+Each server has its own private session file. For fluxer.com this is still
+`~/.config/nyxr/session`. nyxr replaces the old token in one step with a file
+that also records the server, API and gateway. If you previously set another
+server by hand, sign in again there. The old token didn't identify its server,
+so nyxr keeps it aside as `session.unbound` when you return to fluxer.com.
+Any old drafts and searches without a known server get the same suffix.
+
+Other servers keep their session, drafts and recent searches under
+`servers/<hash>` in the settings folder. Pictures use the same subfolder in the
+cache. Switching resets open tabs and channel-specific preferences. **Sign out**
+ends and deletes the current session only.
 
 ## Linux
 

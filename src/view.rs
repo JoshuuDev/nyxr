@@ -301,7 +301,7 @@ impl App {
         let t = self.theme.clone();
         let (fam, size, bold) = f.get(&t, self.scale, self.cfg.size(Sz::Text));
         let low = self.fonts.cap(fam, size, bold) / 2;
-        self.fonts.text(cv, s, r.x + (r.w - w) / 2, r.y + r.h / 2, low, r.w, fam, size, bold, c, false);
+        self.fonts.text(cv, s, r.x + (r.w - w) / 2, r.y + r.h / 2, low, r.w, fam, size, bold, c, f == Face::Device);
     }
 
     /// Lights up something that is filled already.
@@ -527,6 +527,7 @@ impl App {
         cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
         match self.screen.clone() {
             Screen::Login { code, error, busy } => self.login_view(cv, code, error, busy),
+            Screen::Server { address, error, warn, busy } => self.server_view(cv, &address, error, warn, busy),
             Screen::Leaving => self.centre(cv, "Signing out", Rect::new(0, 0, w, h), Face::Ui, t.colors.muted),
             Screen::Incompatible => self.centre(
                 cv,
@@ -537,7 +538,7 @@ impl App {
             ),
             Screen::Connecting => {
                 let s = match &self.offline {
-                    Some(e) => format!("Can't reach Fluxer: {e}. Trying again."),
+                    Some(e) => format!("{} · Trying again", e.trim_end_matches('.')),
                     None => "Connecting".into(),
                 };
                 self.centre(cv, &s, Rect::new(0, 0, w, h), Face::Ui, t.colors.muted);
@@ -547,6 +548,11 @@ impl App {
                 self.movie_over(cv);
                 self.watch_over(cv);
             }
+        }
+        if matches!(self.screen, Screen::Connecting | Screen::Incompatible) {
+            let bw = self.px(220.0).min(w);
+            let line = self.px(36.0).min(h / 4);
+            self.button(cv, Rect::new((w - bw) / 2, h / 2 + line, bw, line), "Change server", Act::ChangeServer, false);
         }
         self.popup_moves();
         if self.popup.is_some() {
@@ -600,31 +606,73 @@ impl App {
         }
     }
 
+    fn server_view(&mut self, cv: &mut Canvas, address: &str, error: Option<String>, warn: bool, busy: bool) {
+        let c = self.theme.colors.clone();
+        let (w, h) = self.size;
+        let line = self.px(40.0).min(h / 7);
+        let width = self.px(360.0).min((w - self.px(24.0)).max(1));
+        let mut r = Rect::new((w - width) / 2, h / 2 - 3 * line, width, line);
+        self.centre(cv, "Fluxer server", r, Face::Name, c.bright);
+        r.y += line;
+        if busy {
+            self.centre(cv, address, r, Face::Device, c.text);
+            r.y += line;
+            self.centre(cv, "Checking server…", r, Face::Ui, c.muted);
+            r.y += line;
+            self.button(cv, r, "Cancel", Act::ChangeServer, false);
+            return;
+        }
+        self.field(cv, r, address, "chat.example.org");
+        r.y += line;
+        let message = if warn { "HTTP exposes your login to this network." } else { error.as_deref().unwrap_or("") };
+        self.centre(cv, message, r, Face::Small, c.danger);
+        r.y += line;
+        if warn {
+            self.button(cv, r, "Use insecure HTTP", Act::AllowHttp, true);
+        } else {
+            self.button(cv, r, "Continue", Act::CheckServer, true);
+        }
+        r.y += line + line / 5;
+        self.button(cv, r, "Use fluxer.com", Act::HomeServer, false);
+        if self.cfg.instance != crate::instance::HOME {
+            r.y += line;
+            self.button(cv, r, "Back", Act::BackServer, false);
+        }
+    }
+
     fn login_view(&mut self, cv: &mut Canvas, code: Option<(String, String)>, error: Option<String>, busy: bool) {
         let c = self.theme.colors.clone();
         let (w, h) = self.size;
-        let line = self.px(40.0);
-        let mut r = Rect::new(0, h / 2 - 3 * line, w, line);
+        let line = self.px(40.0).min(h / 8);
+        let pad = self.px(12.0);
+        let mut r = Rect::new(pad, h / 2 - 3 * line, (w - 2 * pad).max(1), line);
         self.centre(cv, "nyxr", r, Face::Big, c.bright);
-        r.y += line + line / 2;
-        let bw = self.px(260.0);
+        r.y += line;
+        let server = self.cfg.instance.strip_prefix("https://").unwrap_or(&self.cfg.instance).to_owned();
+        self.centre(cv, &server, r, Face::Device, c.text);
+        r.y += line;
+        let bw = self.px(260.0).min(r.w);
         let btn = |r: Rect| Rect::new((w - bw) / 2, r.y, bw, line);
         if let Some((code, url)) = code {
             self.centre(cv, "Approve this code in your browser.", r, Face::Ui, c.muted);
             r.y += line;
             self.centre(cv, &code, r, Face::Big, c.accent);
-            r.y += line + line / 2;
+            r.y += line;
             self.button(cv, btn(r), "Open in browser", Act::Url(url), true);
-            r.y += line + self.px(8.0);
+            r.y += line + line / 5;
             self.button(cv, btn(r), "Copy code", Act::CopyText(code), false);
         } else if busy {
             self.centre(cv, "Getting a sign-in code", r, Face::Ui, c.muted);
         } else {
-            let s = error.clone().unwrap_or_else(|| "Sign in to get a code for your browser.".into());
-            self.centre(cv, &s, r, Face::Ui, if error.is_some() { c.danger } else { c.muted });
-            r.y += line + line / 2;
+            if let Some(s) = error {
+                self.centre(cv, &s, r, Face::Ui, c.danger);
+                r.y += line;
+            }
+            r.y += line / 2;
             self.button(cv, btn(r), "Sign in", Act::Login, true);
         }
+        r.y += line + line / 5;
+        self.button(cv, btn(r), "Change server", Act::ChangeServer, false);
     }
 
     fn main_view(&mut self, cv: &mut Canvas) {
@@ -1257,6 +1305,7 @@ impl App {
         }
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == ch.id);
         match ch.kind {
+            _ if !self.net.http.voice => {}
             1..=3 | 13 if ours => tools.push((Sign::Leave, Act::Leave, true)),
             2 | 13 => tools.push((Sign::Join, Act::Join(ch.id), false)),
             1 | 3 if !self.d.in_voice(ch.id).is_empty() => tools.push((Sign::JoinCall, Act::Join(ch.id), false)),
@@ -1454,6 +1503,9 @@ impl App {
         }
         let mut bx = outer.right() - small;
         for (s, tab) in [(Some(Sign::Emoji), Tab::Emoji), (None, Tab::Gifs), (Some(Sign::Saved), Tab::Favs)] {
+            if tab == Tab::Gifs && !self.net.http.gifs {
+                continue;
+            }
             if compact && tab != Tab::Emoji {
                 break;
             }
@@ -4185,8 +4237,9 @@ impl App {
         if react.is_none() && !self.choosing_status() {
             let tabs =
                 [("Favourites", Tab::Favs), ("GIFs", Tab::Gifs), ("Emoji", Tab::Emoji), ("Stickers", Tab::Stickers)];
-            let tw = (w - 2 * p) / 4;
-            for (i, (s, k)) in tabs.into_iter().enumerate() {
+            let gifs = self.net.http.gifs;
+            let tw = (w - 2 * p) / if gifs { 4 } else { 3 };
+            for (i, (s, k)) in tabs.into_iter().filter(|(_, k)| gifs || *k != Tab::Gifs).enumerate() {
                 let b = Rect::new(r.x + p + i as i32 * tw, y, tw, th);
                 let on = k == tab;
                 if on || self.hot(&b) {

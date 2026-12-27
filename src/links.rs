@@ -53,7 +53,11 @@ impl App {
     fn trusted(&self, u: &str) -> bool {
         let Some(h) = host(u) else { return false };
         let own = &self.net.http;
-        [&own.web, &own.api, &own.media, &own.invite].iter().any(|o| host(o).as_deref() == Some(&*h))
+        let origin = crate::instance::base(u);
+        origin.is_some()
+            && [&own.web, &own.api, &own.media, &own.cdn, &own.invite, &own.gift]
+                .iter()
+                .any(|o| crate::instance::base(o) == origin)
             || self.d.set.trusted_domains.iter().any(|p| covers(p, &h))
     }
 
