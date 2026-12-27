@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixes**
+
+- The members in the server settings no longer stay away until you search for someone.
+  Fluxer refuses an empty search.
+
 ## 0.6.0
 
 **Getting around**

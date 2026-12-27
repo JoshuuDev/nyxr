@@ -139,6 +139,16 @@ struct Found {
     is_bot: bool,
 }
 
+/// Which members to ask for: those a text fits, or else the ones who joined last. Fluxer
+/// refuses a text that is empty.
+fn wanted(text: &str, skip: usize) -> Value {
+    if text.is_empty() {
+        json!({"limit": PAGE, "offset": skip, "sort_by": "joinedAt", "sort_order": "desc"})
+    } else {
+        json!({"query": text, "limit": PAGE, "offset": skip})
+    }
+}
+
 /// A length of time in words.
 fn long(secs: i64) -> String {
     let (n, unit) = match secs {
@@ -851,7 +861,7 @@ impl App {
             Some(Ok(Rows::People(p))) if more && p.asked == asked => p.list.len(),
             _ => 0,
         };
-        let mut b = json!({"query": asked.0, "limit": PAGE, "offset": have});
+        let mut b = wanted(&asked.0, have);
         b["sort_by"] = json!("joinedAt");
         b["sort_order"] = json!(if a.members.oldest { "asc" } else { "desc" });
         if a.members.role != 0 {

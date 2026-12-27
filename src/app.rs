@@ -2421,6 +2421,7 @@ impl App {
         let old = self.d.users.insert(u.id, u.clone());
         if old.is_some_and(|o| o.display() != u.display() || o.avatar != u.avatar) {
             self.lay.clear();
+            self.all();
         }
     }
 

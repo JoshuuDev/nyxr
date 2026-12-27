@@ -778,7 +778,7 @@ impl App {
                     ..Default::default()
                 });
                 v.push(Line {
-                    text: "Username, email, password, two-step login".into(),
+                    text: "Name, email, password, two-step login".into(),
                     acts: vec![("Open Fluxer", Act::Url(web))],
                     ..Default::default()
                 });

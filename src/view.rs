@@ -3943,8 +3943,10 @@ impl App {
         let fit = (self.size.1 - 4 * p - sliders * volume) * 3 / thirds.max(3);
         let rh = if fit >= self.px(t.fonts.size + 3.0) { fit.min(self.px(30.0)) } else { self.px(26.0) };
         let mut w = self.px(150.0);
-        for (s, _) in &items {
-            w = w.max(self.tw(s, Face::Ui) + self.px(34.0));
+        for (s, a) in &items {
+            // A volume has its percentage behind it.
+            let more = if matches!(a, Act::Volume(_)) { self.tw("100%", Face::Small) + self.px(8.0) } else { 0 };
+            w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0));
         }
         if sliders > 0 {
             w = w.max(self.px(230.0));
