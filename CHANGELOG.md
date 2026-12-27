@@ -27,8 +27,7 @@
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
 - On Linux, videos up to 4K play in the chat instead of opening in another app.
-- Videos load a few seconds ahead, so they no longer stop for a moment again and again on
-  a connection that takes long to answer. This takes up to 9 MB while one is open.
+- Videos load up to 8 MB ahead, with larger requests while they play on. 4K needs that.
 - Rest the pointer on a time in the chat to see the day of the week, the date, the
   seconds and how long ago that was or how far ahead it is. This works for the time next
   to a name, times that people wrote and those of link previews.
