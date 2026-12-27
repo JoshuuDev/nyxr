@@ -1479,17 +1479,14 @@ impl App {
                 (self.d.user_name(t.1, guild), col)
             })
             .collect();
-        let slow = self.d.channels.get(&self.chan).map_or(0, |c| c.rate_limit_per_user);
         let footer = Rect::new(outer.x + small, area.bottom() - foot, outer.w - 2 * small, foot);
         self.lay.draft = vis.union(&footer);
+        // What is on the left ends before what is on the right.
         let mut end = self.count_view(cv, footer);
         self.slow_at = Rect::default();
         self.slow_shown = crate::compose::wait_text(self.slow_left(self.chan));
-        if slow > 0 && !self.d.can_in(self.chan, crate::admin::HURRY) {
-            let (s, col) = match self.slow_shown.as_str() {
-                "" => (format!("slow mode, one message every {}", span(slow)), c.faint),
-                left => (format!("slow mode, wait {left}"), c.accent),
-            };
+        if let Some((s, waits)) = self.slow_words(self.chan) {
+            let col = if waits { c.accent } else { c.faint };
             let w = self.tw(&s, Face::Small).min((end - footer.x).max(0));
             self.txt(cv, &s, end - w, area.bottom() - foot / 2, w, Face::Small, col);
             end -= w + inner;

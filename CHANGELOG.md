@@ -5,6 +5,8 @@
 **New**
 
 - Voice channels have a speaker before their name in the channel list.
+- Slow mode is also shown below the message box when your roles let you ignore it. It
+  says that you're immune.
 
 **Fixes**
 

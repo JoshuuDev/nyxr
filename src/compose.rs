@@ -263,6 +263,19 @@ impl App {
         until.saturating_duration_since(Instant::now()).as_millis().div_ceil(1000) as u64
     }
 
+    /// What slow mode means for this person in a channel where it is on, and whether they
+    /// have to wait right now.
+    pub fn slow_words(&self, chan: Id) -> Option<(String, bool)> {
+        let every = self.d.channels.get(&chan).map(|c| c.rate_limit_per_user).filter(|s| *s > 0)?;
+        let left = wait_text(self.slow_left(chan));
+        if !left.is_empty() {
+            return Some((format!("slow mode, wait {left}"), true));
+        }
+        let s = format!("slow mode, one message every {}", crate::view::span(every));
+        let immune = self.d.can_in(chan, crate::admin::HURRY);
+        Some((if immune { s + " (you're immune)" } else { s }, false))
+    }
+
     /// Starts the wait that follows a message of ours sent `ago` seconds back.
     pub fn cool_from(&mut self, chan: Id, ago: i64) {
         let rate = self.d.channels.get(&chan).map_or(0, |c| i64::from(c.rate_limit_per_user));
