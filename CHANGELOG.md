@@ -4,6 +4,8 @@
 
 **Fixes**
 
+- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
+  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
 - The members in the server settings no longer stay away until you search for someone.
   Fluxer refuses an empty search.
 
