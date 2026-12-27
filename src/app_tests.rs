@@ -594,7 +594,8 @@ fn what_was_found_stands_below_its_channel_and_works() {
     d.paint();
     let right = d.a.area_right;
     let there = |d: &Desk, f: fn(&Act) -> bool| -> Vec<Rect> {
-        let mut v: Vec<Rect> = d.a.hits.iter().filter(|h| right.contains(h.r.x, h.r.y) && f(&h.act)).map(|h| h.r).collect();
+        let mut v: Vec<Rect> =
+            d.a.hits.iter().filter(|h| right.contains(h.r.x, h.r.y) && f(&h.act)).map(|h| h.r).collect();
         v.sort_by_key(|r| r.y);
         v
     };
@@ -617,6 +618,22 @@ fn what_was_found_stands_below_its_channel_and_works() {
     d.paint();
     assert!(there(&d, |a| matches!(a, Act::Found(_))).is_empty());
     assert!(there(&d, |a| matches!(a, Act::Goto(..)))[2].h > 700);
+}
+
+#[test]
+fn what_blocked_people_wrote_is_found_but_hidden() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": "2", "type": 2})))));
+    d.a.search =
+        Some(Search { hits: vec![msg(995, RANDOM, MIRA)], total: 1, done: Some("x".into()), ..Default::default() });
+    d.paint();
+    let right = d.a.area_right;
+    let hides = |d: &Desk| d.a.hits.iter().any(|h| right.contains(h.r.x, h.r.y) && matches!(h.act, Act::Spoiler(995)));
+    assert!(hides(&d));
+    d.a.act(Act::Spoiler(995));
+    d.paint();
+    assert!(!hides(&d));
 }
 
 #[test]
