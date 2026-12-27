@@ -665,8 +665,10 @@ impl App {
             self.centre(cv, "Getting a sign-in code", r, Face::Ui, c.muted);
         } else {
             if let Some(s) = error {
-                self.centre(cv, &s, r, Face::Ui, c.danger);
-                r.y += line;
+                for message in s.lines().take(2) {
+                    self.centre(cv, message, r, Face::Ui, c.danger);
+                    r.y += line;
+                }
             }
             r.y += line / 2;
             self.button(cv, btn(r), "Sign in", Act::Login, true);

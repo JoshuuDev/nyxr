@@ -5,7 +5,7 @@ use std::time::Duration;
 
 const INVALID: &str = "This isn't a Fluxer server.";
 const UNSAFE: &str = "The server gave an unsafe address.";
-const NEW: &str = "This server needs a newer nyxr.";
+const NEW: &str = "This server may need a newer nyxr.";
 const OLD: &str = "This server is too old for nyxr.";
 pub(super) const OFFLINE: &str = "Can't reach this server.";
 
@@ -55,6 +55,15 @@ fn endpoint(server: &str, name: &str, url: &str) -> Res<String> {
 }
 
 impl Http {
+    pub(super) fn login_error(&self, error: &str) -> String {
+        let message = crate::text::line(error);
+        if self.newer {
+            format!("{message}\n{NEW}")
+        } else {
+            message.into_owned()
+        }
+    }
+
     pub fn discover(input: &str) -> Res<Http> {
         let server = origin(input)?;
         let agent = agent(&server);
@@ -79,16 +88,15 @@ impl Http {
 
     pub(super) fn document(server: &str, v: &Value) -> Res<Http> {
         let endpoints = v["endpoints"].as_object().ok_or(INVALID)?;
-        if let Some(version) = v["api_code_version"].as_i64() {
-            if version != 1 {
-                return Err(if version < 1 { OLD } else { NEW }.into());
-            }
-        } else if !v["api_code_version"].is_null() {
+        let version = &v["api_code_version"];
+        if !version.is_null() && !version.is_i64() && !version.is_u64() {
             return Err(INVALID.into());
         }
-        if !matches!(v["codename"].as_str(), None | Some("" | "tungsten")) {
-            return Err(NEW.into());
+        if server != HOME && version.as_i64().is_some_and(|n| n < 1) {
+            return Err(OLD.into());
         }
+        let newer =
+            version.as_u64().is_some_and(|n| n > 1) || !matches!(v["codename"].as_str(), None | Some("" | "tungsten"));
         let get = |k: &str| endpoints.get(k).and_then(Value::as_str).filter(|s| !s.is_empty());
         let declared = get("api_public").or_else(|| get("api_client")).or_else(|| get("api")).ok_or(INVALID)?;
         let api = endpoint(server, "api", declared)?;
@@ -110,6 +118,7 @@ impl Http {
         Ok(Http {
             agent: agent(server),
             origin: server.into(),
+            newer,
             api,
             gateway,
             media,
@@ -220,15 +229,21 @@ mod tests {
     }
 
     #[test]
-    fn versions_explain_which_side_needs_an_update() {
-        let mut v = document();
-        for (version, error) in [(0, OLD), (2, NEW)] {
-            v["api_code_version"] = version.into();
-            assert_eq!(Http::document(SERVER, &v).err().as_deref(), Some(error));
+    fn newer_servers_are_tried_before_suggesting_an_update() {
+        for (origin, mut v) in [(SERVER, document()), (HOME, public())] {
+            let current = Http::document(origin, &v).unwrap();
+            assert_eq!(current.login_error("Declined"), "Declined");
+            v["api_code_version"] = 2.into();
+            let next = Http::document(origin, &v).unwrap();
+            assert_eq!(next.login_error("Failed"), format!("Failed\n{NEW}"));
+            v["api_code_version"] = 1.into();
+            v["codename"] = "future".into();
+            let next = Http::document(origin, &v).unwrap();
+            assert_eq!(next.login_error("Failed"), format!("Failed\n{NEW}"));
         }
-        v["api_code_version"] = 1.into();
-        v["codename"] = "future".into();
-        assert_eq!(Http::document(SERVER, &v).err().as_deref(), Some(NEW));
+        let mut old = document();
+        old["api_code_version"] = 0.into();
+        assert_eq!(Http::document(SERVER, &old).err().as_deref(), Some(OLD));
     }
 
     #[test]

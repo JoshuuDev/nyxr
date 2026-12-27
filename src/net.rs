@@ -327,6 +327,7 @@ pub enum Clip {
 pub struct Http {
     pub(crate) agent: ureq::Agent,
     pub origin: String,
+    newer: bool,
     pub discovery: bool,
     pub voice: bool,
     pub gifs: bool,
@@ -410,6 +411,7 @@ impl Http {
             hosts: vec![],
             limits: Value::Null,
             origin: String::new(),
+            newer: false,
             discovery: true,
             voice: true,
             gifs: true,
@@ -942,7 +944,7 @@ impl Net {
         let alive = self.lifetime();
         spawn("login", move || {
             if let Err(e) = login(&h, &t, alive) {
-                t(Ev::LoginFailed(e));
+                t(Ev::LoginFailed(h.login_error(&e)));
             }
         });
     }
