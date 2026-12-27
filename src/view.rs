@@ -616,6 +616,7 @@ impl App {
         let (w, h) = self.size;
         if self.watch_fills() {
             (self.area_msgs, self.area_ed) = (Rect::default(), Rect::default());
+            self.area_box = Rect::default();
             (self.area_side, self.area_right, self.area_rail) = Default::default();
             self.watch_view(cv, Rect::new(0, 0, w, h));
             return;
@@ -656,6 +657,7 @@ impl App {
             self.drop_view(cv, chat);
         } else {
             (self.area_msgs, self.area_ed) = (Rect::default(), Rect::default());
+            self.area_box = Rect::default();
         }
         self.area_right = Rect::new(w - right, 0, right, h);
         if right == 0 || !list {
@@ -1195,6 +1197,7 @@ impl App {
         let c = &t.colors;
         self.area_msgs = Rect::default();
         self.area_ed = Rect::default();
+        self.area_box = Rect::default();
         if self.chan == 0 {
             if self.d.guilds.is_empty() {
                 let add = if self.cfg.icons { "+" } else { "add" };
@@ -1292,6 +1295,7 @@ impl App {
                 }
                 let top = self.composer(cv, area);
                 self.complete_view(cv, area, top);
+                self.format_bar(cv, area);
             }
             return;
         }
@@ -1303,6 +1307,7 @@ impl App {
         let list = Rect::new(area.x, below, area.w, (top - below).max(0));
         self.messages_view(cv, list);
         self.complete_view(cv, area, top);
+        self.format_bar(cv, area);
     }
 
     /// A channel's sign and name on one line. Gives their width.
@@ -1447,9 +1452,15 @@ impl App {
 
         let vis = Rect::new(ex, y + (box_h - shown * lh) / 2, ew, shown * lh);
         let (_, cur_y) = self.ed.cursor_position().unwrap_or((0, 0));
-        // Keep the cursor's line in view once the text is taller than the box.
-        let off = (cur_y + lh - shown * lh).max(0);
+        // The cursor's line comes into view when it moves, not while someone scrolls.
+        let seen = (self.ed.cursor(), self.ed_text.len(), ew, shown);
+        if std::mem::replace(&mut self.ed_seen, seen) != seen {
+            self.ed_scroll = self.ed_scroll.clamp((cur_y - (shown - 1) * lh) as f32, cur_y as f32);
+        }
+        self.ed_scroll = self.ed_scroll.clamp(0.0, ((lines - shown) * lh) as f32);
+        let off = self.ed_scroll as i32;
         self.area_ed = Rect::new(vis.x, vis.y - off, vis.w, lines * lh);
+        self.area_box = Rect::new(outer.x, vis.y, outer.w, vis.h);
         let old = cv.push_clip(vis);
         if self.ed_text.is_empty() {
             let s = if self.in_forum() {
@@ -1863,7 +1874,9 @@ impl App {
                 hot = id == m.id;
             }
         }
-        let hot = hot && self.popup.is_none() && !self.selecting();
+        // Nor do the buttons over what is being written let anything through.
+        let below = self.format_at.contains(self.mouse.0, self.mouse.1);
+        let hot = hot && self.popup.is_none() && !self.selecting() && !below;
         let pinged = self.d.calls_me(m);
         if pinged {
             cv.fill(r, c.mention_bg);

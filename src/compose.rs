@@ -252,6 +252,11 @@ impl App {
         true
     }
 
+    /// Whether there is more text than the message box shows at once.
+    pub fn box_scrolls(&self) -> bool {
+        self.area_ed.h > self.area_box.h
+    }
+
     // ---- slow mode ----
 
     /// Seconds until this person may write there again.

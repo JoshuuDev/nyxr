@@ -1988,6 +1988,119 @@ fn deleting_the_open_channel_closes_its_topic_and_pins() {
 }
 
 #[test]
+fn long_text_scrolls_in_the_message_box() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_editor("short");
+    d.paint();
+    assert!(!d.a.box_scrolls());
+    d.a.set_editor(&(1..=30).map(|n| format!("line {n}")).collect::<Vec<_>>().join("\n"));
+    d.paint();
+    let (shown, lh) = (d.a.area_box, d.a.area_ed.h / 30);
+    assert_eq!(shown.h, 9 * lh);
+    // The end is in view, where the cursor is. The conversation stays where it was.
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom());
+    let at = (shown.x + shown.w / 2, shown.y + 5);
+    d.a.pointer(at.0, at.1);
+    d.a.wheel(5.0 * lh as f32);
+    d.paint();
+    assert_eq!((d.a.area_ed.bottom(), d.a.log().scroll), (shown.bottom() + 5 * lh, 0.0));
+    d.paint();
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom() + 5 * lh, "painting alone doesn't scroll back");
+    // Neither end can be passed.
+    d.a.wheel(1e6);
+    d.paint();
+    assert_eq!(d.a.area_ed.y, shown.y);
+    d.a.wheel(-1e6);
+    d.paint();
+    assert_eq!(d.a.area_ed.bottom(), shown.bottom());
+    // A click goes to the line that is seen there, and typing brings the cursor back.
+    d.a.wheel(1e6);
+    d.paint();
+    d.a.pointer(d.a.area_ed.x + 2, shown.y + 2 * lh + 3);
+    d.a.click(false);
+    assert_eq!(cosmic_text::Edit::cursor(&d.a.ed).line, 2);
+    d.a.wheel(-1e6);
+    d.paint();
+    d.a.typed("x");
+    d.paint();
+    assert_eq!(d.a.area_ed.y, shown.y - 2 * lh);
+    assert!(d.a.ed_string().contains("\nxline 3\n"));
+}
+
+#[test]
+fn what_is_too_long_is_counted_and_stays_in_the_box() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.d.max_message = 2000;
+    for (n, left) in [(1499, None), (1500, Some(500)), (2000, Some(0)), (2293, Some(-293))] {
+        d.a.set_editor(&"a".repeat(n));
+        d.paint();
+        assert_eq!(d.a.room_left(), left, "{n}");
+    }
+    d.press_key(K::Enter, false);
+    assert_eq!((d.a.ed_text.len(), d.a.pending.len()), (2293, 0));
+    assert_eq!(d.a.toast.as_ref().unwrap().0, "Shorten the message to 2000 characters.");
+    // An emoji is two, and what goes out counts, not what is seen: a mention is longer.
+    d.a.set_editor(&"\u{1f600}".repeat(1000));
+    assert_eq!(d.a.room_left(), Some(0));
+    d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
+    let seen = d.a.room_left().unwrap();
+    d.a.picked = vec![(format!("@u{MIRA}"), MIRA)];
+    d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
+    assert_eq!(d.a.room_left().unwrap(), seen - 1);
+    d.a.picked.clear();
+    d.a.set_editor(&"a".repeat(2000));
+    d.press_key(K::Enter, false);
+    assert_eq!((d.a.ed_text.len(), d.a.pending.len()), (0, 1));
+}
+
+#[test]
+fn buttons_over_selected_text_mark_it() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_editor("some words");
+    d.paint();
+    assert!(d.a.format_at.empty());
+    d.a.key(KeyIn { k: K::Char, text: "a".into(), ctrl: true, shift: false, alt: false });
+    d.paint();
+    let bar = d.a.format_at;
+    assert!(!bar.empty() && bar.bottom() <= d.a.area_ed.y);
+    let press = |d: &mut Desk, mark: &str| {
+        let hit = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::Wrap(m) if m == mark)).unwrap().r;
+        d.a.pointer(hit.x + hit.w / 2, hit.y + hit.h / 2);
+        // As the mouse does it: over messages a press counts once it is let go.
+        d.a.down();
+        d.a.up();
+        d.paint();
+    };
+    press(&mut d, "||");
+    press(&mut d, "**");
+    assert_eq!(d.a.ed_string(), "||**some words**||");
+    press(&mut d, "**");
+    press(&mut d, "||");
+    assert_eq!(d.a.ed_string(), "some words");
+    for mark in ["*", "__", "~~", "`"] {
+        press(&mut d, mark);
+        assert_eq!(d.a.ed_string(), format!("{mark}some words{mark}"));
+        press(&mut d, mark);
+    }
+    // It waits while the mouse still selects, and goes with what was selected.
+    let r = d.a.area_ed;
+    d.a.pointer(r.x + 1, r.y + 5);
+    d.a.down();
+    d.a.drag(r.x + 60, r.y + 5);
+    d.paint();
+    assert!(d.a.format_at.empty());
+    d.a.up();
+    d.paint();
+    assert!(!d.a.format_at.empty());
+    d.a.typed("x");
+    d.paint();
+    assert!(d.a.format_at.empty());
+}
+
+#[test]
 fn composing_at_the_cursor_keeps_unfinished_text_out_of_drafts() {
     use winit::event::Ime;
     let mut d = desk();

@@ -10,6 +10,13 @@
 - The exact time under the pointer now also says the day of the week and how long ago
   that was or how far ahead it is. It works for link previews, closed polls and lines
   such as "joined the server" too.
+- Text that is taller than the message box scrolls with the wheel, or by dragging past
+  its edge while selecting.
+- The number below the message box counts down what still fits, from 500 characters
+  before the limit on. It turns from grey through amber to red, and is negative for what
+  is too much.
+- Select text in the message box for buttons that make it bold, italic, underlined,
+  struck through, code or a spoiler. A second press takes that away again.
 
 **Fixes**
 
