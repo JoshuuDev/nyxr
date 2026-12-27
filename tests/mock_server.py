@@ -7,7 +7,8 @@ one port. Everything lives in memory. Needs Pillow for the pictures.
 Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
-"!film" brings a film from another site, and a page with one.
+"!film" brings a film from another site, and a page with one, "!stir" has people
+come, leave and be banned, "!crowd" has strangers come and leave.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -485,13 +486,23 @@ def search_members(g, b):
         u = x["user"]
         new = u in RAID
         return {"id": f"{g['id']}:{u['id']}", "user_id": u["id"], "username": u["username"], "discriminator": "0001", "global_name": u.get("global_name"), "nickname": x["nick"],
-                "role_ids": x["roles"], "joined_at": int(time.time() - (600 + 30 * i if new else 86400 * (3 + i) + 3600)), "is_bot": bool(u.get("bot"))}
+                "role_ids": x["roles"], "joined_at": int(LATE.get(u["id"]) or BEGAN - (600 + 30 * i if new else 86400 * (3 + i) + 3600)), "is_bot": bool(u.get("bot"))}
     young = b.get("user_created_at_gte")
+    # Fluxer takes what is empty for nothing, and nothing isn't a text.
+    if b.get("query") == "":
+        return {"code": "INVALID_FORM_BODY", "message": "Input validation failed.", "errors": [
+            {"path": "query", "code": "INVALID_FORMAT", "message": "The provided value is in an invalid format."}]}, 400
+    if LISTING["how"] == "broken":
+        return {"code": "TWO_FACTOR_REQUIRED", "message": "Two-factor authentication is required."}, 400
+    if LISTING["how"] == "making":
+        return {"guild_id": g["id"], "members": [], "total_result_count": 0, "page_result_count": 0, "indexing": True}, 200
     v = [x for x in g["members"] if (b.get("query") or "").lower() in (x["user"]["username"] + (x["nick"] or "")).lower() and (not young or x["user"] in RAID)]
     v = [one(i, x) for i, x in enumerate(v) if set(b.get("role_ids", [])) <= set(x["roles"])]
     v.sort(key=lambda m: m["joined_at"], reverse=b.get("sort_order") != "asc")
+    if LISTING["how"] == "old":
+        v = [m for m in v if m["joined_at"] < BEGAN - 86400]
     at = b.get("offset", 0)
-    return {"guild_id": g["id"], "members": v[at:at + b["limit"]], "total_result_count": len(v), "page_result_count": len(v), "indexing": False}
+    return {"guild_id": g["id"], "members": v[at:at + b["limit"]], "total_result_count": len(v), "page_result_count": len(v), "indexing": False}, 200
 
 
 VISITOR = user(500, "Robin")
@@ -507,7 +518,7 @@ def bond(uid, kind):
 def audit():
     """Sixty entries of every sort, newest first."""
     perms = {"added": ["KICK_MEMBERS"], "removed": ["MENTION_EVERYONE"]}
-    kinds = [(31, G0["roles"][0]["id"], {}, [{"key": "permissions_diff", "new_value": perms}]), (72, "1004", {"channel_id": GEN["id"], "count": 3}, []),
+    kinds = [(31, G0["roles"][0]["id"], {}, [{"key": "permissions_diff", "new_value": perms}]), (72, snow(7200), {"channel_id": GEN["id"]}, []),
              (12, "77", {}, [{"key": "name", "old_value": "old-stuff"}, {"key": "type", "old_value": 0}]), (22, "1005", {}, []), (24, "1003", {}, [{"key": "nick", "old_value": None, "new_value": "June"}]),
              (11, GEN["id"], {}, [{"key": "topic", "old_value": "Everything", "new_value": "Everything that fits nowhere else, and then some more of it"}]), (999, None, {}, [])]
     out = []
@@ -516,7 +527,47 @@ def audit():
         out.append({"id": snow(600 + i * 9000), "action_type": k, "user_id": USERS[1 + i % 3]["id"], "target_id": target, "options": options, "changes": changes, **({"reason": "Spam"} if k == 22 else {})})
     past = [(22, "for spam", 40, []), (20, "", 90, []), (24, "Shouting", 3, [{"key": "communication_disabled_until", "new_value": "2026-01-01T00:00:00Z"}])]
     out += [{"id": snow(86400 * days), "action_type": k, "user_id": "1001", "target_id": "1003", "options": {}, "changes": c, "reason": why} for k, why, days, c in past]
+    # More new names than fit on a page, and before them something that counts.
+    out += [{"id": snow(86400 * 91 + 60 * i), "action_type": 24, "user_id": "1002", "target_id": "1004", "options": {}, "changes": [{"key": "nick", "new_value": f"Name {i}"}]} for i in range(120)]
+    out.append({"id": snow(86400 * 92), "action_type": 24, "user_id": "1002", "target_id": "1003", "options": {}, "changes": past[2][3], "reason": "Long ago"})
     return out
+
+
+def noted(g, kind, target, reason="", changes=(), by=None, options=None):
+    """Something a moderator did goes into the log, and those who can read it hear of it."""
+    e = {"id": snow(), "action_type": kind, "user_id": (by or ME)["id"], "target_id": target, **({"reason": reason} if reason else {})}
+    AUDIT.insert(0, {**e, "options": options or {}, "changes": list(changes)})
+    # Fluxer leaves out what is empty.
+    emit("GUILD_AUDIT_LOG_ENTRY_CREATE", {"guild_id": g["id"], **e, **({"changes": list(changes)} if changes else {}), **({"options": options} if options else {})})
+
+
+# Who joined since this began, by when. Fluxer finds them, but doesn't say that they came.
+LATE, BEGAN = {}, time.time()
+# How well that works: "fine", "old" without anyone new, "making" at first, or "broken".
+LISTING = {"how": "fine"}
+STRANGER = {**user(0, "wanderer"), "id": snow(86400 * 900)}
+
+
+def crowd(g):
+    """In a server of this size only bots are told who joins, but everyone who leaves."""
+    new = {**user(0, "late_comer"), "id": snow(86400 * 400)}
+    LATE[new["id"]] = time.time()
+    g["members"].append({"user": new, "nick": None, "roles": [], "joined_at": iso()})
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": STRANGER["id"]}})
+
+
+def stir(g):
+    """Someone new joins, one leaves, one is banned and one only kicked. The new one is
+    someone you have written with, or this wouldn't be told in a server of this size."""
+    new = {**user(0, "brand_new"), "id": snow(3600)}
+    emit("GUILD_MEMBER_ADD", {"guild_id": g["id"], "user": new, "nick": None, "roles": [], "joined_at": iso(), "communication_disabled_until": None})
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1007"}})
+    # The three things a ban causes come in any order.
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1005"}})
+    noted(g, 22, "1005", "Sold followers", by=USERS[1])
+    emit("GUILD_BAN_ADD", {"guild_id": g["id"], "user": {"id": "1005"}})
+    noted(g, 20, "1006", by=USERS[2])
+    emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": {"id": "1006"}})
 
 
 SOCKS = {}
@@ -969,6 +1020,29 @@ class H(BaseHTTPRequestHandler):
                 import mock_audio
                 for item in mock_audio.messages(BASE, snow, message, m[1], USERS):
                     self.post(item)
+            if text == "!crowd":
+                threading.Timer(.2, lambda: crowd(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
+            if text.startswith("!list "):
+                LISTING["how"] = text[6:]
+            # Fluxer writes that someone joined, a moment after it happened.
+            if text == "!greet":
+                new = {**user(0, "newcomer"), "id": snow(86400 * 500)}
+                LATE[new["id"]] = time.time() - 1
+                next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"]))["members"].append({"user": new, "nick": None, "roles": [], "joined_at": iso()})
+                threading.Timer(.2, lambda: self.post(message(m[1], new, "", type=7))).start()
+            # Someone deletes a message that was just written, and one nobody here has seen.
+            if text == "!erase":
+                g = next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"]))
+                spam = message(m[1], USERS[3], "Cheap followers here")
+                def erase(old=snow(86400)):
+                    noted(g, 72, old, by=USERS[2], options={"channel_id": m[1]})
+                    MSGS[m[1]].remove(spam)
+                    emit("MESSAGE_DELETE", {"channel_id": m[1], "id": spam["id"]})
+                    noted(g, 72, spam["id"], by=USERS[1], options={"channel_id": m[1]})
+                threading.Timer(.2, lambda: self.post(spam)).start()
+                threading.Timer(.6, erase).start()
+            if text == "!stir":
+                threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
             if text == "!ping":
@@ -1101,6 +1175,10 @@ class H(BaseHTTPRequestHandler):
                     (ME if k in ("avatar", "global_name") else MINE)[k] = v
                 emit("USER_UPDATE", {**ME, **MINE, "email": "you@example.org"})
             return self.out({**ME, **MINE, "email": "you@example.org"})
+        if m := re.fullmatch(r"/users/(\d+)", path):
+            LOG.append(["GET", path, q])
+            u = next((u for u in [STRANGER, *USERS] if u["id"] == m[1]), None)
+            return self.out(u) if u else self.out({"code": "UNKNOWN_USER", "message": "Unknown user"}, 404)
         if m := re.fullmatch(r"/users/(\d+)/profile", path):
             u = next((u for u in USERS if u["id"] == m[1]), None)
             if not u:
@@ -1483,6 +1561,9 @@ class H(BaseHTTPRequestHandler):
             if method == "GET":
                 return (BANS,)
             BANS[:] = [x for x in BANS if x["user"]["id"] != i]
+            why = unquote(self.headers.get("X-Audit-Log-Reason", ""))
+            emit("GUILD_BAN_ADD" if method == "PUT" else "GUILD_BAN_REMOVE", {"guild_id": g["id"], "user": {"id": i}})
+            noted(g, 22 if method == "PUT" else 23, i, why)
             if method == "PUT":
                 u = next((x["user"] for x in g["members"] if x["user"]["id"] == i), None) or next((u for u in USERS if u["id"] == i), {**user(0, "stranger"), "id": i})
                 last = b.get("ban_duration_seconds") or 0
@@ -1491,7 +1572,7 @@ class H(BaseHTTPRequestHandler):
                     g["members"] = [x for x in g["members"] if x["user"] is not u]
                     emit("GUILD_MEMBER_REMOVE", {"guild_id": g["id"], "user": u})
         elif kind == "members-search":
-            return (search_members(g, b),)
+            return search_members(g, b)
         elif kind == "channels":
             c = channel(g["id"], b["name"], b["type"], b.get("parent_id"), 9)
             g["channels"].append(c)
@@ -1542,6 +1623,8 @@ class H(BaseHTTPRequestHandler):
                 return b"", 204
             elif method == "PATCH":
                 x.update(b)
+                why = unquote(self.headers.get("X-Audit-Log-Reason", ""))
+                noted(g, 24, i, why, [{"key": k, "old_value": None, "new_value": v} for k, v in b.items()])
             emit("GUILD_MEMBER_UPDATE", {"guild_id": g["id"], **x})
         return b"", 204
 
@@ -1652,6 +1735,8 @@ class H(BaseHTTPRequestHandler):
                 if not f["d"].get("flags", 0) & 4:
                     LOG.append("NO THREADS FLAG")
                 self.ignored = f["d"].get("ignored_events", ())
+                heard = [t for t in ("GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD") if t not in self.ignored]
+                LOG.append(["HEARS", "/gateway", heard])
                 if not f["d"].get("flags", 0) & 16:
                     LOG.append("NO STAGES FLAG")
                 guilds = [{**g, "threads": [seen(t) for t in THREADS if t["guild_id"] == g["id"] and t["id"] in JOINED and not t["thread_metadata"]["archived"]]} if "threads" in g else g for g in GUILDS]

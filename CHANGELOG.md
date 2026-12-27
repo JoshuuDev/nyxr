@@ -4,6 +4,17 @@
 
 **New**
 
+- A mod view for servers where you can moderate (Ctrl+Shift+L, or the shield above the
+  chat). It shows who joins and leaves, bans, and what other moderators do as it
+  happens. Click anyone for their account's age, past actions, your note and all they
+  wrote, shown like search results, and time out, kick, ban or delete from there or from
+  the keyboard. Show only what one person does, or leave someone out, such as a busy
+  bot. Esc closes it. Nothing is asked for while it is closed. Opening it the first time
+  reconnects once. In servers with more than 250 members Fluxer doesn't say who joins,
+  so while it is open there, that is looked up every 30 seconds. It says so when that
+  doesn't work.
+- Past actions can be read back as far as Fluxer keeps the log, 45 days.
+- Ctrl+Enter does what the window to time out, kick or ban says.
 - Search results and pinned messages show all that is in them: pictures, videos, sound,
   files, link previews and reactions. Links, names, channels and reactions in them can be
   clicked as in the chat, and a click anywhere else still goes to the message. Results

@@ -2081,6 +2081,81 @@ fn deleting_the_open_channel_closes_its_topic_and_pins() {
 }
 
 #[test]
+fn a_deleted_message_leads_to_who_wrote_it() {
+    use crate::modview::{Do, News};
+    let mut d = desk();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().owner = ME;
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Mod(Do::Toggle));
+    d.paint();
+    d.said(1001, RANDOM, 7);
+    // The log only has the ID of the message, which isn't anyone's.
+    let gone = |d: &mut Desk, chan: Id, id: Id, entry: Id| {
+        d.on(Ev::Delete { channel: chan, ids: vec![id] });
+        d.on(Ev::Watched(News::Logged(
+            TEA,
+            Box::new(from(json!({
+                "id": entry.to_string(), "action_type": 72, "user_id": "8", "target_id": id.to_string(),
+                "options": {"channel_id": chan.to_string()},
+            }))),
+        )));
+        d.paint();
+        let shown = |h: &Hit| match h.act {
+            Act::Mod(Do::Show(u, e)) if e == entry => Some(u),
+            _ => None,
+        };
+        d.a.hits.iter().find_map(shown)
+    };
+    assert_eq!(gone(&mut d, GENERAL, 995, 5001), Some(MIRA));
+    assert_eq!(gone(&mut d, RANDOM, 1001, 5002), Some(7));
+    // Whose it was isn't known. Who deleted it is.
+    assert_eq!(gone(&mut d, RANDOM, 600, 5003), Some(8));
+}
+
+#[test]
+fn the_mod_view_costs_nothing_until_it_is_open() {
+    use crate::modview::{Do, News};
+    let mut d = desk();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().owner = ME;
+    d.a.cfg.people = true;
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    d.paint();
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert!(d.a.dirty.empty() && d.a.modview.is_none());
+    d.a.act(Act::Mod(Do::Toggle));
+    d.paint();
+    d.on(Ev::Watched(News::Went(ROCKS, MIRA)));
+    assert_eq!(d.a.mod_words(), "");
+    d.on(Ev::Watched(News::Went(TEA, MIRA)));
+    assert_eq!(d.a.mod_words(), "u2 left");
+    // Only its own column is drawn again.
+    assert_eq!(d.a.dirty, d.a.area_right);
+    // Letters are for someone only once they were chosen there. Moving the pointer
+    // doesn't change that, but going back to the text does.
+    let text = |d: &mut Desk, s: &str| d.a.typed(s);
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    d.a.act(Act::Mod(Do::Show(MIRA, 0)));
+    d.paint();
+    d.a.pointer(5, 5);
+    text(&mut d, "b");
+    assert!(matches!(d.a.popup, Some(Popup::Case(_))));
+    d.a.act(Act::Close);
+    d.a.act(Act::Editor(0, 0));
+    text(&mut d, "b");
+    assert!(d.a.popup.is_none());
+    assert_eq!(d.a.ed_string().len(), 2);
+    // The members take its place again.
+    d.a.act(Act::People);
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view && d.a.cfg.people);
+    // Where nothing can be moderated it doesn't open.
+    d.open(QUARTZ, 990..1001);
+    d.a.act(Act::Mod(Do::Toggle));
+    assert!(d.a.modview.is_none() && !d.a.cfg.mod_view);
+}
+
+#[test]
 fn long_text_scrolls_in_the_message_box() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);

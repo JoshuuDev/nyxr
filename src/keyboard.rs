@@ -47,6 +47,7 @@ impl Hit {
             | Act::Jump(i)
             | Act::View(crate::app::Place::Guild(i))
             | Act::Goto(_, i) => Some(*i),
+            Act::Mod(d) => Some(d.mark()),
             _ => None,
         };
         Mark { r: self.r, kind: discriminant(a), id }
@@ -167,6 +168,26 @@ impl App {
         // of the same kind. Don't leave Enter on an old result.
         self.keyboard.get_or_insert_with(Default::default).panel = None;
         self.hint_drop();
+    }
+
+    /// Puts it on what does this, once that is drawn.
+    pub fn keyboard_at(&mut self, act: &Act) {
+        self.keyboard_start();
+        let mark = Hit { r: Rect::default(), act: act.clone(), alt: None }.mark();
+        let level = self.key_level();
+        if let Some(k) = &mut self.keyboard {
+            (k.level, k.panel) = (level, self.popup.as_ref().map(discriminant));
+            k.marks[level] = Some(mark);
+        }
+        self.all();
+    }
+
+    /// Where it is, if that is inside of this.
+    pub fn keyboard_in(&self, area: &Rect) -> Option<Rect> {
+        let k = self.keyboard.as_ref().filter(|_| self.popup.is_none())?;
+        let r = k.marks[0]?.r;
+        let (x, y) = middle(r);
+        (k.level == 0 && area.contains(x, y)).then_some(r)
     }
 
     pub fn keyboard_end(&mut self) {
@@ -398,6 +419,9 @@ impl App {
             let k = self.keyboard.as_mut().unwrap();
             (k.level, k.panel) = (level, self.popup.as_ref().map(discriminant));
             k.marks[level] = Some(mark);
+            if level == 0 {
+                self.mod_keyed = self.keyboard_in(&self.area_right).is_some() && self.mod_open();
+            }
             self.all();
         } else if let Some(i) = at.filter(|_| matches!(e.k, K::Up | K::Down)) {
             let step = self.hits[i].r.h.max(self.px(48.0)).min(self.size.1 / 3);

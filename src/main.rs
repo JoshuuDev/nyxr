@@ -47,6 +47,7 @@ mod mark;
 mod me;
 mod mention;
 mod model;
+mod modview;
 mod motion;
 mod moving;
 mod net;

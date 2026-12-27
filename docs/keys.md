@@ -14,6 +14,8 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Ctrl+Shift+I | Inbox: mentions and unread channels |
 | Ctrl+F | Search messages. Filters such as `from:@me`, `has:` and `during:` are offered as you type |
 | Ctrl+Shift+U | Show or hide the member list |
+| Ctrl+Shift+L | Mod view, in servers where you can moderate. Again, or Esc, closes it |
+| T, K, B, D | In the mod view, after clicking someone there: time out, kick or ban them, or delete what they wrote here. Each asks first. Any other letter goes back to the text box |
 | Ctrl+Shift+M | Mute or unmute yourself in a call |
 | Ctrl+Shift+D | Deafen: hear nobody and be muted |
 | Right Ctrl, held | Speak, with push to talk on. Pick another key in Settings, Voice |
@@ -34,7 +36,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Tab, Shift+Tab | Move between everything you can click. From the text box, Shift+Tab goes to the messages |
 | Arrows, Enter | Move in lists and menus, and choose. Shift+Enter does what a right-click would |
 | Ctrl+Tab | Leave the fields of a form for its buttons |
-| Ctrl+Enter | Send a forwarded message to the places you ticked |
+| Ctrl+Enter | Send a forwarded message to the places you ticked, or do what the moderation window says |
 | Esc | Close, or cancel a reply or edit |
 | Ctrl+Q | Quit |
 

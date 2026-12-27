@@ -1,0 +1,26 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+press Voice(
+wait 900
+press Mod(Toggle
+wait 900
+mods in a call
+shot mods-call.png
+check in a call
+press Leave
+wait 1500
+mods after it
+shot mods-after-call.png
+check after it
+press Mod(Toggle
+wait 300
+mods closed
+press Mod(Toggle
+wait 900
+mods once more

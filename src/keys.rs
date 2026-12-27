@@ -12,6 +12,7 @@ pub enum Cmd {
     Inbox,
     Search,
     People,
+    Mods,
     Back,
     Forward,
     PrevChannel,
@@ -43,7 +44,7 @@ pub enum Cmd {
     Spoiler,
 }
 
-const N: usize = 33;
+const N: usize = 34;
 
 /// On a Mac, "ctrl" stands for Command, and Option with an arrow moves by a word.
 const MAC: bool = cfg!(target_os = "macos");
@@ -54,6 +55,7 @@ const CMDS: [(Cmd, &str, &str, &str); N] = [
     (Cmd::Inbox, "inbox", "Inbox", "ctrl+shift+i"),
     (Cmd::Search, "search", "Search messages", "ctrl+f"),
     (Cmd::People, "members", "Member list", "ctrl+shift+u"),
+    (Cmd::Mods, "mod_view", "Mod view", "ctrl+shift+l"),
     (Cmd::Back, "back", "Back to where you were", if MAC { "ctrl+[" } else { "alt+left" }),
     (Cmd::Forward, "forward", "Forward again", if MAC { "ctrl+]" } else { "alt+right" }),
     (Cmd::PrevChannel, "prev_channel", "Previous channel", "alt+up"),
@@ -299,6 +301,7 @@ impl App {
             | Cmd::Inbox
             | Cmd::Search
             | Cmd::People
+            | Cmd::Mods
             | Cmd::Shortcuts
             | Cmd::Settings
             | Cmd::Themes
@@ -332,6 +335,7 @@ impl App {
             Cmd::Inbox => self.act(Act::Inbox(crate::inbox::Do::Open)),
             Cmd::Search => self.act(Act::Search),
             Cmd::People => self.act(Act::People),
+            Cmd::Mods => self.act(Act::Mod(crate::modview::Do::Key)),
             Cmd::Back => self.travel(-1),
             Cmd::Forward => self.travel(1),
             Cmd::Shortcuts if matches!(self.popup, Some(Popup::Settings { page: me::Page::Keys, .. })) => {

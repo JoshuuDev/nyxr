@@ -654,14 +654,16 @@ impl App {
         let left = w - x;
         let ch = self.d.channels.get(&self.chan);
         let many = ch.is_some_and(|c| c.guild_id != 0 || c.kind == 3);
-        let list = self.search.is_none() && self.cfg.people && many;
+        let mods = self.mod_open();
+        let list = self.search.is_none() && self.cfg.people && many && !mods;
         let mut right = match (self.search.is_some(), list) {
             (true, _) => self.px(340.0),
+            _ if mods => self.mod_wide(),
             (_, true) => self.px(self.cfg.lists[1] as f32),
             _ => 0,
         };
         if left - right < self.px(340.0) {
-            // Too narrow for both: results cover the chat, the member list waits.
+            // Too narrow for both: results cover the chat, the other two wait.
             // After a jump, show the conversation. Search brings the list back in place.
             right = if self.search.as_ref().is_some_and(|s| s.focus) { left } else { 0 };
         }
@@ -684,6 +686,8 @@ impl App {
             cv.fill(area, c.sidebar);
             if self.search.is_some() {
                 self.search_view(cv, area);
+            } else if mods {
+                self.mod_view(cv, area);
             } else {
                 self.people_view(cv, area);
             }
@@ -1245,7 +1249,10 @@ impl App {
             tools.push((Sign::Pins, Act::Pins, matches!(self.popup, Some(Popup::Pins(_)))));
         }
         if ch.guild_id != 0 || ch.kind == 3 {
-            tools.push((Sign::People, Act::People, self.cfg.people && self.search.is_none()));
+            tools.push((Sign::People, Act::People, self.cfg.people && self.search.is_none() && !self.mod_open()));
+        }
+        if self.d.moderates(ch.guild_id) {
+            tools.push((Sign::Mods, Act::Mod(crate::modview::Do::Toggle), self.mod_open()));
         }
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == ch.id);
         match ch.kind {
@@ -1487,7 +1494,7 @@ impl App {
         }
         let typing = !self.search.as_ref().is_some_and(|s| s.focus)
             && !self.forum.as_ref().is_some_and(|f| f.id == self.chan && f.in_title);
-        let caret = self.focused && self.popup.is_none() && typing;
+        let caret = self.focused && self.popup.is_none() && typing && !self.mod_held();
         let ed = std::mem::replace(&mut self.ed, Editor::new(Buffer::new_empty(Metrics::new(14.0, 20.0))));
         self.draw_editor(cv, &ed, (ex, vis.y - off), caret);
         self.ed = ed;

@@ -4,6 +4,7 @@ use crate::admin::{Line, Page, Rows};
 use crate::app::*;
 use crate::model::*;
 use crate::net::Ev;
+use crate::view::display::Display;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -75,13 +76,13 @@ pub struct Log {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Entry {
+pub struct Entry {
     #[serde(deserialize_with = "id")]
-    id: Id,
+    pub id: Id,
     #[serde(rename = "action_type")]
-    kind: u32,
+    pub kind: u32,
     #[serde(deserialize_with = "oid")]
-    user_id: Id,
+    pub user_id: Id,
     #[serde(deserialize_with = "nul")]
     target_id: String,
     #[serde(deserialize_with = "nul")]
@@ -102,43 +103,205 @@ struct Change {
 }
 
 /// Something that was done to someone before.
+#[derive(Clone, PartialEq, Debug)]
 pub struct Past {
+    pub id: Id,
     pub at: i64,
     pub what: &'static str,
     pub why: String,
+    pub by: Id,
 }
 
-/// What moderators did to someone, newest first. None if that isn't known.
-pub fn past(h: &crate::net::Http, guild: Id, user: Id) -> Option<Vec<Past>> {
-    let mut all = Vec::new();
-    for kind in [20, 22, 24] {
-        let l = h.get::<Log>(&format!("/guilds/{guild}/audit-logs?limit=100&action_type={kind}")).ok()?;
-        all.extend(l.audit_log_entries.iter().filter_map(|e| e.past(user)));
+/// The most entries Fluxer gives at once.
+const FULL: usize = 100;
+
+/// How far back the log has been read. Fluxer can't look for what was done to one
+/// person, only for one kind of entry, so each kind has a place of its own.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Trail(Vec<(u32, Option<Id>)>);
+
+impl Trail {
+    pub fn new(kinds: &[u32]) -> Trail {
+        Trail(kinds.iter().map(|k| (*k, Some(Id::MAX))).collect())
     }
-    all.sort_by_key(|p| std::cmp::Reverse(p.at));
-    Some(all)
+
+    /// Whether there is something older that hasn't been read.
+    pub fn more(&self) -> bool {
+        self.0.iter().any(|k| k.1.is_some())
+    }
+
+    /// Since when nothing is missing, unless everything has been read.
+    pub fn since(&self) -> Option<i64> {
+        self.0.iter().filter_map(|k| k.1).filter(|i| *i != Id::MAX).max().map(unix_secs)
+    }
+
+    /// Notes what a page of one kind held.
+    fn read(&mut self, kind: u32, page: &[Entry]) {
+        let last = page.last().map(|e| e.id).filter(|_| page.len() >= FULL);
+        self.0.iter_mut().filter(|k| k.0 == kind).for_each(|k| k.1 = last);
+    }
+}
+
+/// What moderators did to someone, as far as the log has been read.
+#[derive(Clone)]
+pub struct Record {
+    /// The newest first.
+    pub past: Vec<Past>,
+    /// Who did it.
+    pub users: Vec<User>,
+    trail: Trail,
+}
+
+impl Record {
+    pub fn new() -> Record {
+        Record { past: vec![], users: vec![], trail: Trail::new(&[20, 22, 23, 24]) }
+    }
+
+    /// Whether there is something older that hasn't been read.
+    pub fn more(&self) -> bool {
+        self.trail.more()
+    }
+
+    /// Since when nothing is missing, unless everything has been read.
+    pub fn since(&self) -> Option<i64> {
+        self.trail.since()
+    }
+
+    /// Reads the next page of each kind. None if that can't be done.
+    pub fn read(mut self, h: &crate::net::Http, guild: Id, user: Id) -> Option<Record> {
+        for (kind, before) in self.trail.0.clone().into_iter().filter_map(|k| Some((k.0, k.1?))) {
+            let mut path = format!("/guilds/{guild}/audit-logs?limit={FULL}&action_type={kind}");
+            if before != Id::MAX {
+                path += &format!("&before={before}");
+            }
+            let l = h.get::<Log>(&path).ok()?;
+            self.trail.read(kind, &l.audit_log_entries);
+            let found: Vec<Past> = l.audit_log_entries.iter().filter_map(|e| e.past(user)).collect();
+            self.users.extend(l.users.into_iter().filter(|u| found.iter().any(|p| p.by == u.id)));
+            found.into_iter().for_each(|p| self.add(p));
+        }
+        Some(self)
+    }
+
+    pub fn add(&mut self, p: Past) {
+        let at = self.past.partition_point(|o| o.id > p.id);
+        if self.past.get(at).is_none_or(|o| o.id != p.id) {
+            self.past.insert(at, p);
+        }
+    }
 }
 
 impl Entry {
-    fn past(&self, user: Id) -> Option<Past> {
+    /// The message it says was deleted. Nothing in it says whose that was.
+    pub fn message(&self) -> Option<Id> {
+        self.target_id.parse().ok().filter(|_| self.kind == 72)
+    }
+
+    /// Whom it is about, if that is a person.
+    pub fn about(&self) -> Option<Id> {
+        let person = matches!(self.kind, 20 | 22..=25 | 28);
+        self.target_id.parse().ok().filter(|u| person && *u != 0)
+    }
+
+    /// Whether it says that someone was made to leave.
+    pub fn out(&self) -> bool {
+        matches!(self.kind, 20 | 22)
+    }
+
+    /// Whether it is about someone who isn't in the server because of it.
+    pub fn gone(&self) -> bool {
+        self.out() || self.kind == 23
+    }
+
+    /// The change of a timeout, if there was one, and when it ends now.
+    fn quiet(&self) -> Option<Option<&str>> {
+        let c = self.changes.iter().find(|c| self.kind == 24 && c.key == QUIET)?;
+        Some(c.new_value.as_str())
+    }
+
+    pub fn past(&self, user: Id) -> Option<Past> {
         if self.target_id.parse() != Ok(user) {
             return None;
         }
         let what = match self.kind {
             20 => "kicked",
             22 => "banned",
+            23 => "unbanned",
             24 => {
-                let c = self.changes.iter().find(|c| c.key == "communication_disabled_until")?;
-                c.new_value.as_str()?;
+                self.quiet()??;
                 "timed out"
             }
             _ => return None,
         };
-        Some(Past { at: unix_secs(self.id), what, why: self.reason.clone() })
+        Some(Past { id: self.id, at: unix_secs(self.id), what, why: self.reason.clone(), by: self.user_id })
     }
 }
 
+const QUIET: &str = "communication_disabled_until";
+
 impl Log {
+    /// Asks for the entries before one, or for the newest, of everyone or of one person.
+    pub fn page(h: &crate::net::Http, guild: Id, before: Option<Id>, by: Option<Id>) -> Result<Log, String> {
+        let before = before.map_or(String::new(), |i| format!("&before={i}"));
+        let by = by.map_or(String::new(), |u| format!("&user_id={u}"));
+        let mut l = h.get::<Log>(&format!("/guilds/{guild}/audit-logs?limit={PAGE}{by}{before}"))?;
+        l.more = l.audit_log_entries.len() >= PAGE;
+        l.order();
+        Ok(l)
+    }
+
+    /// Fluxer sums up deleted messages while it answers. That gets a new ID, but stays where
+    /// they were, and asking for what is before it would start over.
+    fn order(&mut self) {
+        self.audit_log_entries.sort_by_key(|e| std::cmp::Reverse(e.id));
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.audit_log_entries
+    }
+
+    pub fn users(&self) -> &[User] {
+        &self.users
+    }
+
+    /// Learns the name of someone it is about.
+    pub fn meet(&mut self, u: User) {
+        if !self.users.iter().any(|x| x.id == u.id) {
+            self.users.push(u);
+        }
+    }
+
+    pub fn more(&self) -> bool {
+        self.more
+    }
+
+    /// Adds what has just happened. Says whether that is news.
+    pub fn happened(&mut self, e: Entry) -> bool {
+        let at = self.audit_log_entries.partition_point(|o| o.id > e.id);
+        let new = self.audit_log_entries.get(at).is_none_or(|o| o.id != e.id);
+        if new {
+            self.audit_log_entries.insert(at, e);
+        }
+        new
+    }
+
+    /// Forgets the oldest entries beyond `most`. Says whether there were any.
+    pub fn cut(&mut self, most: usize) -> bool {
+        let long = self.audit_log_entries.len() > most;
+        self.audit_log_entries.truncate(most);
+        long
+    }
+
+    /// Takes in a new first page. What came while that was on its way stays.
+    pub fn renew(&mut self, new: Log) {
+        let first = new.audit_log_entries.first().map_or(0, |e| e.id);
+        let old = std::mem::replace(self, new);
+        self.users.extend(old.users);
+        for e in old.audit_log_entries.into_iter().take_while(|e| e.id > first) {
+            self.happened(e);
+        }
+    }
+
     /// Adds an older page, or replaces everything with a new first one.
     pub fn join(mut self, new: Log) -> Log {
         let last = self.audit_log_entries.last().map_or(0, |e| e.id);
@@ -222,7 +385,11 @@ fn listed(v: &Value) -> Vec<String> {
     all.map(|s| s.to_lowercase().replace('_', " ")).collect()
 }
 
-fn told(c: &Change) -> Option<String> {
+fn told(c: &Change, display: &Display) -> Option<String> {
+    if c.key == QUIET {
+        // That it is over has been said.
+        return c.new_value.as_str().and_then(iso_secs).map(|t| format!("until {}", display.full_time(t)));
+    }
     let key = c.key.trim_end_matches("_diff").replace('_', " ");
     for v in [&c.new_value, &c.old_value] {
         if v.is_object() {
@@ -276,7 +443,7 @@ impl App {
         });
     }
 
-    fn log_name(&self, g: Id, l: &Log, id: Id) -> Option<String> {
+    pub fn log_name(&self, g: Id, l: &Log, id: Id) -> Option<String> {
         if self.d.users.contains_key(&id) {
             return Some(self.d.user_name(id, g));
         }
@@ -339,6 +506,28 @@ impl App {
         }
     }
 
+    /// What an entry says, and the details: when, why and what changed.
+    pub fn log_words(&self, g: Id, l: &Log, e: &Entry) -> (String, String) {
+        let who = self.log_name(g, l, e.user_id).unwrap_or_else(|| "Someone".into());
+        let verb = match e.quiet() {
+            Some(Some(_)) => "timed out",
+            Some(None) => "ended the timeout of",
+            None => verb(e.kind),
+        };
+        let text = format!("{who} {verb} {}", self.log_target(g, l, e));
+        let mut sub = vec![self.cfg.display.clock(unix_secs(e.id))];
+        if let Some(n) = e.options["count"].as_u64().filter(|n| *n > 1) {
+            sub.push(format!("{n} times"));
+        }
+        if !e.reason.is_empty() {
+            sub.push(format!("because: {}", e.reason));
+        }
+        // The name of what was made or deleted is already there.
+        let named = |c: &&Change| c.key == "name" && (c.old_value.is_null() || c.new_value.is_null());
+        sub.extend(e.changes.iter().filter(|c| !named(c)).filter_map(|c| told(c, &self.cfg.display)));
+        (text.trim_end().into(), sub.join(", "))
+    }
+
     fn log_lines(&self, g: Id, l: &Log, kind: u32, by: Id) -> Vec<Line> {
         let mut day = String::new();
         let mut rows = Vec::new();
@@ -349,28 +538,12 @@ impl App {
                 rows.push(Line { text: d.clone(), head: true, ..Default::default() });
                 day = d;
             }
-            let who = self.log_name(g, l, e.user_id).unwrap_or_else(|| "Someone".into());
-            let text = format!("{who} {} {}", verb(e.kind), self.log_target(g, l, e));
-            let mut sub = vec![self.cfg.display.clock(t)];
-            if e.kind == 72 {
-                // Whose message it was.
-                let whose = e.target_id.parse().ok().and_then(|u| self.log_name(g, l, u));
-                sub.extend(whose.map(|w| format!("by {w}")));
-            }
-            if let Some(n) = e.options["count"].as_u64().filter(|n| *n > 1) {
-                sub.push(format!("{n} times"));
-            }
-            if !e.reason.is_empty() {
-                sub.push(format!("because: {}", e.reason));
-            }
-            // The name of what was made or deleted is already there.
-            let named = |c: &&Change| c.key == "name" && (c.old_value.is_null() || c.new_value.is_null());
-            sub.extend(e.changes.iter().filter(|c| !named(c)).filter_map(told));
+            let (text, sub) = self.log_words(g, l, e);
             let mut acts = Vec::new();
             if by == 0 && e.user_id != 0 {
                 acts.push(("Only theirs", Act::Admin(g, Page::Log(kind, e.user_id))));
             }
-            rows.push(Line { text: text.trim_end().into(), sub: sub.join(", "), acts, ..Default::default() });
+            rows.push(Line { text, sub, acts, ..Default::default() });
         }
         if l.more {
             rows.push(Line { text: "Show older".into(), main: Some(Act::OlderLog(g)), ..Default::default() });
@@ -390,6 +563,18 @@ mod tests {
     }
 
     #[test]
+    fn a_page_goes_on_after_its_oldest_entry() {
+        // Three deleted messages were summed up just now, in the middle of the page.
+        let v: Vec<Value> = [90, 80, 99, 40].iter().map(|i| json!({"id": i.to_string(), "action_type": 73})).collect();
+        let mut l: Log = serde_json::from_value(json!({"audit_log_entries": v})).unwrap();
+        l.order();
+        assert_eq!(l.entries().iter().map(|e| e.id).collect::<Vec<_>>(), [99, 90, 80, 40]);
+        let mut l: Log = serde_json::from_value(json!({"audit_log_entries": &v[..3]})).unwrap();
+        l.order();
+        assert_eq!(l.entries().last().unwrap().id, 80);
+    }
+
+    #[test]
     fn older_pages_are_added_and_new_ones_replace() {
         let ids = |l: &Log| l.audit_log_entries.iter().map(|e| e.id).collect::<Vec<_>>();
         assert_eq!(ids(&log(&[9, 8]).join(log(&[7, 6]))), [9, 8, 7, 6]);
@@ -398,8 +583,55 @@ mod tests {
     }
 
     #[test]
+    fn what_happens_goes_in_once_and_in_order() {
+        let ids = |l: &Log| l.entries().iter().map(|e| e.id).collect::<Vec<_>>();
+        let mut l = log(&[9, 7]);
+        let new = [10, 8, 10].map(|i| l.happened(Entry { id: i, ..Default::default() }));
+        assert_eq!((ids(&l), new), (vec![10, 9, 8, 7], [true, true, false]));
+        // Asked for anew, while one more came.
+        l.renew(log(&[9, 8]));
+        assert_eq!(ids(&l), [10, 9, 8]);
+        assert!(l.cut(2) && !l.cut(2));
+        assert_eq!(ids(&l), [10, 9]);
+    }
+
+    #[test]
+    fn each_kind_is_read_to_its_own_end() {
+        let page = |last: Id, n: usize| -> Vec<Entry> {
+            (0..n as Id).rev().map(|i| Entry { id: last + i, ..Default::default() }).collect()
+        };
+        let mut t = Trail::new(&[20, 22]);
+        assert!(t.more() && t.since().is_none());
+        // A full page may go on, a short one is the last.
+        t.read(20, &page(900 << 32, FULL));
+        t.read(22, &page(5 << 32, 3));
+        assert_eq!(t, Trail(vec![(20, Some(900 << 32)), (22, None)]));
+        assert_eq!(t.since(), Some(unix_secs(900 << 32)));
+        t.read(20, &[]);
+        assert!(!t.more() && t.since().is_none());
+    }
+
+    #[test]
+    fn what_was_done_to_someone() {
+        let e = |v: Value| serde_json::from_value::<Entry>(v).unwrap();
+        let quiet = |to: Value| {
+            e(json!({"id": "5", "action_type": 24, "user_id": "1", "target_id": "7", "reason": "Loud",
+                "changes": [{"key": "communication_disabled_until", "new_value": to}]}))
+        };
+        let p = quiet(json!("2026-01-01T00:00:00Z")).past(7).unwrap();
+        assert_eq!((p.id, p.what, p.why.as_str(), p.by), (5, "timed out", "Loud", 1));
+        // Someone else, and the end of a timeout.
+        assert!(quiet(json!("2026-01-01T00:00:00Z")).past(8).is_none());
+        assert!(quiet(Value::Null).past(7).is_none());
+        assert_eq!(quiet(Value::Null).about(), Some(7));
+        // A channel's ID isn't a person's. Neither is nothing.
+        assert_eq!(e(json!({"id": "5", "action_type": 11, "target_id": "7"})).about(), None);
+        assert_eq!(e(json!({"id": "5", "action_type": 22, "target_id": null, "changes": null})).about(), None);
+    }
+
+    #[test]
     fn changes_in_words() {
-        let say = |v: Value| told(&serde_json::from_value::<Change>(v).unwrap());
+        let say = |v: Value| told(&serde_json::from_value::<Change>(v).unwrap(), &Display::default());
         assert_eq!(say(json!({"key": "name", "old_value": "a", "new_value": "b"})).unwrap(), "name: a to b");
         assert_eq!(say(json!({"key": "nsfw", "new_value": true})).unwrap(), "nsfw: yes");
         assert_eq!(say(json!({"key": "icon_hash", "new_value": "ab12"})), None);

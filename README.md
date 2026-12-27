@@ -22,8 +22,8 @@ details, and how to build it yourself.
   files, search, pins and bookmarks
 - **Calls:** noise and echo removal, a volume for each person, cameras, and
   [screen sharing](docs/calls.md)
-- **Servers:** roles, channels, invites, bans, timeouts and the audit log, as far as your
-  roles allow
+- **Servers:** roles, channels, invites, bans, timeouts, the audit log and a mod view, as
+  far as your roles allow
 - **Yours:** themes, text sizes and keys you can change, folders, and a streamer mode
 - **Private:** your session stays on your computer and only goes to Fluxer. nyxr adds no
   tracking
