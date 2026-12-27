@@ -17,7 +17,7 @@ base="http://127.0.0.1:$port"
 printf 'instance = "%s"\nallow_http = "%s"\n' "$base" "$base" > "$tmp/nyxr/config.toml"
 dir="$tmp/nyxr/servers/$(printf %s "$base" | shasum -a 256 | cut -d' ' -f1)"
 mkdir -p "$dir"
-printf '{"origin":"%s","api":"%s/api","gateway":"ws://127.0.0.1:%s/gw","token":"mock-token"}' "$base" "$base" "$port" > "$dir/session"
+printf '{"origin":"%s","token":"mock-token"}' "$base" > "$dir/session"
 sleep 1
 open -n --env XDG_CONFIG_HOME="$tmp" --env XDG_CACHE_HOME="$tmp/cache" "$app"
 sleep 6

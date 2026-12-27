@@ -37,15 +37,11 @@ fn endpoint(server: &str, name: &str, url: &str) -> Res<String> {
     {
         return Err(UNSAFE.into());
     }
+    // base() has already removed an explicit :443. A different port is
+    // another service, even on a known domain.
     let builtin = server == HOME
-        && match name {
-            "api" => {
-                matches!(host.as_str(), "https://api.fluxer.app" | "https://api.fluxer.com" | "https://web.fluxer.app")
-            }
-            "gateway" => matches!(host.as_str(), "https://gateway.fluxer.app" | "https://gateway.fluxer.com"),
-            "webapp" => matches!(host.as_str(), "https://web.fluxer.app" | "https://fluxer.app"),
-            _ => false,
-        };
+        && official(&host)
+        && host.strip_prefix("https://").is_some_and(|authority| !authority.contains(':'));
     if host != server
         && !builtin
         && (matches!(name, "api" | "gateway" | "webapp")
@@ -98,6 +94,12 @@ impl Http {
         let api = endpoint(server, "api", declared)?;
         let gateway = endpoint(server, "gateway", get("gateway").ok_or(INVALID)?)?;
         let web = endpoint(server, "webapp", get("webapp").unwrap_or(server))?;
+        let mut hosts = crate::jump::hosts(server);
+        if server == HOME {
+            if let Some(host) = crate::links::host(&web).filter(|h| !hosts.contains(h)) {
+                hosts.push(host);
+            }
+        }
         let service = |name: &str, default: &str| endpoint(server, name, get(name).unwrap_or(default));
         let media = service("media", &format!("{server}/media"))?;
         let cdn = service("static_cdn", &media)?;
@@ -116,7 +118,7 @@ impl Http {
             invite,
             gift,
             per_server: crate::here::gate(&v["limits"]),
-            hosts: crate::jump::hosts(server),
+            hosts,
             limits: v["limits"].clone(),
             enforced: features["interaction_tier"] == "enforced",
             dms_disabled: v["community"]["direct_messages_disabled"] == true,
@@ -135,6 +137,43 @@ mod tests {
     use serde_json::json;
 
     const SERVER: &str = "https://chat.example.org:8080";
+
+    fn public() -> Value {
+        json!({"api_code_version":1, "endpoints":{
+            "api":"https://web.fluxer.app/api", "api_public":"https://fluxer.com/api",
+            "gateway":"wss://gateway.fluxer.com", "media":"https://fluxerusercontent.com",
+            "static_cdn":"https://fluxerstatic.com", "upload_relay":"https://uploads.fluxer.app",
+            "invite":"https://fluxer.gg", "gift":"https://fluxer.gift", "webapp":"https://fluxer.com"
+        }})
+    }
+
+    #[test]
+    fn public_services_can_move_within_official_domains() {
+        let mut v = public();
+        let h = Http::document(HOME, &v).unwrap();
+        assert_eq!(h.api, "https://fluxer.com/api");
+        assert_eq!(h.gateway, "wss://gateway.fluxer.com");
+        assert_eq!(h.web, HOME);
+        v["endpoints"]["api_public"] = "https://next.fluxer.app:443/api".into();
+        v["endpoints"]["webapp"] = "https://new.web.fluxer.com".into();
+        v["endpoints"]["gateway"] = "wss://edge.gateway.fluxer.com:443/socket".into();
+        let moved = Http::document(HOME, &v).unwrap();
+        assert!(moved.hosts.iter().any(|h| h == "new.web.fluxer.com"));
+        assert_eq!(moved.gateway, "wss://edge.gateway.fluxer.com/socket");
+        assert_eq!(moved.api, "https://next.fluxer.app/api");
+        for (service, url) in [
+            ("gateway", "wss://gateway.fluxer.com.evil.org"),
+            ("gateway", "wss://evilfluxer.com"),
+            ("gateway", "wss://gateway.fluxer.com:8443"),
+            ("gateway", "ws://gateway.fluxer.com"),
+            ("webapp", "https://fluxer.com:444"),
+            ("api_public", "https://evilfluxer.com/api"),
+        ] {
+            let mut bad = v.clone();
+            bad["endpoints"][service] = url.into();
+            assert!(Http::document(HOME, &bad).is_err(), "{url}");
+        }
+    }
 
     fn document() -> Value {
         json!({"api_code_version":1, "codename":"tungsten", "endpoints":{
@@ -198,15 +237,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nyxr-migration-{}", std::process::id()));
         crate::os::own_dir(&root).unwrap();
         let path = root.join("session");
-        let home = Http::document(
-            HOME,
-            &json!({"endpoints":{
-                "api_public":"https://api.fluxer.app","gateway":"wss://gateway.fluxer.app",
-                "webapp":"https://web.fluxer.app","invite":"https://fluxer.gg","gift":"https://fluxer.gift"
-            }}),
-        )
-        .unwrap();
-        let mut other = Http::document(SERVER, &document()).unwrap();
+        let home = Http::document(HOME, &public()).unwrap();
+        let other = Http::document(SERVER, &document()).unwrap();
         crate::instance::write(&path, b"legacy").unwrap();
         assert!(other.saved(&path).is_none());
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
@@ -215,16 +247,18 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"legacy");
         fs::remove_dir(tmp).unwrap();
         assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
-        assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap()["origin"], HOME);
+        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, json!({"origin": HOME, "token":"legacy"}));
+        assert!(other.saved(&path).is_none());
+        // Files written during development also contained the previous endpoints.
+        saved["api"] = "https://api.fluxer.app".into();
+        saved["gateway"] = "wss://gateway.fluxer.app".into();
+        crate::instance::write(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
         assert!(other.saved(&path).is_none());
         other.save_session(&path, "custom").unwrap();
         assert!(home.saved(&path).is_none());
         assert_eq!(other.saved(&path).as_deref(), Some("custom"));
-        other.gateway.push_str("/changed");
-        assert!(other.saved(&path).is_none());
-        other.gateway.truncate(other.gateway.len() - "/changed".len());
-        other.api.push_str("/changed");
-        assert!(other.saved(&path).is_none());
         fs::remove_dir_all(root).unwrap();
     }
 

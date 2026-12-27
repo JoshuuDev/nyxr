@@ -24,7 +24,7 @@ Choose **Use insecure HTTP** only on a network you trust.
 
 Each server has its own private session file. For fluxer.com this is still
 `~/.config/nyxr/session`. nyxr replaces the old token in one step with a file
-that also records the server, API and gateway. If you previously set another
+that also records the server address. If you previously set another
 server by hand, sign in again there. The old token didn't identify its server,
 so nyxr keeps it aside as `session.unbound` when you return to fluxer.com.
 Any old drafts and searches without a known server get the same suffix.

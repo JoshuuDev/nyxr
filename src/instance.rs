@@ -138,8 +138,6 @@ pub fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Session<'a> {
     origin: &'a str,
-    api: &'a str,
-    gateway: &'a str,
     token: &'a str,
 }
 
@@ -149,7 +147,7 @@ impl Http {
     }
 
     pub fn save_session(&self, path: &Path, token: &str) -> std::io::Result<()> {
-        let session = Session { origin: &self.origin, api: &self.api, gateway: &self.gateway, token };
+        let session = Session { origin: &self.origin, token };
         // A multiline file can't be used as an Authorization header by an older client.
         write(path, &serde_json::to_vec_pretty(&session)?)
     }
@@ -162,11 +160,7 @@ impl Http {
         }
         if text.starts_with('{') {
             let session: Session<'_> = serde_json::from_str(text).ok()?;
-            return (session.origin == self.origin
-                && session.api == self.api
-                && session.gateway == self.gateway
-                && !session.token.is_empty())
-            .then(|| session.token.to_owned());
+            return (session.origin == self.origin && !session.token.is_empty()).then(|| session.token.to_owned());
         }
         // The old file had no server field. Never infer one from config.toml.
         // Atomic replacement leaves the original intact if saving fails.
