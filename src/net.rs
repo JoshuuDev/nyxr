@@ -601,20 +601,15 @@ impl Http {
 
     /// Writes what is at `url` into `to`, without holding it in memory.
     pub fn download(&self, url: &str, to: &mut dyn std::io::Write) -> Res<()> {
-        let url = &escaped(url);
-        if !crate::instance::transfer(&self.api, url) {
-            return Err("Unsafe download address.".into());
-        }
-        let rq = self.agent.get(url).config().timeout_global(None);
-        let rq = rq.timeout_recv_response(Some(Duration::from_secs(60)));
-        let mut rq = rq.timeout_recv_body(Some(Duration::from_secs(3600))).build();
-        if self.api_file(url) {
-            rq = rq.header("Authorization", self.token());
-        }
-        let mut r = rq.call().map_err(|e| e.to_string())?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status()));
-        }
+        let mut r = self.send_media(url, 3, |url| {
+            self.agent
+                .get(url)
+                .config()
+                .timeout_global(None)
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_recv_body(Some(Duration::from_secs(3600)))
+                .build()
+        })?;
         std::io::copy(&mut r.body_mut().as_reader(), to).map(drop).map_err(|e| e.to_string())
     }
 
@@ -638,46 +633,84 @@ impl Http {
     }
 
     pub fn media_request(&self, url: &str, range: Option<(usize, usize)>) -> Res<ureq::http::Response<ureq::Body>> {
-        let url = &escaped(url);
-        let mut rq = self.agent.get(url);
-        if let Some((lo, hi)) = range {
-            rq = rq
-                .header("Range", format!("bytes={lo}-{hi}"))
+        self.send_media(url, 3, |url| {
+            let rq = self.agent.get(url);
+            let Some((lo, hi)) = range else { return rq };
+            rq.header("Range", format!("bytes={lo}-{hi}"))
                 .header("Accept-Encoding", "identity")
                 .config()
                 .timeout_global(None)
                 .timeout_recv_response(Some(Duration::from_secs(10)))
                 // Pausing a movie can leave this response open for minutes.
                 .timeout_per_read(Some(Duration::from_secs(10)))
-                .build();
-        }
-        self.send_media(url, rq)
+                .build()
+        })
     }
 
     /// An inline text preview stays at the checked URL even if the server redirects.
     pub fn text_request(&self, url: &str) -> Res<ureq::http::Response<ureq::Body>> {
-        self.send_media(url, self.agent.get(url).config().max_redirects(0).build())
+        self.send_media(url, 0, |url| self.agent.get(url))
     }
 
     fn send_media(
         &self,
         url: &str,
-        mut rq: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+        redirects: u8,
+        request: impl Fn(&str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
     ) -> Res<ureq::http::Response<ureq::Body>> {
-        if !crate::instance::transfer(&self.api, url) {
-            return Err("Unsafe media address.".into());
+        let mut url = escaped(url);
+        // Decide once. A public URL pointing at an API attachment never
+        // acquires credentials, and authenticated requests never redirect.
+        let authenticated = self.api_file(&url);
+        let mut left = if authenticated { 0 } else { redirects };
+        loop {
+            if !crate::instance::transfer(&self.api, &url) {
+                return Err("Unsafe media address.".into());
+            }
+            let mut rq = request(&url);
+            if authenticated {
+                rq = rq.header("Authorization", self.token());
+            }
+            let r = rq.call().map_err(|_| "Couldn't fetch media.")?;
+            if r.status().is_success() {
+                return Ok(r);
+            }
+            if left == 0 || !matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Err(format!("HTTP {}", r.status()));
+            }
+            let mut locations = r.headers().get_all("location").iter();
+            let next = locations
+                .next()
+                .and_then(|v| v.to_str().ok())
+                .filter(|_| locations.next().is_none())
+                .and_then(|to| media_location(&url, to))
+                .ok_or("Unsafe media redirect.")?;
+            url = next;
+            left -= 1;
         }
-        // Some instances serve attachments from the API, which needs the token.
-        // It must never go anywhere else.
-        if self.api_file(url) {
-            rq = rq.header("Authorization", self.token());
-        }
-        let r = rq.call().map_err(|e| e.to_string())?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status()));
-        }
-        Ok(r)
     }
+}
+
+fn media_location(from: &str, location: &str) -> Option<String> {
+    let to = location.split('#').next()?;
+    if to.is_empty() || to.contains('\\') || !to.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let base = crate::instance::base(from)?;
+    let source = from.parse::<ureq::http::Uri>().ok()?;
+    let next = if to.starts_with("//") {
+        format!("{}:{to}", source.scheme_str()?)
+    } else if to.starts_with('/') {
+        format!("{base}{to}")
+    } else if to.starts_with('?') {
+        format!("{base}{}{to}", source.path())
+    } else if to.split(['/', '?']).next()?.contains(':') {
+        to.to_owned()
+    } else {
+        let (dir, _) = source.path().rsplit_once('/')?;
+        format!("{base}{dir}/{to}")
+    };
+    (!from.starts_with("https://") || next.starts_with("https://")).then_some(next)
 }
 
 enum Body<'a> {
@@ -1616,6 +1649,61 @@ mod tests {
     fn reasons_fit_into_a_header() {
         assert_eq!(encoded(" Spam, again: 100% \n"), "Spam, again: 100%25");
         assert_eq!(encoded("a\r\nb é"), "a%0D%0Ab %C3%A9");
+    }
+
+    #[test]
+    fn public_media_can_move_without_acquiring_the_session() {
+        use std::io::{BufRead, BufReader, Write};
+        let entry = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", entry.local_addr().unwrap());
+        let http = Http { agent: agent(&host), api: format!("{host}/api"), ..Http::empty() };
+        http.set_token("bound");
+        let file = "/api/v1/channels/1/attachments/2/a.txt";
+        let join = std::thread::spawn(move || {
+            // The fourth response is an API path reached from a public URL.
+            // Only a direct request to that path may use the session.
+            for (path, redirect, auth) in [
+                ("/start", "next", false),
+                ("/next", "/last", false),
+                ("/last", file, false),
+                (file, "", false),
+                (file, "/forbidden", true),
+                ("/preview", "/forbidden", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/forbidden", false),
+                ("/done", "", false),
+            ] {
+                let (mut client, _) = entry.accept().unwrap();
+                let mut lines = BufReader::new(&client).lines().map_while(Result::ok);
+                assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                let mut authorized = false;
+                for line in lines.take_while(|line| !line.is_empty()) {
+                    authorized |= line.to_ascii_lowercase().starts_with("authorization:");
+                }
+                assert_eq!(authorized, auth);
+                if redirect.is_empty() {
+                    write!(client, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+                } else {
+                    write!(
+                        client,
+                        "HTTP/1.1 302 Found\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        assert_eq!(http.media_bytes(&format!("{host}/start")).unwrap(), b"ok");
+        assert!(http.media_bytes(&format!("{host}{file}")).is_err());
+        assert!(http.text_request(&format!("{host}/preview")).is_err());
+        assert!(http.download(&format!("{host}/loop"), &mut Vec::new()).is_err());
+        assert_eq!(http.media_bytes(&format!("{host}/done")).unwrap(), b"ok");
+        join.join().unwrap();
+        let secure = "https://media.example.org/path/image";
+        assert!(media_location(secure, "http://127.0.0.1/a").is_none());
+        assert_eq!(media_location(secure, "//cdn.example.org/a").as_deref(), Some("https://cdn.example.org/a"));
+        assert!(!crate::instance::transfer(&http.api, "http://127.0.0.1:1/a"));
     }
 
     #[test]
