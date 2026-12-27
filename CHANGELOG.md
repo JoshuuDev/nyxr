@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- On Linux, videos up to 4K play in the chat instead of opening in another app.
+- Videos load a few seconds ahead, so they no longer stop for a moment again and again on
+  a connection that takes long to answer. This takes up to 9 MB while one is open.
+
 ## 0.5.1
 
 **New**
