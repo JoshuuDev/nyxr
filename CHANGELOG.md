@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+**Fixes**
+
+- Pictures, videos, sound and files whose name has letters such as é or Ж no longer
+  fail to load, play or save. Pictures said "Preview unavailable".
+
 ## 0.5.1
 
 **New**
