@@ -1074,26 +1074,40 @@ fn paint(to: &mut [u32], rows: &[Rows; 3], full: bool) {
     }
 }
 
+/// Draws the rows from `top` into lines that are `wide`, beginning at `x`.
 #[inline(always)]
-fn draw(cv: &mut Canvas, c: Rect, p: &Picture, mix: &[Mix; 4]) {
+fn draw(lines: &mut [u32], wide: usize, x: usize, top: usize, p: &Picture, mix: &[Mix; 4]) {
     let mut rows = <[Rows; 3]>::default();
     let half = p.w.div_ceil(2);
-    for y in 0..c.h as usize {
+    let len = mix[1].from.len();
+    for (y, line) in (top..).zip(lines.chunks_mut(wide)) {
         for (i, data) in p.planes.iter().enumerate() {
             let (w, n) = if i == 0 { (p.w, 0) } else { (half, 2) };
             plane(&mut rows[i], data, w, y, &mix[n], &mix[n + 1]);
         }
-        let at = ((c.y + y as i32) * cv.w + c.x) as usize;
-        paint(&mut cv.buf[at..at + c.w as usize], &rows, p.full);
+        paint(&mut line[x..][..len], &rows, p.full);
     }
 }
 
 /// The same, made for processors with wider registers.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-fn draw_wide(cv: &mut Canvas, c: Rect, p: &Picture, mix: &[Mix; 4]) {
-    draw(cv, c, p, mix);
+fn draw_wide(lines: &mut [u32], wide: usize, x: usize, top: usize, p: &Picture, mix: &[Mix; 4]) {
+    draw(lines, wide, x, top, p, mix);
 }
+
+fn draw_here(lines: &mut [u32], wide: usize, x: usize, top: usize, p: &Picture, mix: &[Mix; 4]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: this processor has what it was made for.
+        return unsafe { draw_wide(lines, wide, x, top, p, mix) };
+    }
+    draw(lines, wide, x, top, p, mix);
+}
+
+/// From this many pixels on, several threads draw a picture. One would take most of the
+/// time until the next.
+const LARGE: usize = 1 << 20;
 
 impl Canvas<'_> {
     /// Draws a picture of a screen at any size.
@@ -1107,12 +1121,22 @@ impl Canvas<'_> {
         let down = |own| Mix::new(c.y - dst.y, c.bottom() - dst.y, dst.h, own);
         let across = |own| Mix::new(c.x - dst.x, c.right() - dst.x, dst.w, own);
         let mix = [down(p.h), across(p.w), down(hh), across(hw)];
-        #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx2") {
-            // SAFETY: this processor has what it was made for.
-            return unsafe { draw_wide(self, c, p, &mix) };
-        }
-        draw(self, c, p, &mix);
+        let (wide, high, x) = (self.w as usize, c.h as usize, c.x as usize);
+        let lines = &mut self.buf[c.y as usize * wide..][..high * wide];
+        let hands = if c.w as usize * high < LARGE { 1 } else { crate::os::hands() };
+        let each = high.div_ceil(hands);
+        std::thread::scope(|s| {
+            let mix = &mix;
+            for (n, part) in lines.chunks_mut(each * wide).enumerate() {
+                let mut work = move || draw_here(part, wide, x, n * each, p, mix);
+                if (n + 1) * each >= high {
+                    work();
+                } else {
+                    let thread = std::thread::Builder::new().name("draw".into()).stack_size(crate::os::STACK);
+                    let _ = thread.spawn_scoped(s, work);
+                }
+            }
+        });
     }
 }
 
@@ -1135,6 +1159,24 @@ mod tests {
     fn flat(w: usize, h: usize, yuv: [u8; 3], full: bool) -> Picture {
         let n = w.div_ceil(2) * h.div_ceil(2);
         Picture { w, h, planes: [vec![yuv[0]; w * h], vec![yuv[1]; n], vec![yuv[2]; n]], full }
+    }
+
+    #[test]
+    fn several_threads_draw_what_one_does() {
+        let p = Picture::sample(1600, 900);
+        let (w, h) = (1500, 1001);
+        let all = Rect::new(0, 0, w, h);
+        let dst = Rect::new(20, 7, 1440, 990);
+        let drawn = |parts: &[Rect]| {
+            let mut buf = vec![7; (w * h) as usize];
+            for clip in parts {
+                Canvas { buf: &mut buf, w, clip: *clip }.video(dst, &p);
+            }
+            buf
+        };
+        assert!(dst.w as usize * dst.h as usize > LARGE);
+        let strips: Vec<Rect> = (0..h).step_by(100).map(|y| Rect::new(0, y, w, 100).intersect(&all)).collect();
+        assert!(drawn(&[all]) == drawn(&strips));
     }
 
     #[test]
