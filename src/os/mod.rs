@@ -135,6 +135,13 @@ pub fn capture(
     Err("nyxr can't share a screen on this system yet.".into())
 }
 
+/// How many threads share work that is too much for one: up to four, and half of what
+/// the computer can do at once.
+pub fn hands() -> usize {
+    static HANDS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *HANDS.get_or_init(|| std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2)).min(4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

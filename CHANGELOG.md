@@ -26,6 +26,9 @@
   on it to see when that was last.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
+- On Linux, videos up to 4K play in the chat instead of opening in another app.
+- Videos load a few seconds ahead, so they no longer stop for a moment again and again on
+  a connection that takes long to answer. This takes up to 9 MB while one is open.
 
 **Fixes**
 

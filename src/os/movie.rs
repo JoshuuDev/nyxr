@@ -5,7 +5,7 @@ use crate::voice::{
     video::{Av, Frame, Packet},
     Picture,
 };
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr::null_mut as nil;
 use std::sync::OnceLock;
 
@@ -97,8 +97,18 @@ unsafe extern "C" fn seek(p: P, n: i64, how: i32) -> i64 {
 fn check(ok: bool) -> Result<()> {
     ok.then_some(()).ok_or(())
 }
+/// Up to 4K, upright or wide.
 fn size(w: i32, h: i32) -> bool {
-    (1..=1920).contains(&w) && (1..=1920).contains(&h) && w * h <= 1920 * 1080
+    (1..=5120).contains(&w) && (1..=5120).contains(&h) && w * h <= 4096 * 2304
+}
+/// How many threads decode a picture of this size, and the most pixels it may have with
+/// what codecs add at the edges. One thread is enough up to 1080p. Each one more keeps
+/// another picture in memory.
+fn effort(w: i32, h: i32) -> (usize, &'static CStr) {
+    if w * h <= 1920 * 1080 {
+        return (1, c"2228224");
+    }
+    (super::hands(), c"9961472")
 }
 
 struct Track {
@@ -239,8 +249,11 @@ impl Movie {
         if t.index >= 0 {
             return Ok(());
         }
+        let mut effort = effort(1, 1);
         if k == 0 {
-            check(size(field(par, 72), field(par, 76)))?;
+            let (w, h) = (field(par, 72), field(par, 76));
+            check(size(w, h))?;
+            effort = self::effort(w, h);
             let side = field::<P>(par, 32);
             for j in 0..field::<i32>(par, 40).min(64) {
                 let d = side.byte_add(j as usize * 24);
@@ -260,7 +273,8 @@ impl Movie {
         check(!dec.is_null())?;
         t.ctx = (a.av.new)(dec);
         check(!t.ctx.is_null() && (a.params)(t.ctx, par) >= 0)?;
-        for (key, val) in [(c"threads", c"1"), (c"max_pixels", c"2228224"), (c"max_samples", c"65536")] {
+        let threads = CString::new(effort.0.to_string()).map_err(|_| ())?;
+        for (key, val) in [(c"threads", &*threads), (c"max_pixels", effort.1), (c"max_samples", c"65536")] {
             check((a.av.set)(t.ctx, key.as_ptr(), val.as_ptr(), 0) >= 0)?;
         }
         check((a.av.open)(t.ctx, dec, nil()) >= 0)
@@ -476,8 +490,11 @@ mod tests {
     #[test]
     fn limits() {
         assert!(!size(0, 720));
-        assert!(!size(3840, 2160));
+        assert!(size(3840, 2160) && size(2160, 3840) && size(4096, 2160) && size(5120, 1440));
+        assert!(!size(5120, 2160) && !size(7680, 4320));
         assert!(!size(i32::MAX, i32::MAX));
         assert!(size(1080, 1920));
+        assert_eq!(effort(1080, 1920).0, 1);
+        assert!((1..=4).contains(&effort(3840, 2160).0));
     }
 }
