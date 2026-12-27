@@ -1124,7 +1124,7 @@ impl App {
                 if ch.is_thread() && place != Place::Favs {
                     x += step;
                 }
-                self.mark_txt(cv, ch.mark(), Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
+                self.chan_mark(cv, &ch, Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
                 x += step;
             }
             if place == Place::Favs {
@@ -4120,7 +4120,14 @@ impl App {
             };
             let col = if on { c.selected_text } else { c.text };
             let sign = Rect::new(row.x + p, y, self.px(8.0), rh);
-            self.mark_txt(cv, mark, sign, if on { col } else { c.faint });
+            let ink = if on { col } else { c.faint };
+            match choice {
+                Choice::Channel(id) if self.d.sees(id) => {
+                    let ch = self.d.channels[&id].clone();
+                    self.chan_mark(cv, &ch, sign, ink);
+                }
+                _ => self.mark_txt(cv, mark, sign, ink),
+            }
             let tx = sign.right() + self.px(4.0);
             let gw = self.tw(&about, Face::Small).min(w / 3);
             self.txt(cv, &name, tx, row.y + rh / 2, row.right() - gw - 2 * p - tx, Face::Name, col);

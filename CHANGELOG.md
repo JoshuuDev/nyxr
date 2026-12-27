@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+**New**
+
+- Voice channels have a speaker before their name in the channel list.
+
 **Fixes**
 
 - Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
