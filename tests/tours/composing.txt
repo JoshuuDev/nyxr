@@ -57,12 +57,15 @@ press Wrap("||")
 wait 100
 text spoiler
 check marked
+press Wrap("||")
+wait 100
+text no spoiler
 theme dusk
+key ctrl+a
+wait 100
 hover Wrap("||")
 wait 100
 shot composing-dusk.png
-press Wrap("||")
-text no spoiler
 theme page
 letters 1900
 wait 100
