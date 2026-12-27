@@ -276,6 +276,7 @@ fn show_more_anchors_the_first_line_and_lasts_for_this_visit() {
 
 #[test]
 fn stamp_hints_and_only_visible_relative_times_wake() {
+    use crate::icons::Caption;
     let mut d = desk();
     d.open(GENERAL, 990..1001);
     let mut m = msg(1001, GENERAL, ME);
@@ -285,7 +286,8 @@ fn stamp_hints_and_only_visible_relative_times_wake() {
     d.paint();
     assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(1));
     for secs in [1700000003, 1767225600] {
-        let (r, _) = d.a.signs.iter().find(|s| matches!(s.1, crate::icons::Caption::Time(t) if t == secs)).unwrap();
+        let (r, _) =
+            d.a.signs.iter().find(|s| matches!(s.1, Caption::Time(t) | Caption::Edited(t) if t == secs)).unwrap();
         d.a.pointer(r.x + r.w / 2, r.y + r.h / 2);
         assert!(d.a.hint.is_some());
     }

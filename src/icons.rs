@@ -472,10 +472,14 @@ fn draw(strokes: &[S], size: i32) -> Vec<u8> {
     out
 }
 
-#[derive(Clone, Copy, PartialEq)]
+/// What says more about itself when the pointer rests on it.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Caption {
     Icon(Sign),
+    /// A moment.
     Time(i64),
+    /// A changed message, and when that was last.
+    Edited(i64),
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -609,6 +613,27 @@ impl App {
         }
     }
 
+    /// What it says, and a second line that may be empty.
+    fn caption(&self, s: Caption) -> (String, String) {
+        let exact = |secs| self.cfg.display.exact_time(secs);
+        match s {
+            Caption::Icon(s) => (s.row().1.into(), String::new()),
+            Caption::Edited(at) => (format!("Last edited {}", exact(at)), crate::judge::away(at)),
+            Caption::Time(at) => (exact(at), crate::judge::away(at)),
+        }
+    }
+
+    /// The name on show, for the tests.
+    pub fn hint_words(&self) -> String {
+        let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return "nothing".into() };
+        let (name, more) = self.caption(h.sign);
+        if more.is_empty() {
+            name
+        } else {
+            format!("{name} / {more}")
+        }
+    }
+
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
@@ -618,27 +643,24 @@ impl App {
         };
         let t = self.theme.clone();
         let c = &t.colors;
-        let date;
-        let (name, cmd) = match sign {
-            Caption::Icon(icon) => {
-                let (_, name, cmd, _) = icon.row();
-                (name, cmd)
-            }
-            Caption::Time(secs) => {
-                date = format!("{}, {}", crate::date(secs), self.cfg.display.exact_clock(secs));
-                (date.as_str(), None)
-            }
-        };
+        let (name, more) = &self.caption(sign);
+        let cmd = if let Caption::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
         let nw = self.tw(name, Face::Small);
-        let (w, h) = (nw + kw + 2 * p, self.px(26.0));
+        let (mw, line) = (self.tw(more, Face::Small), self.px(18.0));
+        let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
         // Below the button, or above where that has no room.
         let y = if r.bottom() + gap + h <= self.size.1 { r.bottom() + gap } else { r.y - gap - h };
         let b = Rect::new(x, y, w, h);
         cv.boxed(b, self.px(t.shape.radius as f32), self.px(1.0), c.border, c.raised);
+        if mw > 0 {
+            let first = Rect::new(b.x, b.y + self.px(4.0), w, line);
+            self.centre(cv, name, first, Face::Small, c.bright);
+            return self.centre(cv, more, Rect { y: first.bottom(), ..first }, Face::Small, c.muted);
+        }
         self.txt(cv, name, b.x + p, b.y + h / 2, nw, Face::Small, c.text);
         self.txt(cv, &key, b.x + 2 * p + nw, b.y + h / 2, kw, Face::Small, c.muted);
     }

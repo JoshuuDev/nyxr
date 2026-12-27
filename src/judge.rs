@@ -163,7 +163,18 @@ fn long(secs: i64) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-fn ago(t: i64) -> String {
+/// How far a moment is from now, before or after it.
+pub(crate) fn away(t: i64) -> String {
+    let left = t.saturating_sub(crate::now());
+    match left {
+        10.. => format!("in {}", long(left)),
+        // A clock that is a little off doesn't put a new message into the future.
+        -59..=9 => "just now".into(),
+        _ => format!("{} ago", long(left.saturating_neg())),
+    }
+}
+
+pub(crate) fn ago(t: i64) -> String {
     let past = crate::now() - t;
     if past < MINUTE {
         "just now".into()
@@ -1166,6 +1177,26 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moments_before_and_after_now() {
+        let now = crate::now();
+        for (off, words) in [
+            (-3 * DAY, "3 days ago"),
+            (-90, "1 minute ago"),
+            (-20, "just now"),
+            (3, "just now"),
+            (40 * MINUTE + 5, "in 40 minutes"),
+            (23 * HOUR + 5, "in 23 hours"),
+        ] {
+            assert_eq!(away(now + off), words);
+        }
+        assert!(away(i64::MAX).starts_with("in ") && away(i64::MIN).ends_with(" ago"));
+        // 25 December 2026 is a Friday. Zones are at most 14 hours apart from UTC.
+        let s = crate::view::display::Display::default().exact_time(1_798_200_007);
+        assert!(["Thursday, 24 ", "Friday, 25 ", "Saturday, 26 "].iter().any(|d| s.starts_with(d)), "{s}");
+        assert!(s.ends_with(":07") && s.contains(" December 2026, "), "{s}");
+    }
 
     #[test]
     fn times_in_words() {

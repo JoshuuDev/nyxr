@@ -2100,13 +2100,14 @@ impl App {
                 Span::Spoiler if !shown => Some(Act::Spoiler(msg)),
                 _ => None,
             };
+            let to = sr.intersect(&area);
             match b.spans[*i].visible(shown) {
-                Span::Time(secs, _) | Span::Edited(secs) => {
-                    self.signs.push((sr.intersect(&area), Caption::Time(*secs)));
-                    if matches!(b.spans[*i].visible(shown), Span::Time(..)) {
-                        cv.fill(*sr, c.code_bg);
-                    }
+                Span::Time(secs, _) => {
+                    self.signs.push((to, Caption::Time(*secs)));
+                    cv.fill(*sr, c.code_bg);
                 }
+                Span::When(secs) => self.signs.push((to, Caption::Time(*secs))),
+                Span::Edited(secs) => self.signs.push((to, Caption::Edited(*secs))),
                 Span::Code => cv.fill(*sr, c.code_bg),
                 Span::User(_) | Span::Role(_) | Span::Everyone | Span::Channel(_) | Span::Jump(_) => {
                     cv.fill(*sr, c.mention_bg)
@@ -2485,20 +2486,20 @@ impl App {
             }
         }
         let mut foot = e.footer.as_ref().map(|f| f.name.clone()).unwrap_or_default();
-        if let Some(s) = iso_secs(&e.timestamp) {
-            if !foot.is_empty() {
-                foot.push_str(", ");
-            }
-            foot += &format!("{} at {}", crate::day_name(s), self.cfg.display.clock(s));
+        let made = iso_secs(&e.timestamp);
+        let when = made.map(|s| format!("{} at {}", crate::day_name(s), self.cfg.display.clock(s)));
+        if made.is_some() && !foot.is_empty() {
+            foot.push_str(", ");
         }
-        if !foot.is_empty() {
+        if made.is_some() || !foot.is_empty() {
             let mut nx = ix;
             if let Some(icon) = e.footer.as_ref().map(|n| &n.proxy_icon_url).filter(|s| !s.is_empty()) {
                 let req = ImgReq { url: sized(icon, lh as u32, false), w: lh as u32, h: lh as u32, animate: false };
                 out.push(Part { r: Rect::new(nx, iy, lh, lh), k: Pk::Pic(req, lh * self.round() / 100), act: None });
                 nx += lh + gap;
             }
-            let runs = [Run { text: foot, st: 0, span: None }];
+            let when = Run { text: when.unwrap_or_default(), st: 0, span: made.map(Span::When) };
+            let runs = [Run { text: foot, st: 0, span: None }, when];
             let tb = self.rich(&runs, t.fonts.size * 0.82, c.muted, iw - (nx - ix), guild, false);
             let r = Rect::new(nx, iy, tb.w, tb.h);
             iy += tb.h.max(lh);
@@ -2700,11 +2701,8 @@ impl App {
         if f & HEAD != 0 {
             y += self.px(self.cfg.display.gap(self.theme.shape.message_gap));
         }
-        let when = if f & display::SAMPLE != 0 {
-            self.cfg.display.time(15, 8, 23)
-        } else {
-            self.cfg.display.clock(unix_secs(m.id))
-        };
+        let at = unix_secs(m.id);
+        let when = if f & display::SAMPLE != 0 { self.cfg.display.time(15, 8, 23) } else { self.cfg.display.clock(at) };
         if m.webhook_id == 0 && self.d.blocked(m.author.id) && !self.revealed.contains(&m.id) {
             let r = Rect::new(x, y, w, self.px(24.0));
             let s = "A message from someone you blocked. Click to read it.".to_string();
@@ -2738,7 +2736,8 @@ impl App {
         if system::is(m.kind) {
             // Muted text that wraps, with the time after it.
             let mut runs = system::line(m, &self.d, guild);
-            runs.push(Run { text: format!("  {when}"), st: 0, span: None });
+            runs.push(Run { text: "  ".into(), st: 0, span: None });
+            runs.push(Run { text: when, st: 0, span: Some(Span::When(at)) });
             let text = self.rich(&runs, self.theme.fonts.size * 0.95, c.muted, w, guild, false);
             let (tw, th) = (text.w, text.h);
             out.push(Part { r: Rect::new(x, y + self.px(2.0), tw, th), k: Pk::Text(text, c.muted), act: None });
@@ -2847,7 +2846,7 @@ impl App {
             }
             if nx + gap + sw <= x + w {
                 let r = Rect::new(nx + gap, y, sw + 1, h);
-                out.push(Part { r, k: Pk::Clock(when, unix_secs(m.id)), act: None });
+                out.push(Part { r, k: Pk::Clock(when, at), act: None });
                 nx = r.right();
             }
             // Let short headers share the first line. Keep media and long names full width.

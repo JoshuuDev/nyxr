@@ -7,6 +7,9 @@
 - Voice channels have a speaker before their name in the channel list.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
+- The exact time under the pointer now also says the day of the week and how long ago
+  that was or how far ahead it is. It works for link previews, closed polls and lines
+  such as "joined the server" too.
 
 **Fixes**
 

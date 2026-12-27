@@ -141,6 +141,12 @@ impl Display {
         format!("{}, {}", crate::date(secs), self.clock(secs))
     }
 
+    /// All there is to say about a moment, for the hint over it.
+    pub fn exact_time(&self, secs: i64) -> String {
+        let day = crate::text::stamp::weekday(crate::local(secs).0);
+        format!("{day}, {}, {}", crate::date(secs), self.exact_clock(secs))
+    }
+
     /// Long timestamp styles and exact time hints always include seconds.
     pub fn exact_clock(&self, secs: i64) -> String {
         let (_, hour, minute, ..) = crate::local(secs);
