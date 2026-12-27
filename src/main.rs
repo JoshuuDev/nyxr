@@ -102,6 +102,8 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
+const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
@@ -136,6 +138,12 @@ pub fn when(secs: i64) -> String {
 pub fn full_time(secs: i64) -> String {
     let l = local(secs);
     format!("{} {} {}, {:02}:{:02}", l.3, MONTHS[l.4], l.5, l.1, l.2)
+}
+/// The same with the day of the week and seconds.
+pub fn exact_time(secs: i64) -> String {
+    // The first day of 1970 was a Thursday.
+    let day = WEEKDAYS[(local(secs).0 + 4).rem_euclid(7) as usize];
+    format!("{day}, {}:{:02}", full_time(secs), secs.rem_euclid(60))
 }
 
 fn web(u: &str) -> bool {

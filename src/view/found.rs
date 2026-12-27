@@ -188,7 +188,9 @@ impl App {
         };
         let r = Rect::new(right + gap, y, x + inner - right - gap, h);
         if r.w > 0 {
+            let w = self.tw(&when, Face::MsgSmall).min(r.w);
             out.push(Part { r, k: Pk::Label(when, Face::MsgSmall, c.muted), act: None });
+            out.push(Part { r: Rect { w, ..r }, k: Pk::Time(at), act: None });
         }
         y += h + self.px(2.0);
 

@@ -18,7 +18,7 @@
 //! tiles NAME (fill the grid with test pictures), hidden 0|1 (show or hide the window), feeds NAME (requested layers),
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
-//! edited (points at the mark of a changed message), hint NAME (the name that shows under the pointer),
+//! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
 use crate::app::{App, Config, KeyIn, Screen, K};
@@ -72,6 +72,17 @@ pub fn run(path: &str) {
             "edited" => {
                 let edited = |a: &App| a.signs.iter().rev().find(|s| matches!(s.1, Named::Edited(_))).map(|s| s.0);
                 let r = appear(&mut a, &rx, &mut buf, edited).expect("a message that was changed");
+                let (x, y) = middle(&r);
+                a.pointer(x, y);
+            }
+            "time" => {
+                let nth = |a: &App| {
+                    let times = a.signs.iter().filter(|s| matches!(s.1, Named::Time(_)) && !s.0.empty());
+                    let mut times: Vec<Rect> = times.map(|s| s.0).collect();
+                    times.sort_by_key(|r| (-r.y, -r.x));
+                    times.get(n[0] as usize).copied()
+                };
+                let r = appear(&mut a, &rx, &mut buf, nth).expect("a time");
                 let (x, y) = middle(&r);
                 a.pointer(x, y);
             }
