@@ -104,6 +104,7 @@ press Pins
 wait 500
 shot pins.png
 check pins
+press-right Found(Menu
 press Goto(
 wait 500
 check closed

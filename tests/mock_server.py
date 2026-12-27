@@ -1005,6 +1005,8 @@ class H(BaseHTTPRequestHandler):
             who = ([ME] if r["me"] else []) + USERS[1:]
             return self.out(who[:min(r["count"], int(q.get("limit", 25)))])
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)/@me", path):
+            if not any(x["id"] == m[2] for x in MSGS.get(m[1], [])):
+                LOG.append(f"NOT IN THIS CHANNEL {method} {path}")
             name, _, eid = m[3].partition(":")
             emoji = {"id": eid or None, "name": name}
             emit("MESSAGE_REACTION_" + ("ADD" if method == "PUT" else "REMOVE"), {"channel_id": m[1], "message_id": m[2], "user_id": ME["id"], "emoji": emoji})

@@ -1,0 +1,150 @@
+size 1300 1000
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+paste A long one\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve\nthirteen\nfourteen\nfifteen\nsixteen\nseventeen\neighteen\nnineteen\ntwenty\none\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nforty
+key enter
+wait 500
+type !audio
+key enter
+wait 600
+type !film
+key enter
+wait 600
+key ctrl+f
+type from:juniper
+key enter
+wait 1200
+check channels
+shot found-channels.png
+move 1150 500
+wheel -300
+wait 300
+wait 100
+check pointed at
+hover React(
+wait 900
+check who reacted
+shot found-reactors.png
+press React(
+wait 300
+check reacted
+where still
+press Zoom(
+wait 500
+shot found-zoom.png
+key esc
+press-right Goto(
+wait 100
+shot found-menu.png
+press CopyText("http
+press-right Goto(
+wait 100
+press Sure("Delete
+wait 100
+press Do(*DELETE
+wait 500
+check deleted
+wheel -900
+wait 500
+check further
+shot found-further.png
+press SearchField
+key ctrl+back
+type from:okonkwo
+key enter
+wait 1200
+check embeds
+shot found-embeds.png
+theme dusk
+shot found-dusk.png
+theme page
+shot found-page.png
+press SearchField
+key ctrl+back
+type from:theo in:general three things
+key enter
+wait 800
+shot found-hidden.png
+press Spoiler(
+wait 200
+check shown
+shot found-shown.png
+theme wired
+press SearchField
+key ctrl+back
+key ctrl+back
+key ctrl+back
+key ctrl+back
+type a long one
+key enter
+wait 800
+shot found-long.png
+press Found(Whole(
+wait 200
+wheel -400
+check whole
+shot found-whole.png
+press SearchField
+key ctrl+back
+key ctrl+back
+key ctrl+back
+type in:general from:mira
+key enter
+wait 1200
+shot found-sounds.png
+press Audio(*voice.wav*None
+wait 400
+audio plays
+check plays
+press SearchField
+key ctrl+back
+key ctrl+back
+type from:juniper
+key enter
+wait 1200
+size 700 800
+wait 300
+check narrow
+shot found-narrow.png
+size 2000 1500 200
+wait 600
+check hidpi
+shot found-hidpi.png
+size 1300 1000
+wait 300
+press Open(
+wait 900
+where next
+check opened
+press CloseSearch
+press-right React(
+wait 100
+press Do(*PUT*/pins/
+wait 500
+press Pins
+wait 900
+check pins
+shot found-pins.png
+# What opens from there goes back there.
+press Zoom(
+wait 500
+key esc
+check back at the pins
+press React(
+wait 300
+check reacted there
+press-right Found(Menu
+wait 100
+shot found-pins-menu.png
+press PersonMenu(
+wait 100
+key esc
+press-right Found(Menu
+press Goto(
+wait 600
+check at the message

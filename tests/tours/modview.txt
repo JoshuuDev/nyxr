@@ -50,7 +50,22 @@ wheel -200
 wait 200
 shot mods-further.png
 check further
-press-right Goto(
+move 1080 500
+wheel -500
+wait 700
+shot mods-wrote.png
+check what they wrote
+hover React(
+wait 900
+shot mods-reactors.png
+check who reacted
+press React(
+wait 300
+press Zoom(
+wait 300
+key esc
+mods wrote
+press-right Found(Menu
 wait 100
 shot mods-message.png
 press Sure("Delete

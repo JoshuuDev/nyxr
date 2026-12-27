@@ -2,7 +2,7 @@
 //! to know about one person. It takes the place of the member list. While it is closed
 //! nothing is asked for it, and Fluxer is told not to send what only it would show.
 
-use crate::admin::{self, req, sure};
+use crate::admin;
 use crate::app::*;
 use crate::canvas::{Canvas, Color, Rect};
 use crate::judge::{self, ago, count, Deed, Joined};
@@ -10,7 +10,7 @@ use crate::log::{Entry, Log, Record};
 use crate::model::*;
 use crate::net::Ev;
 use crate::text::Run;
-use crate::view::Face;
+use crate::view::{found::Style, Face};
 use serde::Deserialize;
 use serde_json::json;
 use std::collections::{HashSet, VecDeque};
@@ -50,8 +50,6 @@ pub enum Do {
     Past,
     /// Asks for more of what they wrote.
     Said,
-    /// Asks what to do with a message.
-    Message(Id, Id),
     /// Asks whose actions to show.
     Filter,
     /// Shows only what one person does, or leaves that out until this is done again.
@@ -223,7 +221,7 @@ impl Do {
             Do::Again => 6,
             Do::Filter => 7,
             Do::All => 8,
-            Do::Show(_, i) | Do::Message(_, i) => *i,
+            Do::Show(_, i) => *i,
             Do::Only(u) => u ^ 1,
             Do::Hide(u) => u ^ 2,
         }
@@ -303,6 +301,15 @@ impl ModView {
     fn author(&self, e: &Entry) -> Option<Id> {
         let id = e.message()?;
         self.wrote.iter().rev().find(|w| w.0 == id).map(|w| w.1)
+    }
+
+    /// What the person on show wrote, as far as it is known.
+    pub fn said(&self) -> &[Message] {
+        self.person.as_ref().map_or(&[], |p| &p.said)
+    }
+
+    pub fn said_mut(&mut self) -> &mut [Message] {
+        self.person.as_mut().map_or(&mut [], |p| &mut p.said)
     }
 
     fn remember(&mut self, message: Id, author: Id) {
@@ -526,6 +533,7 @@ impl App {
                     *v = ModView::new(g);
                 }
                 v.person = Some(Box::new(Person { user: u, ..Default::default() }));
+                self.lay.forget_found();
                 self.mod_person();
                 self.mod_keyed = true;
                 if self.keyboard.is_some() {
@@ -571,16 +579,6 @@ impl App {
             Do::Again => self.mod_fetch(false),
             Do::Past => self.mod_past(),
             Do::Said => self.mod_said(),
-            Do::Message(chan, id) => {
-                let r = req("DELETE", format!("/channels/{chan}/messages/{id}"), json!(null), "Message deleted.");
-                let mut items = vec![("Go to it".to_string(), Act::Goto(chan, id))];
-                if self.d.may_pick(chan) {
-                    let q = format!("Delete this message in #{}", self.d.chan_name(chan));
-                    items.push(("Delete".into(), sure(q, r)));
-                }
-                let (x, y) = self.mouse;
-                self.over(Popup::Menu { x, y, items });
-            }
         }
         self.all();
     }
@@ -845,6 +843,7 @@ impl App {
     pub fn mod_got(&mut self, g: Got) {
         let Some(v) = &mut self.modview else { return };
         let mut unknown: Vec<Id> = Vec::new();
+        let mut met: Vec<Message> = Vec::new();
         match g {
             Got::Joins { guild, joins } => {
                 if v.guild != guild {
@@ -944,6 +943,7 @@ impl App {
                         (p.page, p.total) = (page, f.total);
                         let new = f.messages.into_iter().filter(|m| m.author.id == user && m.webhook_id == 0);
                         for m in new {
+                            met.push(m.clone());
                             if !p.said.iter().any(|o| o.id == m.id) {
                                 p.said.push(m);
                             }
@@ -952,6 +952,10 @@ impl App {
                     Err(e) => p.error = Some(e),
                 }
             }
+        }
+        // They name others.
+        for m in met {
+            self.learn(&m);
         }
         for u in unknown {
             if !self.d.users.contains_key(&u) {
@@ -1057,6 +1061,16 @@ impl App {
         self.mod_keyed && self.popup.is_none() && !self.area_right.empty() && self.mod_open()
     }
 
+    /// Closes it for Esc, where nothing else is left to close. Says whether it was there.
+    pub fn mod_escape(&mut self) -> bool {
+        let there = self.mod_open() && !self.area_right.empty();
+        if there {
+            self.mod_close();
+            self.all();
+        }
+        there
+    }
+
     /// Who its letters are for, if they go there.
     pub fn mod_aim(&self) -> Option<Id> {
         if !self.mod_held() {
@@ -1085,8 +1099,7 @@ impl App {
             K::Esc if self.picking() || self.comp.is_some() || self.watch_fills() => return false,
             K::Esc => {
                 self.keyboard_end();
-                self.mod_keys(false);
-                return true;
+                return self.mod_escape();
             }
             // From where the pointer was left there is no way to go. It begins at the top.
             K::Tab | K::Up | K::Down | K::Left | K::Right if self.keyboard_in(&self.area_right).is_none() => {
@@ -1579,20 +1592,11 @@ impl App {
         }
 
         self.pen_head(cv, &mut pen, "What they wrote");
-        for m in &p.said {
-            let place = format!("#{}  {}", self.d.chan_name(m.channel_id), {
-                let t = unix_secs(m.id);
-                let (day, at) = (crate::day_name(t), crate::clock(t));
-                if day == "today" {
-                    at
-                } else {
-                    format!("{day}, {at}")
-                }
-            });
-            let said = self.gist(m, g).split_whitespace().collect::<Vec<_>>().join(" ");
-            let to = (Act::Goto(m.channel_id, m.id), act(Do::Message(m.channel_id, m.id)));
-            self.pen_row(cv, &mut pen, (&place, c.muted), (&said, c.text), Some(to));
-        }
+        // Someone you blocked is no secret here: this is about them.
+        let style = Style { places: true, hides: false };
+        let hs = self.cards(&p.said, pen.w, style);
+        self.cards_view(cv, &p.said, &hs, Rect::new(pen.x, pen.y, pen.w, 0), view, style);
+        pen.y += self.cards_high(&hs);
         let more = (p.said.len() as u32) < p.total;
         if let Some(e) = &p.error {
             self.pen_text(cv, &mut pen, e, c.danger);

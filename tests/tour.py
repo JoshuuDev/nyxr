@@ -76,6 +76,7 @@ EXPECT = {
                 # One line each: whoever was banned or kicked didn't also leave.
                 r'log mods stirred: (?!.*(Sasha|Beatriz) left)', r'log mods stirred: .*Kaito left.*brand_new joined',
                 r'GET /guilds/\d+/audit-logs .*"before": "\d+"', r'log mods card: \S.* was judged 3 times, wrote [1-9]', r'log mods further: .* was judged 4 times',
+                r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'log mods wrote: Juniper was judged',
                 r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
                 r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
                 r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed',
@@ -91,7 +92,7 @@ EXPECT = {
                       r'log mods whose: Juniper was judged ', r'log mods unknown: Theo was judged '],
     # Moving the pointer doesn't take the keys away, and a message is never taken for one.
     "modview-keys": [r'log keys unopened: for the text, wrote ""', r'log keys clicked: for Juniper, wrote ""', r'log keys moved: for Juniper, wrote ""', r'log keys quiet: for a window, wrote ""', r'log keys not sent: for a window, wrote ""', r'log keys kick: for a window', r'log keys ban: for a window',
-                     r'log keys erase: for a window', r'log keys left: for Juniper, wrote ""', r'log keys in the text: for the text, wrote "tkbd"', r'log keys escaped: for the text, wrote "tkbdt"', r'log keys other: for the text, wrote "tkbdth"',
+                     r'log keys erase: for a window', r'log keys left: for Juniper, wrote ""', r'log keys in the text: for the text, wrote "tkbd"', r'log mods escaped: closed', r'log mods still there: Juniper', r'log mods escaped again: closed', r'log keys escaped: for the text, wrote "tkbdt"', r'log keys other: for the text, wrote "tkbdth"',
                      r'log keys by key: for Juniper', r'log keys in the list: for nobody', r'log keys row: for (?!nobody|the text|a window)', r'log keys elsewhere: for the text', r'log mods before: Juniper was judged 3 times', r'log mods unharmed: Juniper was judged 3 times'],
     "modview-call": [r'log mods in a call: .* joined', r'log mods after it: .* joined', r'log mods closed: closed', r'log mods once more: .* joined', r'WS 4 .*"channel_id": null'],
     "me": [r'copied "1003"', r'PATCH /users/@me .*"accent_color": 16746496, "bio": "First line\\nand \*a second\* one with <:nod:5004>", "global_name": "Nyx", "pronouns": "they/them"',
@@ -143,6 +144,9 @@ EXPECT = {
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
                   r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
+    # What was found works where it stands: a reaction goes to its own channel, which isn't open.
+    "found": [r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "http://\S+/channels/\d+/\d+/\d+"',
+              r'log where still: general', r'log where next: (?!general)', r'log audio plays: \d+ / 6', r'DELETE /channels/\d+/messages/\d+ '],
     "finding": [r'log down: 2\d\d messages, scroll 0, ', r'POST /search/messages .*"author_id": \["1001"\].*"content": "the"', r'"page": 2',
                 r'WS 14 .*"member_list_channels": \{"\d+": \[\[0, 99\], \[100, 199\]\]', r'WS 14 .*"member_list_channels": \{"\d+": \[\]\}'],
     "writing": [r'POST /channels/\d+/messages .*hello \*\*there\*\* .*<@1001>', r'PATCH /channels/\d+/messages/\d+ .*to be edited now',

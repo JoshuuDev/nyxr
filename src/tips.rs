@@ -14,6 +14,8 @@ const NAMES: usize = 12;
 pub struct Tip {
     msg: Id,
     emoji: Emoji,
+    /// The part of the window that it is in.
+    area: Rect,
     /// When to ask who it was. None once asked.
     pub at: Option<Instant>,
     /// Who reacted, as far as asked for. None until known.
@@ -59,12 +61,16 @@ impl App {
         if over.as_ref().map(|o| (o.0, &o.1)) == self.tip.as_ref().map(|t| (t.msg, &t.emoji)) {
             return;
         }
-        if self.tip.take().is_some_and(|t| t.at.is_none()) {
-            self.dirty = self.dirty.union(&self.area_msgs);
+        if let Some(t) = self.tip.take().filter(|t| t.at.is_none()) {
+            self.dirty = self.dirty.union(&t.area);
         }
+        // Messages that were found are beside the conversation.
+        let aside = self.area_right.contains(self.mouse.0, self.mouse.1);
+        let area = if aside { self.area_right } else { self.area_msgs };
         self.tip = over.map(|(msg, emoji)| Tip {
             msg,
             emoji,
+            area,
             at: Some(Instant::now() + Duration::from_millis(250)),
             who: None,
             failed: false,
@@ -72,10 +78,10 @@ impl App {
     }
 
     pub fn tip_ask(&mut self) {
-        let chan = self.chan;
         let Some(t) = &mut self.tip else { return };
         t.at = None;
         let (message, emoji) = (t.msg, t.emoji.clone());
+        let chan = self.shown(message).map_or(self.chan, |m| m.channel_id);
         let path = format!("/channels/{chan}/messages/{message}/reactions/{}?limit={NAMES}", code(&emoji));
         self.net.side(move |h| Some(Ev::Reactors { message, emoji, users: h.get::<Vec<User>>(&path).ok() }));
     }
@@ -88,7 +94,7 @@ impl App {
         if let Some(t) = self.tip.as_mut().filter(|t| t.msg == message && t.emoji == emoji) {
             t.failed = ids.is_none();
             t.who = ids;
-            self.dirty = self.dirty.union(&self.area_msgs);
+            self.dirty = self.dirty.union(&t.area);
         }
     }
 
@@ -110,18 +116,10 @@ impl App {
             Some(h) if matches!(&h.act, Act::React(m, e) if *m == t.msg && *e == t.emoji) => h.r,
             _ => return,
         };
-        let (msg, emoji, failed) = (t.msg, t.emoji.clone(), t.failed);
+        let (msg, emoji, failed, area) = (t.msg, t.emoji.clone(), t.failed, t.area);
         let who = t.who.clone().unwrap_or_default();
-        let Some((count, mine)) = self
-            .log()
-            .msgs
-            .iter()
-            .find(|m| m.id == msg)
-            .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
-            .map(|r| (r.count, r.me))
-        else {
-            return;
-        };
+        let known = self.shown(msg).and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji));
+        let Some((count, mine)) = known.map(|r| (r.count, r.me)) else { return };
         let (me, guild) = (self.d.me.id, self.guild_of(self.chan));
         let mut names: Vec<String> = Vec::new();
         if mine {
@@ -155,7 +153,6 @@ impl App {
             uni: 1.0,
         };
         let (p, es) = (self.px(10.0), self.px(36.0));
-        let area = self.area_msgs;
         let room = self.px(260.0).min(area.w - es - 5 * p);
         if room < self.px(60.0) {
             return;

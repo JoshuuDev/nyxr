@@ -152,6 +152,7 @@ pub enum Act {
     Keep(Box<Keep>),
     Star(Box<Keep>),
     MsgMenu(Id),
+    Found(crate::view::found::Do),
     ChanMenu(Id),
     More(Vec<(String, Act)>),
     PickSticker,
@@ -413,6 +414,7 @@ impl Popup {
                 | Popup::News { .. }
                 | Popup::Places(_)
                 | Popup::Group(_)
+                | Popup::Pins(_)
                 | Popup::Profile(Sheet { full: true, .. })
         )
     }
@@ -491,15 +493,16 @@ pub struct Search {
     pub pick: Option<usize>,
 }
 
-/// The lists of messages on show: what was searched for, and the pins.
+/// The lists of messages on show: what was searched for, and the pins, even below something.
 fn lists<'a>(
     search: &'a mut Option<Search>,
     popup: &'a mut Option<Popup>,
+    under: &'a mut Option<Box<Popup>>,
 ) -> impl Iterator<Item = (&'a mut Search, bool)> {
-    let pins = match popup {
-        Some(Popup::Pins(s)) => Some((s, true)),
+    let pins = popup.as_mut().into_iter().chain(under.as_deref_mut()).filter_map(|p| match p {
+        Popup::Pins(s) => Some((s, true)),
         _ => None,
-    };
+    });
     search.as_mut().map(|s| (s, false)).into_iter().chain(pins)
 }
 
@@ -1104,6 +1107,8 @@ pub struct App {
     pub motion: crate::motion::Motion,
     /// Pictures of people drawn now may move: they are pointed at, or on their profile.
     pub lively: bool,
+    /// What a right click on a message opens that is drawn in a list of what was found.
+    pub listed: Option<Act>,
     /// The buttons over a message: whose they are, how far the page was scrolled, and
     /// where. They stick out over the message above, which must not take the pointer.
     pub bar: Option<(Id, f32, Rect)>,
@@ -1244,6 +1249,7 @@ impl App {
             hint: None,
             motion: Default::default(),
             lively: false,
+            listed: None,
             bar: None,
             kept: 0,
             gifs: Vec::new(),
@@ -2102,7 +2108,9 @@ impl App {
         s.done = Some(q.clone());
         s.offers.clear();
         s.error = None;
-        self.lay.forget_found();
+        if !more {
+            self.lay.forget_found();
+        }
         match body {
             Ok(mut b) => {
                 s.busy = true;
@@ -2350,16 +2358,19 @@ impl App {
                         self.ask.want(self.guild_of(self.chan), u.id);
                     }
                 }
-                for (s, pins) in lists(&mut self.search, &mut self.popup) {
+                for (s, pins) in lists(&mut self.search, &mut self.popup, &mut self.under) {
                     if let Some(i) = s.hits.iter().position(|m| m.id == p.id) {
                         amend(&mut s.hits[i], (*p).clone());
                         if pins && p.pinned == Some(false) {
                             s.hits.remove(i);
                             s.total = s.total.saturating_sub(1);
                         }
-                        self.lay.forget_found();
                         self.dirty = Rect::new(0, 0, self.size.0, self.size.1);
                     }
+                }
+                for m in self.modview.iter_mut().flat_map(|v| v.said_mut()).filter(|m| m.id == p.id) {
+                    amend(m, (*p).clone());
+                    self.dirty = self.dirty.union(&self.area_right);
                 }
                 if let Some(m) = self.logs.get_mut(&p.channel_id).and_then(|l| l.msgs.iter_mut().find(|m| m.id == p.id))
                 {
@@ -2390,12 +2401,11 @@ impl App {
                     self.say("The message you were editing was deleted.");
                 }
                 self.pending.retain(|p| p.channel != channel || !p.edit.is_some_and(|id| ids.contains(&id)));
-                for (s, _) in lists(&mut self.search, &mut self.popup) {
+                for (s, _) in lists(&mut self.search, &mut self.popup, &mut self.under) {
                     let n = s.hits.len();
                     s.hits.retain(|m| !ids.contains(&m.id));
                     if n != s.hits.len() {
                         s.total = s.total.saturating_sub((n - s.hits.len()) as u32);
-                        self.lay.forget_found();
                         self.dirty = Rect::new(0, 0, self.size.0, self.size.1);
                     }
                 }
@@ -2408,24 +2418,16 @@ impl App {
             Ev::Reaction { ev, add } => {
                 self.tip_changed(ev.message_id, &ev.emoji, ev.user_id, add);
                 let mine = ev.user_id == self.d.me.id;
-                if let Some(m) =
-                    self.logs.get_mut(&ev.channel_id).and_then(|l| l.msgs.iter_mut().find(|m| m.id == ev.message_id))
-                {
-                    react(m, &ev.emoji, mine, add);
-                    self.lay.forget(ev.message_id);
-                    self.all();
-                }
+                self.revise(ev.channel_id, ev.message_id, |m| react(m, &ev.emoji, mine, add));
             }
             Ev::NotReacted { ev, add, why } => {
                 self.on_ev(Ev::Reaction { ev, add });
                 self.say(why);
             }
             Ev::ReactionsCleared { channel, message, emoji } => {
-                if let Some(m) = self.logs.get_mut(&channel).and_then(|l| l.msgs.iter_mut().find(|m| m.id == message)) {
-                    m.reactions.retain(|r| emoji.as_ref().is_some_and(|e| *e != r.emoji));
-                    self.lay.forget(message);
-                    self.all();
-                }
+                self.revise(channel, message, |m| {
+                    m.reactions.retain(|r| emoji.as_ref().is_some_and(|e| *e != r.emoji))
+                });
             }
             Ev::ReadFailed { channel, to, was, manual } => {
                 if self.d.reads.get(&channel) != Some(&to) {
@@ -2521,9 +2523,10 @@ impl App {
                     let up = gone.filter(|c| c.is_thread()).map_or(0, |c| c.parent_id);
                     self.stop_audio();
                     self.stash(0);
-                    if matches!(self.popup, Some(Popup::Topic { .. } | Popup::Pins(_))) {
+                    if matches!(self.popup, Some(Popup::Topic { .. })) {
                         (self.popup, self.under) = (None, None);
                     }
+                    self.pins_close();
                     self.chan = 0;
                     if self.d.channels.contains_key(&up) {
                         self.open(up);
@@ -2571,9 +2574,10 @@ impl App {
                 if self.chan != 0 && !self.d.channels.contains_key(&self.chan) {
                     self.stop_audio();
                     self.stash(0);
-                    if matches!(self.popup, Some(Popup::Topic { .. } | Popup::Pins(_))) {
+                    if matches!(self.popup, Some(Popup::Topic { .. })) {
                         (self.popup, self.under) = (None, None);
                     }
+                    self.pins_close();
                     self.chan = 0;
                 }
                 self.all();
@@ -2726,6 +2730,7 @@ impl App {
             Ev::Found { q, page, res } => {
                 if let Ok(f) = &res {
                     for m in &f.messages {
+                        self.learn(m);
                         let guild = self.d.channels.get(&m.channel_id).map_or(0, |c| c.guild_id);
                         self.ask.want(guild, if m.webhook_id == 0 { m.author.id } else { 0 });
                     }
@@ -3408,13 +3413,8 @@ impl App {
             }
             Act::React(id, e) | Act::Quick(id, e) => {
                 let me = self.d.me.id;
-                let chan = self.chan;
-                let on = self
-                    .log()
-                    .msgs
-                    .iter()
-                    .find(|m| m.id == id)
-                    .is_some_and(|m| m.reactions.iter().any(|r| r.me && r.emoji == e));
+                let mine = |m: &Message| m.reactions.iter().any(|r| r.me && r.emoji == e);
+                let (chan, on) = self.shown(id).map_or((self.chan, false), |m| (m.channel_id, mine(m)));
                 let path = format!("/channels/{chan}/messages/{id}/reactions/{}/@me", crate::tips::code(&e));
                 let ev = ReactionEv { user_id: me, channel_id: chan, message_id: id, emoji: e };
                 let back = ev.clone();
@@ -3483,6 +3483,7 @@ impl App {
                 self.over(Popup::Menu { x, y, items });
             }
             Act::MsgMenu(id) => self.msg_menu(id),
+            Act::Found(d) => self.found_do(d),
             Act::More(items) => self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items }),
             Act::ChanMenu(id) => {
                 let fav = self.d.prefs.channels.iter().any(|c| c.channel == id);
@@ -3728,9 +3729,7 @@ impl App {
             }
             Act::Goto(c, id) if self.ask_entry(c, Act::Goto(c, id)) => {}
             Act::Goto(c, id) => {
-                if matches!(self.popup, Some(Popup::Pins(_))) {
-                    self.popup = None;
-                }
+                self.pins_close();
                 match self.d.channels.get(&c) {
                     None => return self.fetch_thread(c, id, false),
                     Some(c) if !c.has_text() => {
@@ -3960,11 +3959,61 @@ impl App {
         });
     }
 
+    /// A message on show: in the conversation, or in a list of what was found.
+    pub fn shown(&self, id: Id) -> Option<&Message> {
+        let log = self.logs.get(&self.chan).into_iter().flat_map(|l| &l.msgs);
+        let pins = self.popup.as_ref().into_iter().chain(self.under.as_deref()).filter_map(|p| match p {
+            Popup::Pins(s) => Some(s),
+            _ => None,
+        });
+        let theirs = self.modview.iter().flat_map(|v| v.said());
+        log.chain(self.search.iter().chain(pins).flat_map(|s| &s.hits)).chain(theirs).find(|m| m.id == id)
+    }
+
+    /// Changes a message wherever it is on show.
+    fn revise(&mut self, chan: Id, id: Id, change: impl Fn(&mut Message)) {
+        let log = self.logs.get_mut(&chan).into_iter().flat_map(|l| &mut l.msgs);
+        let found = lists(&mut self.search, &mut self.popup, &mut self.under).flat_map(|(s, _)| &mut s.hits);
+        let mut any = false;
+        let theirs = self.modview.iter_mut().flat_map(|v| v.said_mut());
+        for m in log.chain(found).chain(theirs).filter(|m| m.id == id) {
+            change(m);
+            any = true;
+        }
+        if any {
+            self.lay.forget(id);
+            self.all();
+        }
+    }
+
+    pub fn link_to(&self, m: &Message) -> String {
+        let guild = match self.guild_of(m.channel_id) {
+            0 => "@me".to_string(),
+            g => g.to_string(),
+        };
+        format!("{}/channels/{guild}/{}/{}", self.net.http.web, m.channel_id, m.id)
+    }
+
+    /// What can be done with the files of a message.
+    pub fn file_items(&self, m: &Message) -> Vec<(String, Act)> {
+        let mut items = Vec::new();
+        let forwarded = m.message_snapshots.iter().flat_map(|s| &s.attachments);
+        for a in m.attachments.iter().chain(forwarded).filter(|a| !a.media.url.is_empty()) {
+            let mut short: String = a.filename.chars().take(28).collect();
+            if short.len() < a.filename.len() {
+                short.push_str("...");
+            }
+            if a.media.content_type.starts_with("video/") {
+                items.push(("Open in another app".into(), self.original(&a.media.url, &a.media.proxy_url, true)));
+            }
+            items.push((format!("Save {short}"), Act::Save(a.media.url.clone(), a.filename.clone())));
+        }
+        items
+    }
+
     fn msg_menu(&mut self, id: Id) {
         let chan = self.chan;
         let me = self.d.me.id;
-        let web = self.net.http.web.clone();
-        let guild = self.guild_of(chan);
         let Some(m) = self.log().msgs.iter().find(|m| m.id == id).cloned() else { return };
         let mut items = Vec::new();
         let open = self.d.silenced(chan).is_none();
@@ -4012,23 +4061,12 @@ impl App {
                 fav(if e.kind == "gifv" { "this GIF" } else { "this preview" }, Keep::embed(chan, id, n, e));
             }
         }
-        let forwarded = m.message_snapshots.iter().flat_map(|s| &s.attachments);
-        for a in m.attachments.iter().chain(forwarded).filter(|a| !a.media.url.is_empty()) {
-            let mut short: String = a.filename.chars().take(28).collect();
-            if short.len() < a.filename.len() {
-                short.push_str("...");
-            }
-            if a.media.content_type.starts_with("video/") {
-                items.push(("Open in another app".into(), self.original(&a.media.url, &a.media.proxy_url, true)));
-            }
-            items.push((format!("Save {short}"), Act::Save(a.media.url.clone(), a.filename.clone())));
-        }
+        items.extend(self.file_items(&m));
         if !m.content.is_empty() {
             items.push(("Copy text".into(), Act::CopyText(m.content.clone())));
         }
-        let g = if guild == 0 { "@me".into() } else { guild.to_string() };
         items.push(("Mark as unread".into(), Act::MarkUnread(id)));
-        items.push(("Copy link".into(), Act::CopyText(format!("{web}/channels/{g}/{chan}/{id}"))));
+        items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(crate::admin::gap());
         items.extend(self.message_items(&m));
@@ -4565,7 +4603,7 @@ impl App {
             (K::Esc, _) => {
                 if self.reply.is_some() || self.editing.is_some() {
                     self.act(Act::CancelCtx);
-                } else {
+                } else if !self.mod_escape() {
                     self.kept = 0;
                     self.act(Act::Bottom);
                     self.want_ack();

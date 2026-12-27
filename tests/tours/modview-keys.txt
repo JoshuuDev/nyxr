@@ -49,14 +49,30 @@ press Mod(Show(1003
 wait 900
 keys back
 key esc
+mods escaped
+check escaped
 type t
 keys escaped
-press Mod(Feed
+press Mod(Toggle
+wait 1500
 press Mod(Show(1003
 wait 900
 type h
 keys other
 mods unharmed
+# From the text box too, but an answer is given up first.
+press-right Row
+wait 100
+press Reply(
+key esc
+mods still there
+key esc
+mods escaped again
+press Mod(Toggle
+wait 1500
+press Mod(Show(1003
+wait 900
+press Editor(
 key ctrl+shift+l
 keys by key
 move 600 400
