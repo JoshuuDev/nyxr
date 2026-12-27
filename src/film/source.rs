@@ -175,10 +175,11 @@ impl Loader {
                 Ok(0) => k.len = Some(at),
                 Ok(n) => {
                     misses = 0;
-                    k.bytes.extend(&chunk[..n]);
+                    // What is no longer needed goes first, or it takes twice the memory from then on.
                     let old = k.pos.saturating_sub(BEHIND).saturating_sub(k.start).min(k.bytes.len());
                     k.bytes.drain(..old);
                     k.start += old;
+                    k.bytes.extend(&chunk[..n]);
                 }
                 Err(()) if misses > 3 => k.failed = true,
                 Err(()) if !k.ranges => k.restart(),
@@ -368,6 +369,24 @@ mod tests {
             assert!(full(), "it loads ahead");
             let k = s.line.kept.lock().unwrap();
             assert!(k.bytes.len() <= AHEAD + BEHIND + CHUNK && k.bytes.capacity() <= AHEAD + BEHIND + CHUNK);
+        }
+    }
+
+    #[test]
+    fn it_takes_no_more_memory_while_a_movie_plays_on() {
+        let body = vec![7; 24 << 20];
+        let (mut s, _) = serve(body, true, false);
+        for i in 0..40 {
+            let at = i * 100_000;
+            part(&mut s, at, 100_000);
+            for _ in 0..500 {
+                if s.line.kept.lock().unwrap().next() >= at + 100_000 + AHEAD {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let room = s.line.kept.lock().unwrap().bytes.capacity();
+            assert!(room <= AHEAD + BEHIND + CHUNK, "{room} after {i}");
         }
     }
 
