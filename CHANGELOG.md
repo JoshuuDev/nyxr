@@ -6,6 +6,9 @@
 
 - "(edited)" is smaller and no longer looks like part of the message. Rest the pointer
   on it to see when that was last.
+- Rest the pointer on a time in the chat to see the day of the week, the date, the
+  seconds and how long ago that was or how far ahead it is. This works for the time next
+  to a name, times that people wrote and those of link previews.
 
 ## 0.5.1
 

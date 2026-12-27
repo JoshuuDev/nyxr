@@ -452,6 +452,8 @@ pub enum Named {
     Icon(Sign),
     /// A changed message, and when that was last. 0 if that isn't known.
     Edited(i64),
+    /// A moment.
+    Time(i64),
 }
 
 impl Named {
@@ -460,6 +462,15 @@ impl Named {
             Named::Icon(s) => s.row().1.into(),
             Named::Edited(0) => "Edited".into(),
             Named::Edited(at) => format!("Last edited {}", crate::full_time(at)),
+            Named::Time(at) => crate::exact_time(at),
+        }
+    }
+
+    /// A second line.
+    fn more(self) -> Option<String> {
+        match self {
+            Named::Time(at) => Some(crate::judge::away(at)),
+            _ => None,
         }
     }
 }
@@ -581,7 +592,8 @@ impl App {
 
     /// The name on show, for the tests.
     pub fn hint_words(&self) -> String {
-        self.hint.as_ref().filter(|h| h.at.is_none()).map_or("nothing".into(), |h| h.sign.name())
+        let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return "nothing".into() };
+        [Some(h.sign.name()), h.sign.more()].into_iter().flatten().collect::<Vec<_>>().join(" / ")
     }
 
     pub fn hint_view(&mut self, cv: &mut Canvas) {
@@ -599,12 +611,19 @@ impl App {
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
         let nw = self.tw(name, Face::Small);
-        let (w, h) = (nw + kw + 2 * p, self.px(26.0));
+        let more = sign.more().unwrap_or_default();
+        let (mw, line) = (self.tw(&more, Face::Small), self.px(18.0));
+        let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
         // Below the button, or above where that has no room.
         let y = if r.bottom() + gap + h <= self.size.1 { r.bottom() + gap } else { r.y - gap - h };
         let b = Rect::new(x, y, w, h);
         cv.boxed(b, self.px(t.shape.radius as f32), self.px(1.0), c.border, c.raised);
+        if mw > 0 {
+            let first = Rect::new(b.x, b.y + self.px(4.0), w, line);
+            self.centre(cv, name, first, Face::Small, c.bright);
+            return self.centre(cv, &more, Rect { y: first.bottom(), ..first }, Face::Small, c.muted);
+        }
         self.txt(cv, name, b.x + p, b.y + h / 2, nw, Face::Small, c.text);
         self.txt(cv, &key, b.x + 2 * p + nw, b.y + h / 2, kw, Face::Small, c.muted);
     }

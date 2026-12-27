@@ -1,0 +1,41 @@
+size 1180 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+time 0
+hint before
+wait 800
+hint of a preview
+time 1
+wait 800
+hint of a message
+shot times-name.png
+check name
+type It opens <t:4102444807:R>
+key enter
+wait 900
+time 0
+wait 800
+hint written
+shot times-written.png
+check written
+move 600 730
+wait 100
+hint away
+check away
+type Since <t:5>
+key enter
+wait 900
+time 0
+wait 800
+hint past
+theme dusk
+shot times-dusk.png
+check dusk
+theme page
+shot times-page.png
+check page

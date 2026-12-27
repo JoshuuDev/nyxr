@@ -78,6 +78,8 @@ pub(crate) enum Pk {
     Bend(Color),
     /// Lights up under the pointer, with this corner radius.
     Hover(i32),
+    /// Nothing to see: the time that stands here says more under the pointer.
+    Time(i64),
     /// A label and whether it is the main action. The part's act is its own.
     Button(String, bool),
 }
@@ -1870,6 +1872,7 @@ impl App {
                 }
                 Pk::Mark(b, col) => self.block_view(cv, b, *col, pr, msg, area, &[]),
                 Pk::Star(_) => {}
+                Pk::Time(at) => self.signs.push((pr.intersect(&area), Named::Time(*at))),
                 Pk::Hover(rad) => {
                     if self.hot(&pr.intersect(&area)) && (msg == 0 || self.popup.is_none()) {
                         cv.rrect(pr, *rad, c.hover);
@@ -1925,7 +1928,7 @@ impl App {
                 _ => None,
             };
             match &b.spans[*i] {
-                Span::Code => cv.fill(*sr, c.code_bg),
+                Span::Code | Span::Time(_, true) => cv.fill(*sr, c.code_bg),
                 Span::User(_) | Span::Role(_) | Span::Everyone | Span::Channel(_) | Span::Jump(_) => {
                     cv.fill(*sr, c.mention_bg)
                 }
@@ -1942,9 +1945,12 @@ impl App {
                 };
                 self.hits.push(Hit { r: sr.intersect(&area), act: a, alt });
             }
-            if let Span::Edited(at) = &b.spans[*i] {
-                self.signs.push((sr.intersect(&area), Named::Edited(*at)));
-            }
+            let named = match &b.spans[*i] {
+                Span::Edited(at) => Named::Edited(*at),
+                Span::Time(at, _) => Named::Time(*at),
+                _ => continue,
+            };
+            self.signs.push((sr.intersect(&area), named));
         }
         // Over the background of code and mentions, which would hide it.
         for s in selected {
@@ -2259,7 +2265,10 @@ impl App {
             if !foot.is_empty() {
                 foot.push_str(", ");
             }
+            let from = self.tw(&foot, Face::MsgSmall);
             foot += &format!("{} at {}", crate::day_name(s), crate::clock(s));
+            let w = (self.tw(&foot, Face::MsgSmall).min(iw) - from).max(0);
+            out.push(Part { r: Rect::new(ix + from, iy, w, lh), k: Pk::Time(s), act: None });
         }
         if !foot.is_empty() {
             out.push(Part { r: Rect::new(ix, iy, iw, lh), k: Pk::Label(foot, Face::MsgSmall, c.muted), act: None });
@@ -2445,7 +2454,8 @@ impl App {
         if f & HEAD != 0 {
             y += self.px(HEAD_GAP);
         }
-        let when = crate::clock(unix_secs(m.id));
+        let at = unix_secs(m.id);
+        let when = crate::clock(at);
         if m.webhook_id == 0 && self.d.blocked(m.author.id) && !self.revealed.contains(&m.id) {
             let r = Rect::new(x, y, w, self.px(24.0));
             let s = "A message from someone you blocked. Click to read it.".to_string();
@@ -2479,7 +2489,8 @@ impl App {
         if system::is(m.kind) {
             // Muted text that wraps, with the time after it.
             let mut runs = system::line(m, &self.d, guild);
-            runs.push(Run { text: format!("  {when}"), st: 0, span: None });
+            runs.push(Run { text: "  ".into(), st: 0, span: None });
+            runs.push(Run { text: when, st: 0, span: Some(Span::Time(at, false)) });
             let text = self.rich(&runs, self.theme.fonts.size * 0.95, c.muted, w, guild, false);
             let (tw, th) = (text.w, text.h);
             out.push(Part { r: Rect::new(x, y + self.px(2.0), tw, th), k: Pk::Text(text, c.muted), act: None });
@@ -2577,6 +2588,7 @@ impl App {
             if nx + gap + sw <= x + w {
                 let r = Rect::new(nx + gap, y, sw + 1, h);
                 out.push(Part { r, k: Pk::Label(when, Face::MsgSmall, c.muted), act: None });
+                out.push(Part { r, k: Pk::Time(at), act: None });
             }
             y += h;
         }

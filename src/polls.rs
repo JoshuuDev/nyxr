@@ -5,7 +5,7 @@ use crate::app::{edit_key, edit_line, press_text, Act, App, Edited, KeyIn, Popup
 use crate::canvas::{with_alpha, Canvas, Rect};
 use crate::model::*;
 use crate::net::{enc, Ev};
-use crate::text::{self, Run, BOLD};
+use crate::text::{self, Run, Span, BOLD};
 use crate::view::{Face, Lay, Part, Pk};
 use cosmic_text::{Action, Attrs, Buffer, Edit, Editor, Family, Metrics, Shaping, Wrap};
 use serde::Deserialize;
@@ -1205,11 +1205,13 @@ impl App {
             format!("{}'s", self.d.user_name(m.author.id, guild))
         };
         let run = |text: String, st| Run { text, st, span: None };
+        let at = unix_secs(m.id);
         let runs = [
             run(whose, BOLD),
             run(" poll ".into(), 0),
             run(result_field(m, "poll_question_text").into(), BOLD),
-            run(format!(" has closed.  {}", crate::clock(unix_secs(m.id))), 0),
+            run(" has closed.  ".into(), 0),
+            Run { text: crate::clock(at), st: 0, span: Some(Span::Time(at, false)) },
         ];
         let text = self.rich(&runs, t.fonts.size * 0.95, c.muted, w, guild, false);
         let (tw, h) = (text.w, text.h);

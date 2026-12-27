@@ -35,6 +35,8 @@ pub enum Span {
     Tap(crate::system::Tap),
     /// Says that a message was changed, and when that was last.
     Edited(i64),
+    /// A moment, and whether it is part of what someone wrote.
+    Time(i64, bool),
 }
 
 #[derive(Clone)]
@@ -90,7 +92,7 @@ fn angle(s: &str) -> Option<(usize, String, Span)> {
     }
     if let Some(r) = t.strip_prefix("t:") {
         let secs = r.split(':').next()?.parse().ok()?;
-        return Some((n, crate::full_time(secs), Span::Code));
+        return Some((n, crate::full_time(secs), Span::Time(secs, true)));
     }
     let (animated, r) = match t.strip_prefix("a:") {
         Some(r) => (true, r),
@@ -881,7 +883,7 @@ impl Fonts {
                     Span::Edited(_) => {
                         a = a.color(ct(look.note)).metrics(Metrics::new((look.size * 0.8).round(), look.line));
                     }
-                    Span::Jump(_) | Span::Spoiler | Span::Code => {}
+                    Span::Jump(_) | Span::Spoiler | Span::Code | Span::Time(..) => {}
                 }
             }
             for (t, emoji) in split_emoji(&shown) {
@@ -1147,6 +1149,7 @@ mod tests {
                             Some(Span::Emoji(e)) => format!("@e{}", e.name),
                             Some(Span::Spoiler) => "@spoiler".into(),
                             Some(Span::Code) => "@code".into(),
+                            Some(Span::Time(at, _)) => format!("@t{at}"),
                             Some(_) => "@other".into(),
                         };
                         format!("{}{}{sp}", r.text, if r.st > 0 { format!("/{}", r.st) } else { String::new() })
