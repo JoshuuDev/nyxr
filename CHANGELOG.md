@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+**New**
+
+- Text that is taller than the message box scrolls with the wheel, or by dragging past
+  its edge while selecting.
+- From 500 characters before the limit on, the number that still fits is shown below the
+  message box. It turns from grey through amber to red, and is negative for what is too
+  much. A message that is too long stays in the box instead of being refused.
+- Select text in the message box for buttons that make it bold, italic, underlined,
+  struck through, code or a spoiler. A second press takes that away again.
+
 ## 0.5.1
 
 **New**

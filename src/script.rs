@@ -3,9 +3,9 @@
 //! press ACTION, press-right ACTION and hover ACTION (the start of an `Act`, such as `Open(12)` or `Admin(*Bans`;
 //! `$chan` stands for the open channel and
 //! `$mine` for your newest message there),
-//! drag-text TEXT (selects the message text containing it), wheel N, travel -1|1, type TEXT, key NAME, theme NAME, focus 0|1, attach TEXT,
+//! drag-text TEXT (selects the message text containing it), wheel N, letters N (types that many at once), travel -1|1, type TEXT, key NAME, theme NAME, focus 0|1, attach TEXT,
 //! drag 0|1 (files held over the window), drop PATH|PATH (letting go of them), restart,
-//! check NAME (partial repaints match a full one), shot FILE, text, log, lit, typing, where, toast, strangers, session, speed, mem, cpu,
+//! check NAME (partial repaints match a full one), shot FILE, text, count NAME (how many more characters fit), log, lit, typing, where, toast, strangers, session, speed, mem, cpu,
 //! first W H (time to first paint), speed scroll|hover|type (time per input and paint),
 //! playback MS (how many animation deadlines advanced),
 //! until-playing N (waits for that many moving pictures), playing NAME (says how many there are),
@@ -214,6 +214,11 @@ pub fn run(path: &str) {
             "middle" if arg == "1" => a.steer(),
             "middle" => a.unsteer(),
             "wheel" => a.wheel(n[0] as f32),
+            "letters" => {
+                let word = |i| if i % 8 == 0 && i < n[0] { ' ' } else { 'a' };
+                a.typed(&(1..=n[0]).map(word).collect::<String>());
+            }
+            "count" => println!("log count {arg}: {:?}", a.room_shown),
             "notch" => a.notch(n[0] as f32),
             "motion" => a.motion.test = arg == "1",
             "type" => arg.chars().for_each(|c| a.typed(c.encode_utf8(&mut [0; 4]))),

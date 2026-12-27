@@ -712,6 +712,9 @@ impl App {
         if let Some(why) = self.d.silenced(self.chan) {
             return self.say(why);
         }
+        if self.too_long(&content) {
+            return;
+        }
         let empty = content.is_empty() && self.files.is_empty();
         let Some(f) = self.forum.as_mut().filter(|f| f.writing && !f.sending) else { return };
         let title = f.title.trim().to_string();
