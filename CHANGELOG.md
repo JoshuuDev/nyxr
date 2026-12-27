@@ -8,6 +8,8 @@
   newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
 - The members in the server settings no longer stay away until you search for someone.
   Fluxer refuses an empty search.
+- Pictures, videos, sound and files whose name has letters such as é or Ж no longer
+  fail to load, play or save. Pictures said "Preview unavailable".
 
 ## 0.6.0
 
