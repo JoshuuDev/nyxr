@@ -1,6 +1,8 @@
 //! Markdown in the message editor.
 
-use crate::app::App;
+use crate::app::{Act, App};
+use crate::canvas::{Canvas, Rect};
+use crate::icons::Sign;
 use cosmic_text::{Cursor, Edit, Editor, Selection};
 
 fn web(s: &str) -> bool {
@@ -34,16 +36,65 @@ fn marked(left: &str, right: &str, mark: &str) -> bool {
     left.ends_with(mark) && right.starts_with(mark)
 }
 
+const MARKS: [(Sign, &str); 6] = [
+    (Sign::Bold, "**"),
+    (Sign::Italic, "*"),
+    (Sign::Underline, "__"),
+    (Sign::Strike, "~~"),
+    (Sign::Code, "`"),
+    (Sign::Spoiler, "||"),
+];
+
 impl App {
-    pub fn wrap_text(&mut self, mark: &str) {
-        if self.chan == 0
+    /// Buttons above what is selected in the message box.
+    pub fn format_bar(&mut self, cv: &mut Canvas, area: Rect) {
+        self.format_at = Rect::default();
+        if self.marking || self.comp.is_some() || self.area_ed.empty() || !self.can_format() {
+            return;
+        }
+        let Some((a, b)) = self.ed.selection_bounds().filter(|(a, b)| a != b) else { return };
+        let (text, shown) = (self.area_ed, self.area_box);
+        // Above the first selected line that can be seen.
+        let first = self.ed.with_buffer(|buf| {
+            let lh = buf.metrics().line_height as i32;
+            buf.layout_runs().find_map(|run| {
+                let y = text.y + run.line_top as i32;
+                if y + lh / 2 < shown.y || y + lh / 2 >= shown.bottom() {
+                    return None;
+                }
+                let marks = crate::text::marked(&run, a, b);
+                let (from, to) = (marks.first()?.0, marks.last().map(|m| m.0 + m.1)?);
+                (to > from).then_some((text.x + ((from + to) / 2.0) as i32, y))
+            })
+        });
+        let Some((middle, y)) = first else { return };
+        let (k, pad) = (self.px(28.0), self.px(4.0));
+        let (w, h) = (k * MARKS.len() as i32 + 2 * pad, k + 2 * pad);
+        let x = (middle - w / 2).min(shown.right() - w).max(shown.x);
+        let r = Rect::new(x, (y - h - pad).max(area.y), w, h);
+        let t = self.theme.clone();
+        cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), t.colors.border, t.colors.raised);
+        self.on(r, Act::Block);
+        for (i, (sign, mark)) in MARKS.into_iter().enumerate() {
+            let r = Rect::new(r.x + pad + i as i32 * k, r.y + pad, k, k);
+            self.sign_button(cv, r, sign, Act::Wrap(mark));
+        }
+        self.format_at = r;
+    }
+
+    /// Whether what is typed goes into the message box, and may.
+    fn can_format(&self) -> bool {
+        !(self.chan == 0
             || self.popup.is_some()
             || self.picking()
             || self.watch_fills()
             || self.search.as_ref().is_some_and(|s| s.focus)
             || self.forum.as_ref().is_some_and(|f| f.id == self.chan && (!f.writing || f.in_title))
-            || self.d.silenced(self.chan).is_some()
-        {
+            || self.d.silenced(self.chan).is_some())
+    }
+
+    pub fn wrap_text(&mut self, mark: &str) {
+        if !self.can_format() {
             return;
         }
         self.keyboard_end();

@@ -236,6 +236,8 @@ pub enum Act {
     Complete(usize),
     Bottom,
     Editor(i32, i32),
+    /// Puts marks such as `**` around what is selected in the message box.
+    Wrap(&'static str),
     /// The small card, and the whole page.
     Profile(Id),
     FullProfile(Id),
@@ -1155,7 +1157,19 @@ pub struct App {
     /// The member list or search results.
     pub area_right: Rect,
     pub area_rail: Rect,
+    /// All the text being written, also what is scrolled out of the box.
     pub area_ed: Rect,
+    /// The part of the message box that shows it.
+    pub area_box: Rect,
+    /// How far that is scrolled, and what the cursor was last seen in.
+    pub ed_scroll: f32,
+    pub ed_seen: (cosmic_text::Cursor, usize, i32, i32),
+    /// The mouse is selecting text in the box.
+    pub marking: bool,
+    /// The buttons over selected text.
+    pub format_at: Rect,
+    /// How many more characters fit, if that is shown.
+    pub room_shown: Option<i64>,
     theme_time: Option<std::time::SystemTime>,
     pub nonce: u64,
     pub quit: bool,
@@ -1307,6 +1321,12 @@ impl App {
             area_side: Rect::default(),
             area_rail: Rect::default(),
             area_ed: Rect::default(),
+            area_box: Rect::default(),
+            ed_scroll: 0.0,
+            ed_seen: Default::default(),
+            marking: false,
+            format_at: Rect::default(),
+            room_shown: None,
             theme_time: None,
             nonce: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1657,6 +1677,9 @@ impl App {
                 self.act(Act::AskDelete(id));
                 return;
             }
+            if self.too_long(&content) {
+                return;
+            }
             self.nonce += 1;
             let p = Pending {
                 nonce: self.nonce.to_string(),
@@ -1686,6 +1709,9 @@ impl App {
         } else {
             json!({"content":content})
         };
+        if self.too_long(body["content"].as_str().unwrap_or_default()) {
+            return;
+        }
         if !self.files.is_empty() {
             body["attachments"] = crate::attach::listed(&self.files).into();
         }
@@ -3882,6 +3908,7 @@ impl App {
                     self.load(At::Newest);
                 }
             }
+            Act::Wrap(mark) => self.wrap_text(mark),
             Act::Editor(x, y) => {
                 if let Some(s) = &mut self.search {
                     s.focus = false;
@@ -4193,6 +4220,9 @@ impl App {
         if self.popup.is_some() {
             return self.drag_field(x, y);
         }
+        if !std::mem::replace(&mut self.marking, true) && !self.format_at.empty() {
+            self.all();
+        }
         let r = self.area_ed;
         self.ed.action(&mut self.fonts.fs, Action::Drag { x: x - r.x, y: y - r.y });
         self.dirty = self.dirty.union(&r);
@@ -4268,6 +4298,10 @@ impl App {
             if self.sel.take().is_some() {
                 self.dirty = self.dirty.union(&self.area_msgs);
             }
+            if !self.format_at.contains(x, y) && self.ed.selection() != Selection::None {
+                self.ed.set_selection(Selection::None);
+                self.all();
+            }
         } else {
             // What is copied next is what was selected last.
             if self.area_ed.contains(x, y) && self.sel.take().is_some() {
@@ -4334,6 +4368,9 @@ impl App {
     }
 
     pub fn up(&mut self) {
+        if std::mem::take(&mut self.marking) {
+            self.all();
+        }
         if let Some(c) = self.film.as_mut().and_then(|p| p.drag.take()) {
             if matches!(c, crate::film::Control::Volume(_)) {
                 self.cfg.save();
@@ -4454,6 +4491,14 @@ impl App {
             };
             *scroll = (*scroll - dy).max(0.0);
             self.dirty = self.dirty.union(&self.area_right);
+        } else if self.box_scrolls() && self.area_box.contains(x, y) {
+            // Drawing keeps it within the text.
+            self.ed_scroll -= dy;
+            if self.format_at.empty() {
+                self.dirty = self.dirty.union(&self.area_box);
+            } else {
+                self.all();
+            }
         } else if self.area_msgs.contains(x, y) {
             let l = self.log();
             l.scroll = (l.scroll + dy).max(0.0);
@@ -4644,6 +4689,7 @@ impl App {
                     });
                     // The microphone button is only there beside an empty line.
                     let same = same && empty == self.ed_text.is_empty();
+                    let same = same && self.format_at.empty() && self.room_left() == self.room_shown;
                     if same && !self.area_ed.empty() && !offered && self.comp.is_none() {
                         self.dirty = self.dirty.union(&self.area_ed);
                     } else {

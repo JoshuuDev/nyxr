@@ -32,6 +32,13 @@
 - Rest the pointer on a time in the chat to see the day of the week, the date, the
   seconds and how long ago that was or how far ahead it is. This works for the time next
   to a name, times that people wrote and those of link previews.
+- Text that is taller than the message box scrolls with the wheel, or by dragging past
+  its edge while selecting.
+- From 500 characters before the limit on, the number that still fits is shown below the
+  message box. It turns from grey through amber to red, and is negative for what is too
+  much. A message that is too long stays in the box instead of being refused.
+- Select text in the message box for buttons that make it bold, italic, underlined,
+  struck through, code or a spoiler. A second press takes that away again.
 
 **Fixes**
 

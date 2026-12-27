@@ -72,6 +72,12 @@ pub enum Sign {
     Delete,
     Reply,
     More,
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Code,
+    Spoiler,
 }
 
 /// A stroke on a grid of 24 by 24.
@@ -307,6 +313,32 @@ const SMILE: &[S] = &[
     Bold((15.2, 9.7), (15.2, 9.7), 2.6),
     Arc(12.0, 12.0, 4.8, 25.0, 155.0),
 ];
+/// A letter B, as heavy as what it makes.
+const HEAVY_B: &[S] = &[
+    Bold((7.5, 5.0), (7.5, 19.0), 2.8),
+    Bold((7.5, 5.0), (12.5, 5.0), 2.8),
+    Bold((12.5, 5.0), (15.3, 6.6), 2.8),
+    Bold((15.3, 6.6), (15.3, 9.8), 2.8),
+    Bold((15.3, 9.8), (12.5, 11.6), 2.8),
+    Bold((7.5, 11.6), (13.2, 11.6), 2.8),
+    Bold((13.2, 11.6), (16.6, 13.6), 2.8),
+    Bold((16.6, 13.6), (16.6, 17.0), 2.8),
+    Bold((16.6, 17.0), (13.2, 19.0), 2.8),
+    Bold((13.2, 19.0), (7.5, 19.0), 2.8),
+];
+const STRUCK_S: &[S] = &[
+    Line(&[(16.8, 7.6), (15.7, 5.4), (13.3, 4.2), (10.6, 4.2), (8.3, 5.4), (7.4, 7.6), (8.1, 9.6)]),
+    Line(&[(15.6, 14.2), (16.7, 16.3), (15.8, 18.6), (13.4, 19.8), (10.6, 19.8), (8.2, 18.6), (7.1, 16.4)]),
+    Line(&[(4.0, 12.0), (20.0, 12.0)]),
+];
+/// An eye, struck out.
+const NO_EYE: &[S] = &[
+    Line(&[(2.5, 12.0), (5.0, 8.7), (8.3, 6.5), (12.0, 5.7), (15.7, 6.5), (19.0, 8.7), (21.5, 12.0)]),
+    Line(&[(2.5, 12.0), (5.0, 15.3), (8.3, 17.5), (12.0, 18.3), (15.7, 17.5), (19.0, 15.3), (21.5, 12.0)]),
+    Arc(12.0, 12.0, 3.0, 0.0, 360.0),
+    Cut(SLASH.0, SLASH.1),
+    Line(&[SLASH.0, SLASH.1]),
+];
 const REPLY: &[S] = &[
     Line(&[(9.0, 5.0), (3.5, 10.5), (9.0, 16.0)]),
     Line(&[(3.5, 10.5), (14.0, 10.5)]),
@@ -411,6 +443,40 @@ impl Sign {
             Sign::Delete => ("delete", "Delete without asking", None, BIN),
             Sign::Reply => ("reply", "Reply", None, REPLY),
             Sign::More => ("more", "More", None, DOTS),
+            Sign::Bold => ("B", "Bold", Some(Cmd::Bold), HEAVY_B),
+            Sign::Italic => (
+                "I",
+                "Italic",
+                Some(Cmd::Italic),
+                &[
+                    Line(&[(10., 4.5), (17.5, 4.5)]),
+                    Line(&[(6.5, 19.5), (14., 19.5)]),
+                    Line(&[(14., 4.5), (10., 19.5)]),
+                ],
+            ),
+            Sign::Underline => (
+                "U",
+                "Underline",
+                Some(Cmd::Underline),
+                &[
+                    Line(&[(7., 3.5), (7., 11.)]),
+                    Arc(12., 11., 5., 0., 180.),
+                    Line(&[(17., 11.), (17., 3.5)]),
+                    Line(&[(5.5, 20.), (18.5, 20.)]),
+                ],
+            ),
+            Sign::Strike => ("S", "Strikethrough", Some(Cmd::Strike), STRUCK_S),
+            Sign::Code => (
+                "<>",
+                "Code",
+                Some(Cmd::Code),
+                &[
+                    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
+                    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
+                    Line(&[(14., 4.5), (10., 19.5)]),
+                ],
+            ),
+            Sign::Spoiler => ("||", "Spoiler", Some(Cmd::Spoiler), NO_EYE),
         }
     }
 }

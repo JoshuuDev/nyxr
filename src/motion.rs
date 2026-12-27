@@ -165,7 +165,8 @@ impl App {
             None => {
                 let forum = self.forum.as_ref().filter(|f| f.id == self.chan).map(|f| f.area);
                 let areas = [self.area_right, self.area_msgs, self.area_side, self.area_rail];
-                areas.into_iter().chain(forum).any(|r| r.contains(x, y))
+                let text = self.box_scrolls().then_some(self.area_box);
+                areas.into_iter().chain(forum).chain(text).any(|r| r.contains(x, y))
             }
         }
     }
