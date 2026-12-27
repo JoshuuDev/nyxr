@@ -134,6 +134,8 @@ pub struct Channel {
     #[serde(deserialize_with = "nul")]
     pub topic: String,
     pub nsfw_override: Option<bool>,
+    #[serde(deserialize_with = "oid")]
+    pub content_warning_level: u64,
     #[serde(deserialize_with = "nul")]
     pub icon: String,
     pub position: i32,
@@ -173,6 +175,8 @@ pub struct Channel {
     /// 0 latest activity, 1 newest post.
     #[serde(deserialize_with = "nul")]
     pub default_sort_order: u32,
+    #[serde(deserialize_with = "oid")]
+    pub default_forum_layout: u64,
     #[serde(deserialize_with = "nul")]
     pub default_tag_setting: String,
 }
@@ -180,6 +184,8 @@ pub struct Channel {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct ThreadMeta {
+    #[serde(deserialize_with = "oid")]
+    pub auto_archive_duration: u64,
     pub archived: bool,
     pub locked: bool,
     #[serde(deserialize_with = "nul")]
@@ -300,6 +306,8 @@ impl PartialEq for Emoji {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct GuildProps {
+    #[serde(deserialize_with = "oid")]
+    pub content_warning_level: u64,
     pub nsfw: Option<bool>,
     #[serde(deserialize_with = "nul")]
     pub name: String,
@@ -308,14 +316,17 @@ pub struct GuildProps {
     #[serde(deserialize_with = "oid")]
     pub owner_id: Id,
     /// 0 for all messages, 1 for only mentions.
+    #[serde(deserialize_with = "crate::notify::level")]
     pub default_message_notifications: Option<i32>,
-    #[serde(deserialize_with = "nul")]
-    pub features: Vec<String>,
+    pub features: Option<Vec<String>>,
 }
 impl GuildProps {
     /// Servers that notify only for mentions, whatever they chose.
     pub fn large(&self) -> bool {
-        self.features.iter().any(|f| f == "LARGE_GUILD_OVERRIDE" || f == "VERY_LARGE_GUILD")
+        self.features.iter().flatten().any(|f| f == "LARGE_GUILD_OVERRIDE" || f == "VERY_LARGE_GUILD")
+    }
+    pub fn member_dms_disabled(&self) -> Option<bool> {
+        self.features.as_ref().map(|v| v.iter().any(|f| f == "MEMBER_DMS_DISABLED"))
     }
 }
 
@@ -386,6 +397,8 @@ pub struct Attachment {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Named {
+    #[serde(deserialize_with = "nul")]
+    pub url: String,
     #[serde(alias = "text", deserialize_with = "nul")]
     pub name: String,
     #[serde(deserialize_with = "nul")]
@@ -395,14 +408,18 @@ pub struct Named {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Field {
+    #[serde(deserialize_with = "nul")]
     pub name: String,
+    #[serde(deserialize_with = "nul")]
     pub value: String,
+    #[serde(deserialize_with = "nul")]
+    pub inline: bool,
 }
 
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Embed {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "nul")]
     pub kind: String,
     #[serde(deserialize_with = "nul")]
     pub title: String,
@@ -410,6 +427,7 @@ pub struct Embed {
     pub description: String,
     #[serde(deserialize_with = "nul")]
     pub url: String,
+    #[serde(deserialize_with = "optional_u32")]
     pub color: Option<u32>,
     #[serde(deserialize_with = "nul")]
     pub timestamp: String,
@@ -434,7 +452,7 @@ pub struct Reaction {
 #[derive(Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct Snapshot {
-    #[serde(deserialize_with = "nul")]
+    #[serde(deserialize_with = "message_flags")]
     pub flags: u32,
     #[serde(deserialize_with = "nul")]
     pub content: String,
@@ -484,6 +502,7 @@ pub struct Message {
     /// The thread started from it. Kept with the channels, not here.
     #[serde(deserialize_with = "nul")]
     pub thread: Option<Box<Channel>>,
+    #[serde(deserialize_with = "nul")]
     pub message_snapshots: Vec<Snapshot>,
     pub call: Option<Call>,
     #[serde(deserialize_with = "nul")]
@@ -491,17 +510,38 @@ pub struct Message {
     pub poll: Option<Box<crate::polls::Poll>>,
 }
 
-fn patch_flags<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+fn optional_u32<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
     Ok(Option::<Snow>::deserialize(d)?.and_then(|s| s.0.try_into().ok()))
 }
 
 fn message_flags<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
-    Ok(patch_flags(d)?.unwrap_or_default())
+    Ok(optional_u32(d)?.unwrap_or_default())
 }
 
 pub const SUPPRESS_EMBEDS: u32 = 1 << 2;
 
 impl Message {
+    pub fn source_deleted(&self) -> bool {
+        const COPY: u32 = 1 << 1;
+        const DELETED: u32 = 1 << 3;
+        self.flags & (COPY | DELETED) == (COPY | DELETED)
+    }
+
+    pub fn displayed(&self) -> &str {
+        if self.source_deleted() {
+            "[Original message deleted]"
+        } else {
+            &self.content
+        }
+    }
+
+    pub fn editable(&self) -> bool {
+        matches!(self.kind, 0 | 19)
+            && self.poll.is_none()
+            && self.message_snapshots.is_empty()
+            && !self.source_deleted()
+    }
+
     pub fn previews_hidden(&self) -> bool {
         self.flags & SUPPRESS_EMBEDS != 0
     }
@@ -557,7 +597,7 @@ pub struct MessagePatch {
     pub attachments: Option<Vec<Attachment>>,
     pub mentions: Option<Vec<User>>,
     pub pinned: Option<bool>,
-    #[serde(deserialize_with = "patch_flags")]
+    #[serde(deserialize_with = "optional_u32")]
     pub flags: Option<u32>,
     pub call: Option<Call>,
     pub thread: Option<Box<Channel>>,
@@ -610,6 +650,10 @@ pub struct Settings {
     /// Servers whose members can't start a direct message.
     #[serde(deserialize_with = "ids")]
     pub restricted_guilds: Vec<Id>,
+    #[serde(deserialize_with = "ids")]
+    pub bot_restricted_guilds: Vec<Id>,
+    #[serde(deserialize_with = "crate::reply::flags")]
+    pub group_dm_add_permission_flags: Option<u8>,
     /// Sites that open without a question.
     #[serde(deserialize_with = "nul")]
     pub trusted_domains: Vec<String>,
@@ -620,11 +664,11 @@ pub struct Settings {
 pub struct Override {
     pub muted: bool,
     /// Which messages light it up: 0 all, 1 mentions, 2 none, 3 inherit.
-    #[serde(deserialize_with = "nul")]
+    #[serde(deserialize_with = "crate::notify::level")]
     pub unread_badges: Option<i32>,
     #[serde(deserialize_with = "nul")]
     pub mute_config: Muting,
-    #[serde(deserialize_with = "nul")]
+    #[serde(deserialize_with = "crate::notify::level")]
     pub message_notifications: Option<i32>,
     /// What else Fluxer keeps here, to be sent back as it is.
     #[serde(flatten)]
@@ -638,7 +682,7 @@ pub struct Muting {
     #[serde(deserialize_with = "nul")]
     pub end_time: String,
     /// The length that was chosen, in milliseconds.
-    #[serde(deserialize_with = "nul")]
+    #[serde(deserialize_with = "crate::notify::duration")]
     pub selected_time_window: i64,
 }
 impl Muting {
@@ -653,6 +697,7 @@ impl Muting {
 pub struct GuildSettings {
     #[serde(deserialize_with = "oid")]
     pub guild_id: Id,
+    #[serde(default = "crate::notify::inherit", deserialize_with = "crate::notify::guild_level")]
     pub message_notifications: i32,
     pub muted: bool,
     #[serde(deserialize_with = "nul")]
@@ -661,6 +706,8 @@ pub struct GuildSettings {
     pub suppress_roles: bool,
     pub mobile_push: Option<bool>,
     #[serde(deserialize_with = "nul")]
+    pub hide_muted_channels: bool,
+    #[serde(deserialize_with = "crate::notify::level")]
     pub unread_badges: Option<i32>,
     #[serde(deserialize_with = "nul")]
     pub channel_overrides: HashMap<String, Override>,
@@ -698,6 +745,7 @@ pub struct Ready {
     pub user: User,
     pub guilds: Vec<GuildIn>,
     pub private_channels: Vec<Channel>,
+    pub pinned_dms: crate::direct::Pins,
     pub relationships: Vec<Relationship>,
     #[serde(deserialize_with = "nul")]
     pub presences: Vec<Here>,
@@ -729,6 +777,8 @@ pub struct VoiceState {
     pub self_mute: bool,
     pub self_deaf: bool,
     pub self_stream: bool,
+    #[serde(deserialize_with = "nul")]
+    pub viewer_stream_keys: Vec<String>,
     #[serde(deserialize_with = "nul")]
     pub self_video: bool,
     /// These two together say what someone does in a stage, see `part`.
@@ -955,6 +1005,12 @@ impl CustomStatus {
 #[serde(default)]
 pub struct Account {
     #[serde(flatten)]
+    pub zone: crate::me::zone::Zone,
+    #[serde(deserialize_with = "nul")]
+    pub account_limited: bool,
+    #[serde(deserialize_with = "nul")]
+    pub account_tier: String,
+    #[serde(flatten)]
     pub user: User,
     #[serde(flatten)]
     pub profile: ProfileData,
@@ -1088,6 +1144,10 @@ pub struct ThreadPerson {
 
 #[derive(Default)]
 pub struct Guild {
+    pub member_dms_disabled: bool,
+    pub features: Vec<String>,
+    pub warning: u64,
+    pub announcements_off: bool,
     pub nsfw: bool,
     pub id: Id,
     pub owner: Id,

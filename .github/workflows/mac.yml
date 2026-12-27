@@ -16,6 +16,7 @@ on:
       - src/keys.rs
       - src/os/**
       - src/voice/**
+      - src/updates.rs
       - src/window.rs
       - tests/mac_app.sh
       - tests/tour.py
@@ -83,13 +84,16 @@ jobs:
           ditto -x -k dist/*.zip unpacked
           "$RUNNER_TEMP/py/bin/python" tests/tour.py --bin unpacked/nyxr.app/Contents/MacOS/nyxr --out shots --jobs 4 --skip updates
       - name: Open its window
+        timeout-minutes: 3
         if: ${{ !cancelled() }}
         run: PATH="$RUNNER_TEMP/py/bin:$PATH" tests/mac_app.sh unpacked/nyxr.app shots
       - name: Test
+        timeout-minutes: 30
         if: ${{ !cancelled() }}
         run: |
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
+          NYXR_MAC_ZIP="$(echo dist/*.zip)" cargo test --locked -- --ignored replace_a_packed_mac_app
           cargo build --locked
           # Calls need the opus inside the app.
           ditto unpacked/nyxr.app debug.app
@@ -97,6 +101,7 @@ jobs:
           codesign --force --sign - debug.app
           "$RUNNER_TEMP/py/bin/python" tests/tour.py --only updates --bin debug.app/Contents/MacOS/nyxr
       - name: Sound and notifications
+        timeout-minutes: 15
         if: ${{ !cancelled() }}
         run: |
           brew install --cask blackhole-2ch

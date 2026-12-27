@@ -17,6 +17,7 @@ mod compose;
 mod counts;
 mod denoise;
 mod devices;
+mod direct;
 #[cfg(target_os = "linux")]
 mod dnd;
 mod echo;
@@ -26,6 +27,7 @@ mod folders;
 mod format;
 mod forward;
 mod friends;
+mod gift;
 mod group;
 mod haul;
 mod here;
@@ -47,6 +49,7 @@ mod mention;
 mod model;
 mod modview;
 mod motion;
+mod moving;
 mod net;
 mod notes;
 mod notify;
@@ -64,12 +67,15 @@ mod script;
 mod server;
 mod shorthand;
 mod slash;
+mod snippet;
 mod sounds;
 mod stage;
 mod stickers;
 mod streamer;
+mod switcher;
 mod syntax;
 mod system;
+mod tabs;
 mod talk;
 mod text;
 mod theme;
@@ -102,19 +108,8 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-const WEEKDAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-pub fn clock(secs: i64) -> String {
-    let l = local(secs);
-    format!("{:02}:{:02}", l.1, l.2)
-}
-/// The time of day of a moment that is already shifted to its time zone.
-pub fn utc_clock(secs: i64) -> String {
-    let m = secs.rem_euclid(86400) / 60;
-    format!("{:02}:{:02}", m / 60, m % 60)
 }
 pub fn date(secs: i64) -> String {
     let l = local(secs);
@@ -128,24 +123,6 @@ pub fn day_name(secs: i64) -> String {
         _ => date(secs),
     }
 }
-/// A short moment: the time today, the day otherwise.
-pub fn when(secs: i64) -> String {
-    match day_name(secs).as_str() {
-        "today" => clock(secs),
-        d => d.into(),
-    }
-}
-pub fn full_time(secs: i64) -> String {
-    let l = local(secs);
-    format!("{} {} {}, {:02}:{:02}", l.3, MONTHS[l.4], l.5, l.1, l.2)
-}
-/// The same with the day of the week and seconds.
-pub fn exact_time(secs: i64) -> String {
-    // The first day of 1970 was a Thursday.
-    let day = WEEKDAYS[(local(secs).0 + 4).rem_euclid(7) as usize];
-    format!("{day}, {}:{:02}", full_time(secs), secs.rem_euclid(60))
-}
-
 fn web(u: &str) -> bool {
     u.starts_with("https://") || u.starts_with("http://")
 }
@@ -187,10 +164,15 @@ fn main() {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None => window::run(),
+        None => window::run(String::new(), false),
+        Some("--login") if args.len() == 1 => window::run(String::new(), true),
+        Some(url) if args.len() == 1 && os::instance::link(url) => window::run(url.into(), false),
         Some("--script") if args.len() == 2 => script::run(&args[1]),
         Some("--formats") => println!("{}", voice::look().iter().map(|c| c.name()).collect::<Vec<_>>().join(" ")),
         Some("--version") => println!("nyxr {}", env!("CARGO_PKG_VERSION")),
-        _ => println!("Usage: nyxr [--version]\n\nSettings and themes live in {}", config_dir().display()),
+        _ => println!(
+            "Usage: nyxr [--version | fluxer://channels/...]\n\nSettings and themes live in {}",
+            config_dir().display()
+        ),
     }
 }

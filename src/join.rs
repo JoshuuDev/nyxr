@@ -10,6 +10,9 @@ use crate::view::Face;
 use serde::Deserialize;
 use serde_json::json;
 
+mod discover;
+use discover::{Field, Filter, Sort};
+
 const PAGE: usize = 24;
 /// Fluxer shows at most this many cards under one message.
 const MOST: usize = 10;
@@ -24,6 +27,10 @@ pub enum Do {
     Create,
     Search,
     Categories,
+    Filter(Field),
+    Sort(Sort),
+    Language(String),
+    Tag(String),
     Category(Option<Id>),
     More,
     JoinListed(Id),
@@ -48,6 +55,7 @@ pub struct Panel {
     find: String,
     /// Zero is a category, so only None means all of them.
     category: Option<Id>,
+    filter: Filter,
     categories: Vec<Category>,
     loading_categories: bool,
     query: String,
@@ -133,6 +141,10 @@ pub struct Found {
     member_count: u32,
     #[serde(deserialize_with = "nul")]
     online_count: u32,
+    #[serde(deserialize_with = "nul")]
+    primary_language: String,
+    #[serde(deserialize_with = "nul")]
+    custom_tags: Vec<String>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -268,6 +280,17 @@ impl App {
                 p.category = id;
                 self.browse(false);
             }
+            Do::Filter(field) => self.discover_menu(field),
+            Do::Sort(_) | Do::Language(_) | Do::Tag(_) => {
+                let Some(p) = self.panel_mut() else { return };
+                match d {
+                    Do::Sort(sort) => p.filter.sort = sort,
+                    Do::Language(s) => p.filter.language = s,
+                    Do::Tag(s) => p.filter.tag = s,
+                    _ => unreachable!(),
+                }
+                return self.browse(false);
+            }
             Do::More => return self.browse(true),
             Do::JoinListed(g) => {
                 if self.d.guild(g).is_some() {
@@ -302,10 +325,10 @@ impl App {
     /// The cards a message needs.
     pub fn invite_codes(&self, m: &Message) -> Vec<String> {
         // Most messages have no link at all, and streamer mode hides invites.
-        if self.cfg.streamer || m.previews_hidden() || !m.content.contains("://") {
+        if self.cfg.streamer || !self.cfg.display.previews || m.previews_hidden() || !m.displayed().contains("://") {
             return Vec::new();
         }
-        codes(&m.content, &self.invite_bases())
+        codes(m.displayed(), &self.invite_bases())
     }
 
     /// Looks an invite up, once.
@@ -421,6 +444,7 @@ impl App {
         if let Some(id) = p.category {
             path += &format!("&category={id}");
         }
+        path += &p.filter.query();
         if !more {
             p.query = p.find.trim().into();
             p.total = 0;
@@ -573,7 +597,7 @@ impl App {
         let (hint, label, act) = match p.tab {
             Tab::Join => ("Invite link or code", "Preview", Do::Preview),
             Tab::Create => ("Server name", "Create", Do::Create),
-            Tab::Discover => ("Search public servers", "Search", Do::Search),
+            Tab::Discover => ("Public servers", "Search", Do::Search),
         };
         area.y += gap;
         area.h -= gap;
@@ -621,7 +645,10 @@ impl App {
                 }
             }
             Tab::Create => {}
-            Tab::Discover => self.listed_view(cv, area, p),
+            Tab::Discover => {
+                self.discover_bar(cv, &mut area, p);
+                self.listed_view(cv, area, p);
+            }
         }
     }
 
@@ -655,7 +682,13 @@ impl App {
             let about = g.description.replace('\n', " ");
             let (mid, up) = (r.y + rh / 2, if about.trim().is_empty() { 0 } else { rh / 6 });
             let used = self.txt(cv, &g.name, x, mid - up, room, Face::Name, c.bright);
-            let sub = counts(g.online_count, g.member_count);
+            let mut sub = counts(g.online_count, g.member_count);
+            if !g.primary_language.is_empty() {
+                sub += &format!("   {}", g.primary_language);
+            }
+            if !g.custom_tags.is_empty() {
+                sub += &format!("   {}", g.custom_tags.join(", "));
+            }
             self.txt(cv, &sub, x + used + pad, mid - up, room - used - pad, Face::Small, c.muted);
             self.txt(cv, &about, x, mid + up, room, Face::Small, c.muted);
             let at = Rect::new(r.right() - bw, r.y + (rh - self.px(32.0)) / 2, bw, self.px(32.0));

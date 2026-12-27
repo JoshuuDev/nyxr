@@ -13,28 +13,40 @@ use crate::view::Face;
 use cosmic_text::{Action, Attrs, Buffer, Edit, Editor, Family, Metrics, Motion, Shaping, Wrap};
 use serde_json::{json, Value};
 
+pub mod apps;
+pub mod badges;
+pub mod connections;
+mod privacy;
 mod status;
+pub mod zone;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Page {
     Profile,
     Status,
     Look,
+    Chat,
     Alerts,
+    Desktop,
     Voice,
     Keys,
     Privacy,
     Account,
+    Apps,
+    ProfileBadges,
+    Connections,
     About,
     /// The own profile in one server.
     Here(Id),
 }
 
-const PAGES: [(&str, Page); 9] = [
+pub(crate) const PAGES: [(&str, Page); 11] = [
     ("Profile", Page::Profile),
     ("Status", Page::Status),
     ("Look", Page::Look),
+    ("Chat", Page::Chat),
     ("Notifications", Page::Alerts),
+    ("Desktop", Page::Desktop),
     ("Voice", Page::Voice),
     ("Keys", Page::Keys),
     ("Privacy", Page::Privacy),
@@ -45,14 +57,24 @@ const PAGES: [(&str, Page); 9] = [
 /// Switches that only matter on this computer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Flip {
+    Chat(crate::view::display::Change),
     Animate,
     Notify,
+    AppBadge,
+    Tray,
+    CloseToTray,
+    Autostart,
+    StartHidden,
+    #[cfg(windows)]
+    RegisterLinks,
     Preview,
     Clean,
     Echo,
+    Lift,
     Icons,
+    TabBar,
     QuickReactions,
-    Smooth,
+    Reduce(crate::motion::Reduce),
     Streamer,
     Push,
     CallSounds,
@@ -81,6 +103,7 @@ pub struct Form {
     /// Where the text of each field is on screen.
     at: [Rect; 4],
     on: usize,
+    reveal: bool,
     /// What was sent and isn't answered yet.
     sent: Option<[String; 4]>,
     /// The server this is the profile for, or 0 for everywhere.
@@ -133,6 +156,7 @@ impl Form {
     pub fn insert(&mut self, s: &str) {
         let s = if self.on == BIO { s.to_string() } else { s.replace('\n', " ") };
         self.eds[self.on].insert_string(&s, None);
+        self.reveal = true;
     }
 }
 
@@ -158,7 +182,18 @@ impl App {
             ed
         });
         let base = was.clone();
-        Form { was, eds, at: Default::default(), on: 0, sent: None, guild: 0, base, may: [true; 4], banner: true }
+        Form {
+            was,
+            eds,
+            at: Default::default(),
+            on: 0,
+            reveal: false,
+            sent: None,
+            guild: 0,
+            base,
+            may: [true; 4],
+            banner: true,
+        }
     }
 
     /// The same form, with other values in it.
@@ -231,12 +266,25 @@ impl App {
         self.under = None;
         self.binding = None;
         let fresh = !matches!(self.popup, Some(Popup::Settings { .. }));
-        self.popup = Some(Popup::Settings { page, scroll: 0.0 });
+        self.gallery = None;
+        self.popup = Some(Popup::Settings { page, scroll: 0.0, q: String::new() });
         if fresh && !self.edits.as_ref().is_some_and(|f| f.changed()) {
             self.edits = None;
         }
         if page == Page::Voice {
             self.find_devices();
+        }
+        self.profile_badges = None;
+        if page == Page::ProfileBadges {
+            self.profile_badges(None);
+        }
+        self.connections = None;
+        if page == Page::Connections && !self.cfg.streamer && self.d.me.claimed != Some(false) {
+            self.fetch_connections();
+        }
+        self.grants = None;
+        if page == Page::Apps && !self.cfg.streamer {
+            self.fetch_apps();
         }
         if page == Page::Account {
             self.devices = None;
@@ -350,6 +398,7 @@ impl App {
 
     pub fn flip(&mut self, f: Flip) {
         match f {
+            Flip::Chat(change) => self.chat_change(change),
             Flip::Animate => {
                 self.cfg.animate = !self.cfg.animate;
                 self.imgs.clear();
@@ -357,15 +406,56 @@ impl App {
             }
             Flip::AutoUpdate => self.toggle_updates(),
             Flip::Notify => self.cfg.notify = !self.cfg.notify,
+            Flip::AppBadge => self.cfg.app_badge = !self.cfg.app_badge,
+            Flip::Tray => self.cfg.tray = !self.cfg.tray,
+            Flip::CloseToTray => self.cfg.close_to_tray = !self.cfg.close_to_tray,
+            Flip::Autostart => {
+                let on = !self.cfg.autostart;
+                if !self.headless && crate::os::startup::set(on).is_err() {
+                    return self.say("Couldn't change login startup. Check your account permissions.");
+                }
+                self.cfg.autostart = on;
+            }
+            Flip::StartHidden => self.cfg.start_hidden = !self.cfg.start_hidden,
+            #[cfg(windows)]
+            Flip::RegisterLinks => {
+                if self.headless {
+                    return;
+                }
+                return self.say(if crate::os::instance::register().is_ok() {
+                    "Choose nyxr for FLUXER in Windows Settings under Default apps."
+                } else {
+                    "Couldn't register nyxr. Check your account permissions."
+                });
+            }
             Flip::Preview => self.cfg.preview = !self.cfg.preview,
             Flip::Clean => self.set_clean(),
             Flip::Echo => self.set_echo(),
+            Flip::Lift => {
+                self.cfg.lift = !self.cfg.lift;
+                self.set_playback();
+            }
             Flip::Icons => self.cfg.icons = !self.cfg.icons,
+            Flip::TabBar => self.cfg.tab_bar = !self.cfg.tab_bar,
             Flip::QuickReactions => self.cfg.quick_reactions = !self.cfg.quick_reactions,
-            Flip::Smooth => self.cfg.smooth = !self.cfg.smooth,
+            Flip::Reduce(choice) => self.set_motion(choice),
             Flip::Streamer => {
                 self.cfg.streamer = !self.cfg.streamer;
+                self.d.streamer = self.cfg.streamer;
+                if self.cfg.streamer {
+                    // A menu can still contain an app, account or invite name from before the shortcut.
+                    if matches!(self.popup, Some(Popup::Menu { .. })) {
+                        self.act(Act::Close);
+                    }
+                    self.motion.forget_popup();
+                } else if let Some(Popup::Settings { page, .. }) = self.popup {
+                    // These pages skip their requests while hidden.
+                    if matches!(page, Page::Apps | Page::Connections | Page::ProfileBadges) {
+                        self.open_settings(page);
+                    }
+                }
                 self.offer();
+                self.all();
                 self.lay.clear();
             }
             Flip::Push => self.set_push(),
@@ -379,6 +469,7 @@ impl App {
 
     pub fn form_key(&mut self, e: KeyIn) {
         let Some(f) = self.edits.as_mut() else { return };
+        f.reveal = true;
         match e.k {
             K::Tab => {
                 f.on = f.step(if e.shift { 3 } else { 1 });
@@ -456,7 +547,7 @@ impl App {
         }
     }
 
-    fn listing(&self, page: Page) -> Listing {
+    fn listing(&self, page: Page, q: &str) -> Listing {
         let head = |s: &str| Line { text: s.into(), head: true, ..Default::default() };
         let switch =
             |s: &str, on: bool, act: Act| Line { text: s.into(), on: Some(on), main: Some(act), ..Default::default() };
@@ -465,23 +556,29 @@ impl App {
         let mut note = String::new();
         match page {
             Page::Profile | Page::Here(_) => {}
-            Page::Keys => return self.key_lines(),
+            Page::Chat => return self.cfg.display.listing(self.size.0 < self.px(500.0)),
+            Page::Keys => return self.key_lines(q),
             Page::Status => v = self.status_lines(),
             Page::Look => {
-                v.extend(self.theme_lines());
-                v.push(head("Buttons"));
+                v.push(head("Buttons and pictures"));
                 v.push(switch("Icons instead of words", self.cfg.icons, Act::Flip(Flip::Icons)));
+                v.push(switch("Always show channel tabs", self.cfg.tab_bar, Act::Flip(Flip::TabBar)));
                 v.push(switch(
                     "Quick reactions on messages",
                     self.cfg.quick_reactions,
                     Act::Flip(Flip::QuickReactions),
                 ));
-                v.push(head("Profile pictures"));
-                for (name, f) in
-                    [("As the theme has them", Faces::Theme), ("Round", Faces::Round), ("Square", Faces::Square)]
-                {
-                    v.push(switch(name, self.cfg.faces == f, Act::Faces(f)));
+                let shapes = [("Theme", Faces::Theme), ("Round", Faces::Round), ("Square", Faces::Square)];
+                let chosen = self.cfg.faces as usize;
+                let mut pictures = Line { text: "Profile pictures".into(), ..Default::default() };
+                if self.size.0 < self.px(400.0) {
+                    let menu = shapes.map(|(s, f)| (s.into(), Act::Faces(f))).into();
+                    pictures.acts.push((shapes[chosen].0, Act::More(menu)));
+                } else {
+                    pictures.acts = shapes.map(|(s, f)| (s, Act::Faces(f))).into();
+                    pictures.chosen = Some(chosen);
                 }
+                v.push(pictures);
                 v.push(head("Size"));
                 for (what, _) in SIZES {
                     let text = match what {
@@ -502,13 +599,44 @@ impl App {
                     });
                 }
                 v.push(head("Movement"));
-                v.push(switch("Glide instead of jumping", self.cfg.smooth, Act::Flip(Flip::Smooth)));
+                use crate::motion::Reduce;
+                let reduce = |v| Act::Flip(Flip::Reduce(v));
+                v.push(Line {
+                    text: "Reduce motion".into(),
+                    acts: vec![
+                        ("As the system", reduce(Reduce::System)),
+                        ("On", reduce(Reduce::On)),
+                        ("Off", reduce(Reduce::Off)),
+                    ],
+                    chosen: Some(self.cfg.reduce as usize),
+                    ..Default::default()
+                });
                 v.push(switch("Play GIFs, stickers and moving emoji", self.cfg.animate, Act::Flip(Flip::Animate)));
+            }
+            Page::Desktop => {
+                v.push(head("Window"));
+                v.push(switch("Show a tray icon", self.cfg.tray, Act::Flip(Flip::Tray)));
+                if self.cfg.tray {
+                    v.push(switch("Close to the tray", self.cfg.close_to_tray, Act::Flip(Flip::CloseToTray)));
+                    note = "Without a tray, closing the window quits nyxr.".into();
+                }
+                #[cfg(windows)]
+                v.push(Line {
+                    text: "Fluxer links".into(),
+                    acts: vec![("Register nyxr", Act::Flip(Flip::RegisterLinks))],
+                    ..Default::default()
+                });
+                v.push(head("Login"));
+                v.push(switch("Start nyxr when I sign in", self.cfg.autostart, Act::Flip(Flip::Autostart)));
+                if self.cfg.autostart && self.cfg.tray {
+                    v.push(switch("Start in the tray", self.cfg.start_hidden, Act::Flip(Flip::StartHidden)));
+                }
             }
             Page::Alerts => {
                 v.push(head("On this computer"));
                 v.push(switch("Show notifications", self.cfg.notify, Act::Flip(Flip::Notify)));
                 v.push(switch("Show what the message says", self.cfg.preview, Act::Flip(Flip::Preview)));
+                v.push(switch("Show unread count on the app icon", self.cfg.app_badge, Act::Flip(Flip::AppBadge)));
                 if s.status == "dnd" {
                     note = "You are set to Do not disturb, so nothing is shown.".into();
                 }
@@ -552,6 +680,9 @@ impl App {
                 }
                 v.push(switch("Keep the sound of my speakers out of it", self.cfg.echo, Act::Flip(Flip::Echo)));
                 v.extend(self.talk_rows());
+                v.push(head("What you hear"));
+                v.push(Line { text: "Call volume".into(), slide: Some(crate::talk::OUTPUT), ..Default::default() });
+                v.push(switch("Make quiet voices louder", self.cfg.lift, Act::Flip(Flip::Lift)));
                 for (title, mic, now) in [("Microphone", true, &self.cfg.mic), ("Speakers", false, &self.cfg.out)] {
                     v.push(head(title));
                     let device = |id: &str, name: &str| {
@@ -568,13 +699,13 @@ impl App {
                 }
             }
             Page::Privacy => {
-                v.push(head("On this computer"));
-                let text = "Streamer mode: hide my details, notes and invite links, and stay quiet";
+                v.push(head("Streamer mode on this computer"));
+                let text = "Hide details, notes and invite links. Mute alerts.";
                 v.push(switch(text, self.cfg.streamer, Act::Flip(Flip::Streamer)));
                 v.push(head("Who sees your whole profile"));
                 for (n, name) in [
                     (0, "Friends and everyone you share a server with"),
-                    (1, "Friends and people from shared servers of up to 200 people"),
+                    (1, "Friends and people in shared servers of up to 200"),
                     (2, "Only friends"),
                 ] {
                     v.push(switch(name, s.profile_privacy == n, self.set(json!({"profile_privacy": n}))));
@@ -588,16 +719,7 @@ impl App {
                     }
                     v.push(l);
                 }
-                v.push(head("Who can message you first, besides friends"));
-                for g in &self.d.guilds {
-                    let on = !s.restricted_guilds.contains(&g.id);
-                    let mut ids: Vec<Id> = s.restricted_guilds.iter().copied().filter(|x| *x != g.id).collect();
-                    if on {
-                        ids.push(g.id);
-                    }
-                    let ids: Vec<String> = ids.iter().map(Id::to_string).collect();
-                    v.push(switch(&format!("Members of {}", g.name), on, self.set(json!({"restricted_guilds": ids}))));
-                }
+                self.message_lines(&mut v);
                 for (name, key, off) in [
                     ("Members of servers you join later", "default_guilds_restricted", s.default_guilds_restricted),
                     (
@@ -606,10 +728,10 @@ impl App {
                         s.bot_default_guilds_restricted,
                     ),
                 ] {
-                    v.push(switch(name, off, self.set(json!({key: !off}))));
-                    let l = v.last_mut().unwrap();
-                    l.on = Some(!off);
+                    v.push(switch(name, !off, self.set(json!({key: !off}))));
                 }
+                let blocked = Act::Friends(crate::friends::Circle::Blocked);
+                return (note, vec![("Blocked people", blocked)], v);
             }
             Page::About => {
                 v.push(Line {
@@ -637,6 +759,9 @@ impl App {
                     v.push(line);
                 }
             }
+            Page::Apps => return self.apps_listing(),
+            Page::ProfileBadges => return self.badge_listing(),
+            Page::Connections => return self.connections_listing(),
             Page::Account => {
                 let id = self.d.me.id.to_string();
                 let web = self.net.http.web.clone();
@@ -653,17 +778,28 @@ impl App {
                     ..Default::default()
                 });
                 v.push(Line {
-                    text: "Username, email, password and two-step sign-in".into(),
-                    sub: "on the website".into(),
+                    text: "Name, email, password, two-step login".into(),
                     acts: vec![("Open Fluxer", Act::Url(web))],
                     ..Default::default()
                 });
-                v.extend(self.device_lines());
+                v.push(Line {
+                    text: "Authorized apps".into(),
+                    acts: vec![("Manage", Act::Settings(Page::Apps))],
+                    ..Default::default()
+                });
+                if self.d.me.claimed != Some(false) {
+                    v.push(Line {
+                        text: "Linked accounts".into(),
+                        acts: vec![("Manage", Act::Settings(Page::Connections))],
+                        ..Default::default()
+                    });
+                }
                 v.push(Line {
                     text: "This device".into(),
                     acts: vec![("Sign out", Act::AskLogout)],
                     ..Default::default()
                 });
+                v.extend(self.device_lines());
             }
         }
         (note, vec![], v)
@@ -671,12 +807,25 @@ impl App {
 
     // ---- drawing ----
 
-    pub fn settings_view(&mut self, cv: &mut Canvas, page: Page, scroll: f32) -> f32 {
-        let on = |p| p == page || p == Page::Profile && matches!(page, Page::Here(_));
+    pub fn settings_view(&mut self, cv: &mut Canvas, page: Page, scroll: f32, q: &str) -> f32 {
+        let on = |p| {
+            p == page
+                || p == Page::Profile && matches!(page, Page::Here(_) | Page::ProfileBadges)
+                || p == Page::Account && matches!(page, Page::Apps | Page::Connections)
+        };
         let tabs = PAGES.iter().map(|&(s, p)| (s, Act::Settings(p), on(p))).collect();
-        let area = self.shell(cv, "Settings", tabs);
+        let mut area = self.shell(cv, "Settings", tabs);
+        if page == Page::Keys {
+            let h = self.px(34.0);
+            self.field(cv, Rect { h, ..area }, q, "Find an action or key");
+            let top = h + self.px(8.0);
+            area.y += top;
+            area.h -= top;
+        }
         if !matches!(page, Page::Profile | Page::Here(_)) {
-            let list = self.listing(page);
+            let area = if page == Page::Chat { self.chat_sample(cv, area) } else { area };
+            let list = self.listing(page, q);
+            let list = if page == Page::Look { self.look_list(area.w, list) } else { list };
             return self.rows_view(cv, area, list, scroll);
         }
         let c = self.theme.colors.clone();
@@ -693,7 +842,8 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let pad = self.px(14.0);
-        let foot = self.px(44.0);
+        let footer = f.sent.is_some() || f.changed();
+        let foot = if footer { self.px(44.0) } else { 0 };
         let view = Rect::new(area.x, area.y, area.w, area.h - foot);
         let card = self.px(300.0);
         let wide = area.w > card + self.px(320.0);
@@ -703,10 +853,20 @@ impl App {
         let (gap, label, inner) = (self.px(10.0), self.px(20.0), self.px(8.0));
         let bio_h = 6 * lh + 2 * inner;
         let one = lh + 2 * inner;
-        let pics = (1 + i32::from(f.banner)) * self.px(34.0) + gap;
+        let local = f.guild == 0 && !self.cfg.streamer && f.was.may_customize(&self.net.http);
+        let pics = (1 + i32::from(f.banner) + i32::from(local)) * self.px(34.0) + gap;
         let title = if f.guild == 0 { 0 } else { self.px(58.0) };
-        let fields = (0..4).filter(|i| f.may[*i]).map(|i| label + gap + if i == BIO { bio_h } else { one });
-        let total = title + pics + fields.sum::<i32>();
+        let mut total = title + pics;
+        let mut scroll = scroll;
+        for i in (0..4).filter(|i| f.may[*i]) {
+            let top = total;
+            total += label + gap + if i == BIO { bio_h } else { one };
+            // Typing can bring up Save over the very field being edited.
+            if f.reveal && f.on == i {
+                scroll = scroll.min(top as f32).max((total - view.h) as f32);
+            }
+        }
+        f.reveal = false;
         let scroll = scroll.min((total - view.h).max(0) as f32);
         let old = cv.push_clip(view);
         let mut y = view.y - scroll as i32;
@@ -721,22 +881,28 @@ impl App {
             self.txt(cv, hint, view.x, y + label / 2, fw, Face::Small, c.muted);
             y += self.px(24.0);
         }
-        for (name, which, has) in [
-            ("Picture", "avatar", !f.was.user.avatar.is_empty()),
-            ("Banner", "banner", !f.was.profile.banner.is_empty()),
-        ]
-        .into_iter()
-        .take(1 + usize::from(f.banner))
+        let avatar = !f.was.user.avatar.is_empty();
+        let banner = f.banner && !f.was.profile.banner.is_empty();
+        let bw = self.px(84.0).min(fw / 3);
+        let change = view.x + fw - if avatar || banner { 2 * bw } else { bw };
+        for (name, which, has) in
+            [("Picture", "avatar", avatar), ("Banner", "banner", banner)].into_iter().take(1 + usize::from(f.banner))
         {
             let h = self.px(30.0);
             self.txt(cv, name, view.x, y + h / 2, fw / 3, Face::Ui, c.text);
-            let (cw, rw) = (self.px(84.0), self.px(84.0));
-            let b = Rect::new(view.x + fw - cw - if has { rw } else { 0 }, y, cw, h);
+            let b = Rect::new(change, y, bw, h);
             self.button_in(cv, view, b, "Change", Act::Picture(which));
             if has {
                 let act = Act::NoPicture(which, false);
-                self.button_in(cv, view, Rect::new(b.right(), y, rw, h), "Remove", act);
+                self.button_in(cv, view, Rect::new(b.right(), y, bw, h), "Remove", act);
             }
+            y += self.px(34.0);
+        }
+        if local {
+            let b = Rect::new(view.x, y, self.px(140.0), self.px(30.0));
+            self.button_in(cv, view, b, "Local time", Act::Zone(zone::Action::Open));
+            let b = Rect::new(b.right(), y, self.px(100.0), b.h);
+            self.button_in(cv, view, b, "Badges", Act::Settings(Page::ProfileBadges));
             y += self.px(34.0);
         }
         y += gap;
@@ -776,9 +942,11 @@ impl App {
         let h = self.px(32.0);
         if f.sent.is_some() {
             self.txt(cv, "Saving", area.x, y + h / 2, fw, Face::Ui, c.muted);
-        } else if f.changed() {
-            self.txt(cv, "Not saved yet", area.x, y + h / 2, fw, Face::Ui, c.muted);
-            let w = self.px(90.0);
+        } else if footer {
+            let w = self.px(90.0).min(area.w / 2);
+            if area.w - 2 * w > self.tw("Not saved yet", Face::Ui) {
+                self.txt(cv, "Not saved yet", area.x, y + h / 2, area.w - 2 * w, Face::Ui, c.muted);
+            }
             self.button(cv, Rect::new(area.right() - w, y, w, h), "Save", Act::SaveProfile, true);
             self.button(cv, Rect::new(area.right() - 2 * w, y, w, h), "Undo", Act::UndoProfile, false);
         }
@@ -803,7 +971,7 @@ impl App {
         let name = Some((user.display().to_string(), f.guild));
         let profile = Profile { user, user_profile, guild_member_profile: there, ..Default::default() };
         let data = Some(Ok(Box::new(profile)));
-        let sheet = Sheet { user: self.d.me.id, at: (0, 0), full: false, tab: 0, scroll: 0.0, data };
+        let sheet = Sheet { user: self.d.me.id, at: (0, 0), full: false, tab: 0, scroll: 0.0, data, quick: None };
         self.preview_card(cv, r, &sheet, name);
     }
 
@@ -847,5 +1015,27 @@ mod tests {
         assert_eq!(CustomStatus::default().wire(), Value::Null);
         let s = CustomStatus { text: "out".into(), ..Default::default() };
         assert_eq!(s.wire(), json!({"text": "out", "expires_at": null, "emoji_id": null, "emoji_name": null}));
+    }
+
+    #[test]
+    fn account_instructions_fit_beside_their_actions() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.5);
+        a.headless = true;
+        a.resize(800, 600, 1.5);
+        a.connections = Some(Ok(vec![]));
+        for theme in ["wired", "print"] {
+            a.set_theme(theme);
+            let room = a.size.0 - 4 * a.px(crate::view::EDGE);
+            let (_, _, account) = a.listing(Page::Account, "");
+            let website = account.iter().find(|r| matches!(r.acts.first(), Some((_, Act::Url(_))))).unwrap();
+            let button = a.tw(website.acts[0].0, Face::Small) + a.px(24.0);
+            assert!(a.tw(&website.text, Face::Ui) + button <= room);
+            let (_, _, links) = a.listing(Page::Connections, "");
+            for line in links {
+                let font = if line.head { Face::Name } else { Face::Ui };
+                assert!(a.tw(&line.text, font) <= room);
+            }
+        }
     }
 }

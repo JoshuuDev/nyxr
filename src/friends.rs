@@ -25,6 +25,15 @@ impl Data {
         self.friends.get(&u).map_or(0, |r| r.kind)
     }
 
+    pub(crate) fn friend_nick(&self, user: Id) -> Option<&str> {
+        let r = self.friends.get(&user)?;
+        (!self.streamer && r.kind == FRIEND && !r.nickname.is_empty()).then_some(r.nickname.as_str())
+    }
+
+    pub(crate) fn direct_name<'a>(&'a self, user: &'a User) -> &'a str {
+        self.friend_nick(user.id).unwrap_or_else(|| user.display())
+    }
+
     pub fn blocked(&self, u: Id) -> bool {
         self.bond(u) == BLOCKED
     }
@@ -33,7 +42,18 @@ impl Data {
         matches!(self.here.get(&user).map(|p| p.status.as_str()), None | Some("" | "offline" | "invisible"))
     }
 
-    fn in_circle(&self, circle: Circle, query: &str) -> Vec<&Relationship> {
+    pub fn friend_status(&self, id: Id) -> Option<String> {
+        if self.streamer || self.bond(id) != FRIEND || self.offline(id) {
+            return None;
+        }
+        let status = self.here.get(&id)?.custom_status.as_ref()?;
+        if status.expires_at.as_deref().and_then(iso_secs).is_some_and(|t| t <= crate::now()) {
+            return None;
+        }
+        Some(status.label()).filter(|s| !s.is_empty())
+    }
+
+    pub fn in_circle(&self, circle: Circle, query: &str) -> Vec<&Relationship> {
         let q = query.trim().trim_start_matches('@').to_lowercase();
         let id = q.parse::<Id>().ok();
         let mut rows: Vec<_> = self
@@ -47,7 +67,7 @@ impl Data {
             })
             .filter(|r| {
                 q.is_empty()
-                    || r.nickname.to_lowercase().contains(&q)
+                    || !self.streamer && r.nickname.to_lowercase().contains(&q)
                     || Some(r.id) == id
                     || self.users.get(&r.id).is_some_and(|u| {
                         u.display().to_lowercase().contains(&q) || u.handle().to_lowercase().contains(&q)
@@ -89,16 +109,18 @@ impl App {
         let bot = self.d.users.get(&u).is_some_and(|x| x.bot);
         let mut v: Vec<(String, Act)> = match self.d.bond(u) {
             FRIEND => {
-                let nick = self.d.friends.get(&u).map(|r| r.nickname.clone()).unwrap_or_default();
-                let r = req("PATCH", path.clone(), json!({}), "");
-                let gone = req("DELETE", path.clone(), Value::Null, "");
-                vec![
-                    (
+                let mut items = Vec::new();
+                if !self.cfg.streamer {
+                    let nick = self.d.friend_nick(u).unwrap_or_default();
+                    let r = req("PATCH", path.clone(), json!({}), "");
+                    items.push((
                         "Friend nickname".into(),
-                        ask(format!("What you call {name}"), &nick, "Empty for none", "nickname", r),
-                    ),
-                    ("Remove friend".into(), sure(format!("Remove {name} from your friends"), gone)),
-                ]
+                        ask(format!("What you call {name}"), nick, "Empty for none", "nickname", r),
+                    ));
+                }
+                let gone = req("DELETE", path.clone(), Value::Null, "");
+                items.push(("Remove friend".into(), sure(format!("Remove {name} from your friends"), gone)));
+                items
             }
             BLOCKED => return vec![("Unblock".into(), act("DELETE", Value::Null, "Unblocked."))],
             ASKED_ME => vec![
@@ -144,28 +166,18 @@ impl App {
     }
 
     fn friend_lines(&self, circle: Circle, q: &str) -> Listing {
-        let status = |u: Id| self.d.here.get(&u).map_or("", |p| p.status.as_str());
         let rows: Vec<Line> = self
             .d
             .in_circle(circle, q)
             .into_iter()
             .map(|r| {
-                let mut sub = match r.kind {
-                    ASKED_ME => "wants to be your friend".to_string(),
-                    ASKED => "has not answered yet".into(),
-                    FRIEND if self.d.offline(r.id) => String::new(),
-                    FRIEND => match status(r.id) {
-                        "dnd" => "do not disturb",
-                        s => s,
-                    }
-                    .into(),
-                    _ => String::new(),
+                let handle = || self.d.users.get(&r.id).map(|u| self.handle_of(u)).unwrap_or_default();
+                let sub = match r.kind {
+                    ASKED_ME => format!("Received from {}", handle()),
+                    ASKED => format!("Sent to {}", handle()),
+                    FRIEND => self.d.friend_status(r.id).map(|s| self.veil(&s).into_owned()).unwrap_or_else(handle),
+                    _ => handle(),
                 };
-                if let Some(t) = self.d.here.get(&r.id).and_then(|p| p.custom_status.as_ref()) {
-                    if r.kind == FRIEND && !sub.is_empty() && !t.text.is_empty() {
-                        sub += &format!(", {}", t.text);
-                    }
-                }
                 let mut acts = Vec::new();
                 for (label, act) in self.bond_items(r.id) {
                     match label.as_str() {
@@ -178,18 +190,18 @@ impl App {
                         _ => {}
                     }
                 }
-                if r.kind == FRIEND {
+                if r.kind == FRIEND && self.can_message(r.id) {
                     acts.insert(0, ("Message", Act::Message(r.id)));
                 }
                 let col = (r.kind == FRIEND && self.d.offline(r.id)).then_some(self.theme.colors.muted);
                 let main = Some(Act::FullProfile(r.id));
-                Line { text: self.d.user_name(r.id, 0), sub, col, main, acts, ..Default::default() }
+                Line { text: self.d.user_name(r.id, 0), sub, col, main, acts, friend: Some(r.id), ..Default::default() }
             })
             .collect();
         let note = match (rows.is_empty(), circle) {
             (false, _) => "",
             _ if !q.trim().is_empty() => "Nobody matches.",
-            (_, Circle::Friends) => "Ask a friend for their name and tag, like mira#0042.",
+            (_, Circle::Friends) => "Use a name and tag like mira#0042.",
             (_, Circle::Online) => "No friends online.",
             (_, Circle::Requests) => "No open requests.",
             _ => "Nobody is blocked.",
@@ -202,9 +214,12 @@ impl App {
     pub fn friends_view(&mut self, cv: &mut Canvas, circle: Circle, q: &str, scroll: f32) -> f32 {
         let n = self.d.requests();
         let asks = if n > 0 { format!("Requests ({n})") } else { "Requests".into() };
+        let friends = self.d.friends.values().filter(|r| r.kind == FRIEND);
+        let all = format!("Friends ({})", friends.clone().count());
+        let online = format!("Online ({})", friends.filter(|r| !self.d.offline(r.id)).count());
         let tabs = [
-            ("Friends", Circle::Friends),
-            ("Online", Circle::Online),
+            (all.as_str(), Circle::Friends),
+            (online.as_str(), Circle::Online),
             (&asks, Circle::Requests),
             ("Blocked", Circle::Blocked),
         ]
@@ -241,6 +256,24 @@ mod tests {
         assert_eq!(d.in_circle(Circle::Online, "")[0].id, 1);
         assert_eq!(d.in_circle(Circle::Requests, "3")[0].id, 3);
         assert_eq!(d.in_circle(Circle::Blocked, "4")[0].id, 4);
+    }
+
+    #[test]
+    fn friend_status_hides_blocks_offline_and_expired_text() {
+        let mut d = Data::default();
+        d.friends.insert(1, Relationship { id: 1, kind: FRIEND, ..Default::default() });
+        let status = CustomStatus { text: "Reading".into(), ..Default::default() };
+        d.here.insert(1, Presence { status: "idle".into(), custom_status: Some(status) });
+        assert_eq!(d.friend_status(1).as_deref(), Some("Reading"));
+        d.friends.get_mut(&1).unwrap().kind = BLOCKED;
+        assert!(d.friend_status(1).is_none());
+        d.friends.get_mut(&1).unwrap().kind = FRIEND;
+        d.here.get_mut(&1).unwrap().status = "offline".into();
+        assert!(d.friend_status(1).is_none());
+        let p = d.here.get_mut(&1).unwrap();
+        p.status = "online".into();
+        p.custom_status.as_mut().unwrap().expires_at = Some("2023-01-01T10:00:00Z".into());
+        assert!(d.friend_status(1).is_none());
     }
 
     #[test]

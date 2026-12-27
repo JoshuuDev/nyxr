@@ -1309,7 +1309,7 @@ impl App {
                 let near = matches!(day.as_str(), "today" | "yesterday");
                 Some(format!(
                     "Last join Fluxer lists: {}",
-                    if near { format!("{day}, {}", crate::clock(t)) } else { day }
+                    if near { format!("{day}, {}", self.cfg.display.clock(t)) } else { day }
                 ))
             }
         }
@@ -1363,7 +1363,7 @@ impl App {
                     (e.about().or(author).unwrap_or(e.user_id), e.user_id, text, sub, col, e.id)
                 }
                 Row::Move(m) => {
-                    let (mut sub, mut col) = (crate::clock(m.at), c.muted);
+                    let (mut sub, mut col) = (self.cfg.display.clock(m.at), c.muted);
                     let made = unix_secs(m.who.id);
                     if self.mod_user(v, m.who.id).username.is_empty() {
                         nameless.push(m.who.id);
@@ -1533,7 +1533,7 @@ impl App {
         });
         roles.sort();
         if quiet > now {
-            self.pen_text(cv, &mut pen, &format!("Timed out until {}", crate::full_time(quiet)), c.danger);
+            self.pen_text(cv, &mut pen, &format!("Timed out until {}", self.cfg.display.full_time(quiet)), c.danger);
         }
         if !roles.is_empty() {
             pen.y += self.px(6.0);

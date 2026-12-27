@@ -7,6 +7,9 @@ use crate::model::{first_id, iso, iso_secs, Channel, Id, User};
 use crate::view::Face;
 use serde_json::{json, Value};
 
+mod tools;
+pub use tools::{Sort, Tool};
+
 /// Each filter, what it is about, and the field it fills. One with a second field
 /// can also leave out, with "-" before it.
 type Filter = (&'static str, &'static str, &'static str, &'static str);
@@ -86,7 +89,7 @@ fn filter(word: &str) -> Option<(bool, &'static Filter, String)> {
 }
 
 /// When a day begins and ends here, for a date or "today".
-fn day(s: &str) -> Option<(i64, i64)> {
+pub(crate) fn day(s: &str) -> Option<(i64, i64)> {
     let today = crate::local(crate::now()).0;
     let n = match s {
         "today" => today,

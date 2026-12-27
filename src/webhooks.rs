@@ -8,11 +8,15 @@ use crate::net::Ev;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod follow;
+
 pub const WEBHOOKS: u8 = 29;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Webhook {
+    #[serde(rename = "type", deserialize_with = "oid")]
+    kind: u64,
     #[serde(deserialize_with = "oid")]
     id: Id,
     #[serde(deserialize_with = "oid")]
@@ -68,12 +72,12 @@ impl App {
 
     /// Asks which picture to use, or offers to drop the one there is.
     pub fn hook_picture(&mut self, id: Id, choose: bool) {
-        let has = self.hooks().iter().any(|w| w.id == id && !w.avatar.is_empty());
-        if has && !choose {
+        let Some(hook) = self.hooks().iter().find(|w| w.id == id) else { return };
+        if !hook.avatar.is_empty() && !choose {
             let drop = req("PATCH", format!("/webhooks/{id}"), json!({"avatar": null}), "");
             let items = vec![
                 ("Choose a picture".into(), Act::HookPicture(id, true)),
-                ("Remove the picture".into(), Act::Do(Box::new(drop))),
+                ("Remove the picture".into(), sure(format!("Remove the picture from {}?", hook.name), drop)),
             ];
             return self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
         }
@@ -81,13 +85,17 @@ impl App {
             self.popup = self.under.take().map(|p| *p);
         }
         let Some(Popup::Admin(a)) = &mut self.popup else { return };
-        a.picking = id;
-        self.pick(false, |n, d| Ev::NewPicture("webhook", n, d));
+        self.nonce += 1;
+        let pick = self.nonce;
+        a.picking = pick;
+        self.pick(false, move |n, d| Ev::HookPicture(pick, id, n, d));
     }
 
-    pub fn hook_picked(&mut self, file: &str, data: &[u8]) {
+    pub fn hook_picked(&mut self, pick: u64, id: Id, file: &str, data: &[u8]) {
         let Some(Popup::Admin(a)) = self.popup.as_ref().filter(|p| p.stays()).or(self.under.as_deref()) else { return };
-        let id = a.picking;
+        if pick != a.picking || !self.hooks().iter().any(|w| w.id == id) {
+            return;
+        }
         match data_url(file, data) {
             Ok(i) => self.request(req("PATCH", format!("/webhooks/{id}"), json!({"avatar": i}), "Picture changed.")),
             Err(e) => self.say(e),
@@ -123,10 +131,13 @@ impl App {
                     sub += u.display();
                 }
                 let mut acts = Vec::new();
-                if !w.token.is_empty() {
+                if w.kind != 2 && !w.token.is_empty() {
                     acts.push(("Copy address", Act::HookCopy(w.id)));
                 }
-                if self.d.can_in(w.channel_id, WEBHOOKS) {
+                if w.kind == 2 && self.d.can_in(w.channel_id, WEBHOOKS) {
+                    let del = req("DELETE", path, Value::Null, "No longer following announcements.");
+                    acts.push(("Unfollow", sure(format!("Stop following {}", w.name), del)));
+                } else if self.d.can_in(w.channel_id, WEBHOOKS) {
                     let rename = req("PATCH", path.clone(), json!({}), "");
                     let title = format!("Rename {}", w.name);
                     let del = req("DELETE", path, Value::Null, "");

@@ -2,13 +2,21 @@
 //! files, also over a restart (Fluxer keeps the text so). A message that did not
 //! go out stays under the others until it is sent again or removed.
 
+mod emoji;
+mod history;
+mod length;
+mod lines;
+mod silent;
+pub use history::History;
+pub use silent::{silent_content, SUPPRESS_NOTIFICATIONS};
+
 use crate::app::{Act, App};
 use crate::attach::Waiting;
-use crate::canvas::{Canvas, Color, Rect};
+use crate::canvas::{Canvas, Rect};
 use crate::model::{Id, Message, MessagePatch};
 use crate::net::Ev;
 use crate::reply::Reply;
-use crate::upload::{Cancel, Source};
+use crate::upload::{Cancel, Destination, Source};
 use crate::view::Face;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -121,36 +129,23 @@ fn write_private(text: &str) -> std::io::Result<()> {
 
 /// Both POST and PATCH return the saved message. A broken response proves
 /// nothing about delivery. Keep the nonce in case the person tries again.
-fn receipt(data: Vec<u8>) -> Result<Box<Message>, String> {
+pub(crate) fn receipt(data: Vec<u8>) -> Result<Box<Message>, String> {
     serde_json::from_slice::<Box<Message>>(&data)
         .ok()
         .filter(|m| m.id != 0 && m.channel_id != 0 && m.author.id != 0)
         .ok_or_else(|| "No confirmation. Check the chat before retrying.".into())
 }
 
-/// From here on it is said how many more characters fit.
-const NEAR: i64 = 500;
-
-/// Characters as Fluxer counts them: most emoji are two.
-fn units(s: &str) -> i64 {
-    s.encode_utf16().count() as i64
-}
-
-/// Themes have a soft colour for danger, which is hard to tell from amber.
-const RED: Color = 0xfff0_4438;
-
-/// From the usual colour through amber to red, as less and less fits.
-fn warmth(left: i64, calm: Color) -> Color {
-    const AMBER: Color = 0xffe8_a33d;
-    let used = 1.0 - left.clamp(0, NEAR) as f32 / NEAR as f32;
-    if used < 0.5 {
-        crate::tint::mix(calm, AMBER, used * 2.0)
-    } else {
-        crate::tint::mix(AMBER, RED, used * 2.0 - 1.0)
-    }
-}
-
 impl App {
+    /// The open channel keeps its draft in the editor, all others in the map.
+    pub(crate) fn has_draft(&self, id: Id) -> bool {
+        if id == self.chan {
+            !self.ed_text.trim().is_empty() || self.reply.is_some() || self.editing.is_some() || !self.files.is_empty()
+        } else {
+            self.drafts.get(&id).is_some_and(|d| !d.is_empty())
+        }
+    }
+
     /// Puts what the composer holds away under `chan` and empties it.
     pub fn stash(&mut self, chan: Id) {
         let d = Draft {
@@ -176,8 +171,8 @@ impl App {
     /// so that a sent message can't come back.
     pub fn unstash(&mut self, chan: Id) {
         let d = self.drafts.remove(&chan).unwrap_or_default();
-        self.set_editor(&d.text);
         (self.picked, self.reply, self.editing) = (d.picked, d.reply, d.editing);
+        self.set_editor(&d.text);
         (self.files, self.aside) = (d.files, d.aside);
     }
 
@@ -197,8 +192,8 @@ impl App {
             return;
         }
         let a = self.aside.take().unwrap_or_default();
-        self.set_editor(&a.text);
         (self.picked, self.reply) = (a.picked, a.reply);
+        self.set_editor(&a.text);
     }
 
     /// Reads the drafts of an earlier run, once, and only this account's.
@@ -259,38 +254,9 @@ impl App {
 
     // ---- slow mode ----
 
-    /// How many more characters fit into the message, once that is worth saying.
-    pub fn room_left(&self) -> Option<i64> {
-        let left = self.d.max_message as i64 - units(&self.encode(&self.ed_text));
-        (left <= NEAR).then_some(left)
-    }
-
-    /// Whether Fluxer would refuse a message for its length. Says so.
-    pub fn too_long(&mut self, content: &str) -> bool {
-        let over = units(content) - self.d.max_message as i64;
-        if over > 0 {
-            let s = if over == 1 { "" } else { "s" };
-            self.say(format!("This is {over} character{s} too long to send."));
-        }
-        over > 0
-    }
-
     /// Whether there is more text than the message box shows at once.
     pub fn box_scrolls(&self) -> bool {
         self.area_ed.h > self.area_box.h
-    }
-
-    /// Says below the message box how many more characters fit, or how many are too many.
-    /// Returns where what stands beside it ends.
-    pub fn count_view(&mut self, cv: &mut Canvas, foot: Rect) -> i32 {
-        self.room_shown = self.room_left();
-        let right = foot.right() - self.px(4.0);
-        let Some(left) = self.room_shown else { return right };
-        let s = left.to_string();
-        let w = self.tw(&s, Face::Small);
-        let col = self.theme.readable(warmth(left, self.theme.colors.muted));
-        self.txt(cv, &s, right - w, foot.y + foot.h / 2, w + 1, Face::Small, col);
-        right - w - self.px(10.0)
     }
 
     /// Seconds until this person may write there again.
@@ -377,7 +343,7 @@ impl App {
             self.net.side(move |h| {
                 let tell = |pct| tx(Ev::Progress { nonce: nonce.clone(), pct });
                 let res = match cancel {
-                    Some(c) => crate::upload::send(h, channel, body, &files, &c, &tell),
+                    Some(c) => crate::upload::send(h, Destination::Chat(channel), body, &files, &c, &tell),
                     None => h.upload(&path, body, &files, &tell),
                 }
                 .and_then(receipt);
@@ -486,8 +452,8 @@ impl App {
             (_, true) => p.text,
             _ => format!("{}\n{now}", p.text),
         };
-        self.set_editor(&text);
         self.picked.extend(p.picked);
+        self.set_editor(&text);
         self.reply = p.reply.or(self.reply);
         let after = std::mem::take(&mut self.files);
         for (name, data) in Arc::unwrap_or_clone(p.files) {
@@ -575,30 +541,13 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{receipt, wait_text, warmth, NEAR, RED};
+    use super::{receipt, wait_text};
 
     #[test]
     fn a_success_status_alone_does_not_confirm_a_send() {
         for bad in ["", "false", "{}", r#"{"id":"4","channel_id":"3"}"#] {
             assert!(receipt(bad.into()).is_err());
         }
-    }
-
-    #[test]
-    fn the_count_warms_up_as_less_fits() {
-        let calm = 0xff80_80a0;
-        assert_eq!(warmth(NEAR, calm), calm);
-        assert_eq!((warmth(0, calm), warmth(-293, calm)), (RED, RED));
-        // Always a little redder than bluer than before, without a jump.
-        let warm = |left| {
-            let c = warmth(left, calm);
-            (c >> 16 & 255) as i32 - (c & 255) as i32
-        };
-        assert!(warm(400) > warm(500) && warm(300) > warm(400) && warm(250) > warm(300));
-        assert!((0..NEAR).all(|n| {
-            let (a, b) = (warmth(n, calm), warmth(n + 1, calm));
-            [16, 8, 0].iter().all(|s| (a >> s & 255).abs_diff(b >> s & 255) <= 2)
-        }));
     }
 
     #[test]

@@ -18,7 +18,37 @@ const PULL: f32 = 0.055;
 /// This near to where the middle button was pressed nothing scrolls, in points.
 const REST: f32 = 12.0;
 
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Reduce {
+    #[default]
+    System,
+    On,
+    Off,
+}
+
+impl Reduce {
+    pub fn load(t: &toml::Table) -> Self {
+        match t.get("reduce_motion").and_then(|v| v.as_str()) {
+            Some("on") => Self::On,
+            Some("off") => Self::Off,
+            // Older versions only saved whether gliding was enabled.
+            None if t.get("smooth").and_then(|v| v.as_bool()) == Some(false) => Self::On,
+            _ => Self::System,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
 pub struct Motion {
+    reduced: bool,
+    pending: bool,
     /// For scripts, where nothing moves unless asked to.
     pub test: bool,
     /// The screen asks for every picture, so each one it shows is a step. Without
@@ -63,6 +93,8 @@ pub struct Motion {
 impl Default for Motion {
     fn default() -> Motion {
         Motion {
+            reduced: false,
+            pending: false,
             test: false,
             paced: false,
             step: Duration::from_millis(8),
@@ -84,6 +116,32 @@ impl Default for Motion {
             filled: None,
             card: Rect::default(),
             bars: Vec::new(),
+        }
+    }
+}
+
+impl Motion {
+    /// Don't fade an old frame with private details over the new one.
+    pub(crate) fn forget_popup(&mut self) {
+        self.going = None;
+        self.covered = None;
+        self.panel = Rect::default();
+    }
+
+    /// A window can move between screens without being resized.
+    pub fn refresh(&mut self, rate: Option<u32>) {
+        if let Some(hz) = rate.filter(|hz| (30_000..=1_000_000).contains(hz)) {
+            self.step = Duration::from_secs_f64(1000.0 / f64::from(hz));
+        }
+    }
+
+    /// The slide mixes rows of the whole panel. A picture arriving during it
+    /// must not leave one patch at the final position.
+    pub fn damage(&self, clip: Rect) -> Rect {
+        if self.popup.is_some() && !clip.intersect(&self.panel).empty() {
+            clip.union(&self.panel)
+        } else {
+            clip
         }
     }
 }
@@ -132,7 +190,64 @@ fn lay_over(cv: &mut Canvas, r: &Rect, was: &[u32], a: u32) {
 
 impl App {
     pub fn moves(&self) -> bool {
-        self.cfg.smooth && (!self.headless || self.motion.test)
+        let reduced = match self.cfg.reduce {
+            Reduce::System => self.motion.reduced,
+            Reduce::On => true,
+            Reduce::Off => false,
+        };
+        !reduced && (!self.headless || self.motion.test)
+    }
+
+    /// Check at startup and on return to the window. Never wait for the desktop.
+    pub fn ask_motion(&mut self) {
+        if self.headless || self.cfg.reduce != Reduce::System || self.motion.pending {
+            return;
+        }
+        let tx = self.net.tx.clone();
+        self.motion.pending = std::thread::Builder::new()
+            .name("motion".into())
+            .stack_size(crate::os::STACK)
+            .spawn(move || tx(crate::net::Ev::Reduced(crate::os::reduced_motion())))
+            .is_ok();
+    }
+
+    pub fn system_motion(&mut self, answer: Option<bool>) {
+        self.motion.pending = false;
+        if let Some(reduced) = answer {
+            self.motion.reduced = reduced;
+            if self.cfg.reduce == Reduce::System {
+                self.finish_motion();
+            }
+        }
+    }
+
+    pub fn set_motion(&mut self, choice: Reduce) {
+        self.cfg.reduce = choice;
+        self.ask_motion();
+        self.finish_motion();
+    }
+
+    /// Stop transitions in progress without interrupting manual scrolling.
+    fn finish_motion(&mut self) {
+        if self.moves() {
+            return;
+        }
+        let m = &mut self.motion;
+        m.wheel = 0.0;
+        m.rise = 0.0;
+        m.bars.clear();
+        m.chan = None;
+        m.popup = None;
+        m.going = None;
+        m.covered = None;
+        m.filled = None;
+        if let Some(w) = &mut self.watch {
+            w.changed = None;
+        }
+        if self.steer_speed() == 0.0 {
+            self.motion.at = None;
+        }
+        self.all();
     }
 
     pub(crate) fn move_on(&mut self) {
@@ -173,7 +288,7 @@ impl App {
 
     /// The middle button goes down: scrolling follows the pointer from here on.
     pub fn steer(&mut self) {
-        if !self.steer_end() && self.can_scroll() {
+        if !self.steer_end() && !self.tab_mouse(true) && self.can_scroll() {
             self.stop_wheel();
             self.motion.steer = Some(self.mouse);
             self.dirty = self.dirty.union(&self.steer_mark(self.mouse));
@@ -230,7 +345,9 @@ impl App {
     pub fn motion_step(&mut self, now: Instant) {
         let m = &mut self.motion;
         let secs = m.last.map_or(0.0, |l| (now - l).as_secs_f32()).min(0.05);
-        (m.last, m.at) = (Some(now), Some(now + m.step));
+        // A slightly late timer should not shift every frame after it.
+        let due = m.at.filter(|at| *at <= now && now - *at < m.step).unwrap_or(now);
+        (m.last, m.at) = (Some(now), Some(due + m.step));
         let mut busy = false;
         let d = part(m.wheel, secs);
         if d != 0.0 {
@@ -499,6 +616,29 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn updates_during_a_slide_keep_the_whole_popup_together() {
+        let panel = Rect::new(150, 100, 300, 240);
+        let patch = Rect::new(160, 120, 40, 40);
+        let beside = Rect::new(0, 0, 40, 40);
+        let mut m = Motion { panel, ..Default::default() };
+        assert_eq!(m.damage(patch), patch);
+        m.popup = Some(Instant::now());
+        assert_eq!(m.damage(patch), panel);
+        assert_eq!(m.damage(beside), beside);
+    }
+
+    #[test]
+    fn moving_to_a_faster_screen_changes_the_clock() {
+        let mut m = Motion::default();
+        m.refresh(Some(60_000));
+        assert_eq!(m.step, Duration::from_secs_f64(1.0 / 60.0));
+        m.refresh(Some(144_000));
+        m.refresh(None);
+        m.refresh(Some(0));
+        assert_eq!(m.step, Duration::from_secs_f64(1.0 / 144.0));
+    }
 
     #[test]
     fn a_way_is_gone_whole_and_soon() {

@@ -1,8 +1,8 @@
 //! The Mac: AppKit, and a few programs that every Mac has.
 
 use super::unix::{detach, dlopen, mpv_from, xdg};
-use crate::model::Id;
 use crate::net::{Clip, Ev, Tx};
+use crate::notify::Notice;
 use block2::{DynBlock, RcBlock};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
@@ -12,10 +12,16 @@ use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSModalResponse, NSModalResponseOK,
     NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSSavePanel,
 };
-use objc2_foundation::{NSBundle, NSDictionary, NSError, NSString, NSURL, NSUUID};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSBundle, NSDictionary, NSError, NSSet, NSString, NSURL,
+    NSUUID,
+};
 use objc2_user_notifications::{
-    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationPresentationOptions,
-    UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
+    UNAuthorizationOptions, UNMutableNotificationContent, UNNotification, UNNotificationAction,
+    UNNotificationActionOptions, UNNotificationCategory, UNNotificationCategoryOptions,
+    UNNotificationPresentationOptions, UNNotificationRequest, UNNotificationResponse, UNNotificationSound,
+    UNTextInputNotificationAction, UNTextInputNotificationResponse, UNUserNotificationCenter,
+    UNUserNotificationCenterDelegate,
 };
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -37,6 +43,12 @@ pub fn cache_dir() -> PathBuf {
 
 // ---- the desktop ----
 
+pub fn reduced_motion() -> Option<bool> {
+    objc2::rc::autoreleasepool(|_| {
+        Some(objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion())
+    })
+}
+
 pub fn open_url(u: &str) {
     let mut c = Command::new("open");
     c.arg(u);
@@ -55,6 +67,22 @@ pub fn copy(s: &str) {
         board.clearContents();
         board.setString_forType(&NSString::from_str(s), NSPasteboardTypeString);
     }
+}
+
+pub fn copy_picture(png: Vec<u8>) -> Result<(), &'static str> {
+    let data = objc2_foundation::NSData::with_bytes(&png);
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    board
+        .setData_forType(Some(&data), &NSString::from_str("public.png"))
+        .then_some(())
+        .ok_or("Couldn't copy the picture. Try again.")
+}
+
+pub fn private_text() -> Option<zeroize::Zeroizing<String>> {
+    let board = NSPasteboard::generalPasteboard();
+    let text = unsafe { board.stringForType(NSPasteboardTypeString)? };
+    Some(zeroize::Zeroizing::new(text.to_string()))
 }
 
 pub fn paste(tx: &Tx) {
@@ -117,23 +145,54 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Clicks {}
 
+    impl Clicks {
+        #[unsafe(method(openLink:withReplyEvent:))]
+        fn open_link(&self, event: &NSAppleEventDescriptor, _reply: Option<&NSAppleEventDescriptor>) {
+            // SAFETY: keyDirectObject is the 32-bit Apple event keyword '----'.
+            let value: Option<Retained<NSAppleEventDescriptor>> =
+                unsafe { msg_send![event, paramDescriptorForKeyword: u32::from_be_bytes(*b"----")] };
+            if let Some(text) = value.and_then(|v| v.stringValue()) {
+                let url = text.to_string();
+                if super::instance::link(&url) {
+                    (self.ivars())(Ev::Launch(url));
+                }
+            }
+        }
+    }
+
     unsafe impl UNUserNotificationCenterDelegate for Clicks {
         /// We only tell about what is not on the screen, so show it also in front.
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn shows(
             &self,
             _: &UNUserNotificationCenter,
-            _: &UNNotification,
+            notification: &UNNotification,
             done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
         ) {
-            done.call((UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List,));
+            let mut options = UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List;
+            if notification.request().content().sound().is_some() {
+                options |= UNNotificationPresentationOptions::Sound;
+            }
+            done.call((options,));
         }
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
         fn clicked(&self, _: &UNUserNotificationCenter, r: &UNNotificationResponse, done: &DynBlock<dyn Fn()>) {
-            let chan = r.notification().request().content().threadIdentifier();
-            if let Ok(chan) = chan.to_string().parse() {
-                (self.ivars())(Ev::OpenChannel(chan));
+            let request = r.notification().request();
+            let id = request.identifier().to_string();
+            if let Some((account, message)) = id.split_once('/') {
+                let chan = request.content().threadIdentifier().to_string();
+                if let (Ok(account), Ok(chan), Ok(message)) = (account.parse(), chan.parse(), message.parse()) {
+                    let action=r.actionIdentifier().to_string();
+                    let n=Notice {account,chan,message,read:action=="read",can_reply:action=="reply"};
+                    if n.can_reply {
+                        if let Some(input)=r.downcast_ref::<UNTextInputNotificationResponse>() {
+                            (self.ivars())(Ev::ReplyNotice(n,input.userText().to_string()));
+                        }
+                    } else {
+                        (self.ivars())(Ev::Notice(n));
+                    }
+                }
             }
             done.call(());
         }
@@ -149,38 +208,91 @@ pub fn hear_clicks(tx: Tx) {
     let me = Clicks::alloc().set_ivars(tx);
     // SAFETY: init of NSObject has this signature.
     let me: Retained<Clicks> = unsafe { msg_send![super(me), init] };
-    UNUserNotificationCenter::currentNotificationCenter().setDelegate(Some(ProtocolObject::from_ref(&*me)));
+    let manager = NSAppleEventManager::sharedAppleEventManager();
+    let get_url = u32::from_be_bytes(*b"GURL");
+    // SAFETY: kInternetEventClass and kAEGetURL both use 'GURL'. The
+    // selector takes the incoming descriptor and an optional reply.
+    unsafe {
+        let _: () = msg_send![&*manager, setEventHandler: &*me,
+            andSelector: objc2::sel!(openLink:withReplyEvent:), forEventClass: get_url, andEventID: get_url];
+    }
+    let centre = UNUserNotificationCenter::currentNotificationCenter();
+    centre.setDelegate(Some(ProtocolObject::from_ref(&*me)));
+    let read = UNNotificationAction::actionWithIdentifier_title_options(
+        &NSString::from_str("read"),
+        &NSString::from_str("Mark as read"),
+        UNNotificationActionOptions::AuthenticationRequired,
+    );
+    let reply =
+        UNTextInputNotificationAction::actionWithIdentifier_title_options_textInputButtonTitle_textInputPlaceholder(
+            &NSString::from_str("reply"),
+            &NSString::from_str("Reply"),
+            UNNotificationActionOptions::AuthenticationRequired,
+            &NSString::from_str("Send"),
+            &NSString::from_str("Write a reply"),
+        );
+    let writable = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str("writable"),
+        &NSArray::<UNNotificationAction>::from_slice(&[&reply, &read]),
+        &NSArray::new(),
+        UNNotificationCategoryOptions::empty(),
+    );
+    let chat = UNNotificationCategory::categoryWithIdentifier_actions_intentIdentifiers_options(
+        &NSString::from_str("message"),
+        &NSArray::from_retained_slice(&[read]),
+        &NSArray::new(),
+        UNNotificationCategoryOptions::empty(),
+    );
+    centre.setNotificationCategories(&NSSet::from_retained_slice(&[chat, writable]));
     // The centre doesn't keep it alive.
     std::mem::forget(me);
 }
 
+/// Let Notification Center enforce Focus for the banner and its sound.
+/// Reading Focus status directly would require a separate user permission.
+pub fn quiet() -> bool {
+    false
+}
+
 /// Shows a notification and returns at once. The first one asks whether we may.
 /// Clicks go to where `hear_clicks` says, also after hours.
-pub fn notify(title: &str, body: &str, chan: Id, _: bool) -> bool {
+pub fn notify(title: &str, body: &str, n: Notice, _: bool, sound: bool) -> Option<Ev> {
     if !in_app() {
         notice(title, body);
-        return false;
+        return None;
     }
     let (title, body) = (title.to_string(), body.to_string());
     let answer = RcBlock::new(move |yes: Bool, _: *mut NSError| {
         if yes.as_bool() {
-            show(&title, &body, chan);
+            show(&title, &body, n, sound);
         }
     });
-    UNUserNotificationCenter::currentNotificationCenter()
-        .requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert, &answer);
-    false
+    UNUserNotificationCenter::currentNotificationCenter().requestAuthorizationWithOptions_completionHandler(
+        UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
+        &answer,
+    );
+    None
 }
 
-fn show(title: &str, body: &str, chan: Id) {
+fn show(title: &str, body: &str, n: Notice, sound: bool) {
     let c = UNMutableNotificationContent::new();
+    if sound {
+        c.setSound(Some(&UNNotificationSound::defaultSound()));
+    }
     c.setTitle(&NSString::from_str(title));
     c.setBody(&NSString::from_str(body));
-    if chan != 0 {
+    if n.chan != 0 {
         // Also keeps the notifications of one channel together.
-        c.setThreadIdentifier(&NSString::from_str(&chan.to_string()));
+        c.setThreadIdentifier(&NSString::from_str(&n.chan.to_string()));
     }
-    let id = NSUUID::UUID().UUIDString();
+    if n.message != 0 {
+        c.setCategoryIdentifier(&NSString::from_str(if n.can_reply { "writable" } else { "message" }));
+    }
+    let id = if n.chan == 0 {
+        NSUUID::UUID().UUIDString()
+    } else {
+        NSString::from_str(&format!("{}/{}", n.account, n.message))
+    };
     let r = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &c, None);
     UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&r, None);
 }
@@ -389,7 +501,6 @@ pub fn device_uid(id: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_foundation::NSArray;
     use std::sync::mpsc::channel;
     use std::time::Duration;
 
@@ -410,7 +521,7 @@ mod tests {
         let quiet = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Provisional;
         centre.requestAuthorizationWithOptions_completionHandler(quiet, &answer);
         assert_eq!(rx.recv_timeout(wait), Ok((true, None)));
-        show("Mira in #trails", "Which trail <is> this?", 42);
+        show("Mira in #trails", "Which trail <is> this?", Notice { chan: 42, ..Default::default() }, false);
         std::thread::sleep(Duration::from_secs(3));
         let (tx, rx) = channel();
         let list = RcBlock::new(move |all: std::ptr::NonNull<NSArray<UNNotification>>| {

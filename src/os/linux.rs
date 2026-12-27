@@ -2,13 +2,14 @@
 
 use super::unix::{detach, dlopen, mpv_from, xdg};
 use crate::calls::Device;
-use crate::model::Id;
 use crate::net::{Clip, Ev, Tx};
+use crate::notify::Notice;
 use crate::text::EMOJI_FONT;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 pub const NAME: &str = "Linux";
 
@@ -51,37 +52,163 @@ pub fn mpv(u: &str) -> bool {
     mpv_from(&[], u)
 }
 
-pub fn copy(s: &str) {
-    #[cfg(target_os = "linux")]
-    if crate::dnd::copy(s) {
-        return;
+#[derive(Clone)]
+pub enum Selection {
+    Text(Arc<str>),
+    Png(Arc<Vec<u8>>),
+}
+
+impl Selection {
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(s) => s.as_bytes(),
+            Self::Png(b) => b,
+        }
     }
-    if let Some(mut c) = hand_over(s) {
-        let _ = c.wait();
+
+    fn mime(&self) -> &'static str {
+        match self {
+            Self::Text(_) => "text/plain;charset=utf-8",
+            Self::Png(_) => "image/png",
+        }
     }
 }
 
-/// Leaves text with `wl-copy`, which keeps it when we are gone.
-pub fn hand_over(s: &str) -> Option<std::process::Child> {
-    let mut c =
-        Command::new("wl-copy").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
-    let _ = c.stdin.take()?.write_all(s.as_bytes());
-    Some(c)
+pub fn copy(s: &str) {
+    let _ = share(Selection::Text(s.into()));
+}
+
+pub fn copy_picture(png: Vec<u8>) -> Result<(), &'static str> {
+    share(Selection::Png(Arc::new(png)))
+}
+
+fn share(data: Selection) -> Result<(), &'static str> {
+    #[cfg(target_os = "linux")]
+    if crate::dnd::copy(&data) {
+        return Ok(());
+    }
+    let (child, why) = if std::env::var_os("DISPLAY").is_some() {
+        let mut cmd = Command::new("xclip");
+        let target = match data {
+            Selection::Text(_) => "UTF8_STRING",
+            _ => data.mime(),
+        };
+        cmd.args(["-selection", "clipboard", "-in", "-target", target]);
+        (supply(cmd, &data), "Install xclip to copy on X11.")
+    } else {
+        (hand_over(&data), "Install wl-clipboard to copy here.")
+    };
+    let mut child = child.ok_or(why)?;
+    if child.wait().is_ok_and(|s| s.success()) {
+        Ok(())
+    } else {
+        Err("Couldn't copy. Try again.")
+    }
+}
+
+fn supply(mut cmd: Command, data: &Selection) -> Option<std::process::Child> {
+    let c = cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().ok()?;
+    feed(c, data)
+}
+
+fn feed(mut child: std::process::Child, data: &Selection) -> Option<std::process::Child> {
+    if child.stdin.take().is_some_and(|mut pipe| pipe.write_all(data.bytes()).is_ok()) {
+        return Some(child);
+    }
+    // A clipboard helper can exit before it has read an entire picture.
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Leaves the selection with wl-copy when the Wayland window closes.
+pub fn hand_over(data: &Selection) -> Option<std::process::Child> {
+    let mut cmd = Command::new("wl-copy");
+    cmd.args(["--type", data.mime()]);
+    supply(cmd, data)
+}
+
+pub fn private_text() -> Option<zeroize::Zeroizing<String>> {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use zeroize::Zeroizing;
+
+    // Read straight into a bounded buffer that is wiped even on error.
+    fn read(mut pipe: impl Read + AsRawFd) -> Option<Zeroizing<String>> {
+        let mut bytes = Zeroizing::new([0u8; 1025]);
+        let mut len = 0;
+        while len < bytes.len() {
+            let mut p = libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one valid pollfd.
+            if unsafe { libc::poll(&mut p, 1, 5000) } <= 0 {
+                return None;
+            }
+            let n = pipe.read(&mut bytes[len..]).ok()?;
+            if n == 0 {
+                return Some(Zeroizing::new(std::str::from_utf8(&bytes[..len]).ok()?.to_owned()));
+            }
+            len += n;
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    match crate::dnd::held() {
+        Some(crate::dnd::Held::Ours(Selection::Text(t))) => return Some(Zeroizing::new(t.to_string())),
+        Some(crate::dnd::Held::Ours(_)) => return None,
+        Some(crate::dnd::Held::Theirs(types)) => return read(crate::dnd::text_pipe(&types)?),
+        None => {}
+    }
+    let mut cmd = if std::env::var_os("DISPLAY").is_some() {
+        let mut c = Command::new("xclip");
+        c.args(["-selection", "clipboard", "-out", "-target", "UTF8_STRING"]);
+        c
+    } else {
+        let mut c = Command::new("wl-paste");
+        c.args(["-n", "-t", "text"]);
+        c
+    };
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let text = read(child.stdout.take()?);
+    if text.is_none() {
+        let _ = child.kill();
+    }
+    child.wait().ok()?.success().then_some(text)?
 }
 
 pub fn paste(tx: &Tx) {
     #[cfg(target_os = "linux")]
     match crate::dnd::held() {
-        Some(crate::dnd::Held::Ours(t)) => return tx(Ev::Clipboard(Clip::Text(t.to_string()))),
+        Some(crate::dnd::Held::Ours(Selection::Text(t))) => return tx(Ev::Clipboard(Clip::Text(t.to_string()))),
+        Some(crate::dnd::Held::Ours(Selection::Png(b))) => {
+            return tx(Ev::Clipboard(Clip::File { name: "image.png".into(), data: (*b).clone() }))
+        }
         Some(crate::dnd::Held::Theirs(types)) => return paste_from(tx, &types, crate::dnd::read),
         None => {}
     }
-    let run = |args: &[&str]| Command::new("wl-paste").args(args).stderr(Stdio::null()).output().map(|o| o.stdout);
-    let Ok(types) = run(&["-l"]) else {
-        return tx(Ev::Failed("Pasting needs wl-clipboard installed.".into()));
+    let x = std::env::var_os("DISPLAY").is_some();
+    let run = |mime: Option<&str>| {
+        let mut cmd = if x {
+            let mut c = Command::new("xclip");
+            c.args(["-selection", "clipboard", "-out", "-target", mime.unwrap_or("TARGETS")]);
+            c
+        } else {
+            let mut c = Command::new("wl-paste");
+            if let Some(t) = mime {
+                c.args(["-n", "-t", t]);
+            } else {
+                c.arg("-l");
+            }
+            c
+        };
+        cmd.stderr(Stdio::null()).output().map(|o| o.stdout)
+    };
+    let Ok(types) = run(None) else {
+        let name = if x { "xclip" } else { "wl-clipboard" };
+        return tx(Ev::Failed(format!("Pasting needs {name} installed.")));
     };
     let types: Vec<String> = String::from_utf8_lossy(&types).lines().map(String::from).collect();
-    paste_from(tx, &types, |t| run(&["-n", "-t", t]).ok());
+    paste_from(tx, &types, |t| run(Some(t)).ok());
 }
 
 /// Takes the best of the kinds that the clipboard comes in.
@@ -126,17 +253,68 @@ pub fn pick(many: bool) -> Result<Vec<PathBuf>, String> {
     Err("Attaching files needs kdialog or zenity installed.".into())
 }
 
-/// Shows a notification until it is gone. True if it was clicked, which only counts
-/// with `click`.
-pub fn notify(title: &str, body: &str, _: Id, click: bool) -> bool {
-    // Notification bodies may be read as markup.
+/// Let desktops that support stacking replace messages from the same chat.
+fn banner(title: &str, body: &str, n: Notice, click: bool, modern: bool) -> Command {
     let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let out = Command::new("notify-send")
-        .args(["-a", "nyxr", "-t", "8000"])
-        .args(if click { &["-A", "default=Open"][..] } else { &[] })
-        .args(["--", title, &body])
-        .output();
-    out.is_ok_and(|o| o.stdout.starts_with(b"default"))
+    let mut cmd = Command::new("notify-send");
+    cmd.args(["-a", "nyxr", "-t", "8000", "-h", "string:desktop-entry:nyxr"]);
+    if modern {
+        cmd.args(["-h", "boolean:suppress-sound:true"]);
+    }
+    if n.message != 0 {
+        let group = format!("nyxr-{}-{}", n.account, n.chan);
+        for hint in ["x-dunst-stack-tag", "x-canonical-private-synchronous"] {
+            cmd.args(["-h", &format!("string:{hint}:{group}")]);
+        }
+    }
+    if modern && click && n.chan != 0 {
+        cmd.args(["-A", "default=Open"]);
+        if n.message != 0 {
+            cmd.args(["-A", "read=Mark as read"]);
+        }
+    }
+    cmd.args(["--", title, &body]);
+    cmd
+}
+
+/// Run only on a notification worker. Plasma and some other servers
+/// expose Inhibited. GNOME instead stores the banner preference in GSettings.
+pub fn quiet() -> bool {
+    if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|s| s.split(':').any(|v| v.eq_ignore_ascii_case("gnome"))) {
+        if let Ok(out) =
+            Command::new("gsettings").args(["get", "org.gnome.desktop.notifications", "show-banners"]).output()
+        {
+            if out.status.success() && out.stdout.starts_with(b"false") {
+                return true;
+            }
+        }
+    }
+    super::bus::Bus::open()
+        .and_then(|b| b.boolean(c"org.freedesktop.Notifications", c"/org/freedesktop/Notifications", c"Inhibited"))
+        .unwrap_or(false)
+}
+
+pub fn notify(title: &str, body: &str, n: Notice, click: bool, _: bool) -> Option<Ev> {
+    if n.can_reply && click {
+        if let Ok(action) = super::inline::show(title, body, n) {
+            return action;
+        }
+    }
+    // libnotify 0.7 (Ubuntu 22.04) rejects both actions and boolean hints
+    // before showing anything. Probe once, without sending a second banner.
+    static MODERN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let modern = MODERN.get_or_init(|| {
+        Command::new("notify-send")
+            .arg("--help")
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("--action"))
+    });
+    let out = banner(title, body, n, click, *modern).output().ok()?;
+    match std::str::from_utf8(&out.stdout).ok()?.trim() {
+        "default" => Some(Ev::Notice(n)),
+        "read" => Some(Ev::Notice(Notice { read: true, ..n })),
+        _ => None,
+    }
 }
 
 /// Where late clicks go. Here `notify` waits for them.
@@ -155,7 +333,13 @@ pub fn dress(a: winit::window::WindowAttributes) -> winit::window::WindowAttribu
 }
 /// Brings the window to the front.
 pub fn raise(w: &winit::window::Window) {
-    w.focus_window();
+    if w.is_minimized().is_none() {
+        // Wayland lets the compositor decide whether to switch focus.
+        w.request_user_attention(Some(winit::window::UserAttentionType::Informational));
+    } else {
+        w.set_minimized(false);
+        w.focus_window();
+    }
 }
 
 // ---- fonts ----
@@ -259,6 +443,38 @@ mod tests {
         assert!(!blank(&font(&[bitmaps(), colr(1, 0)]), 0));
         assert!(!blank(&font(&[bitmaps()]), 0));
         assert!(!blank(b"no font", 0));
+    }
+
+    #[test]
+    fn a_failed_clipboard_transfer_reaps_the_helper() {
+        let child = Command::new("false").stdin(Stdio::piped()).spawn().unwrap();
+        let pid = child.id() as i32;
+        assert!(feed(child, &Selection::Png(Arc::new(vec![0; 2 << 20]))).is_none());
+        // SAFETY: check only this child's pid, without blocking.
+        assert_eq!(unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) }, -1);
+        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ECHILD));
+    }
+
+    #[test]
+    fn notice_actions_and_groups_are_for_messages_only() {
+        let n = Notice { account: 1, chan: 2, message: 3, read: false, can_reply: true };
+        let args = |n, click| {
+            banner("-title", "<text>", n, click, true)
+                .get_args()
+                .map(|s| s.to_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        let legacy = banner("title", "body", n, true, false);
+        assert!(legacy.get_args().all(|arg| arg != "-A" && !arg.to_string_lossy().starts_with("boolean:")));
+        let shown = args(n, true);
+        assert!(shown.iter().any(|a| a == "boolean:suppress-sound:true"));
+        assert!(shown.iter().any(|a| a == "read=Mark as read"));
+        assert!(shown.iter().any(|a| a == "string:x-dunst-stack-tag:nyxr-1-2"));
+        assert!(shown.ends_with(&["--".into(), "-title".into(), "&lt;text&gt;".into()]));
+        assert!(!args(n, false).iter().any(|a| a == "-A"));
+        let call = args(Notice { message: 0, ..n }, true);
+        assert!(call.iter().any(|a| a == "default=Open"));
+        assert!(!call.iter().any(|a| a.starts_with("read=") || a.contains("stack-tag")));
     }
 
     #[test]

@@ -104,6 +104,284 @@ impl Desk {
 }
 
 #[test]
+fn pasting_an_attachment_in_a_profile_never_adds_it_to_the_channel() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("channel draft");
+    d.a.act(Act::Profile(MIRA));
+    d.paint();
+    d.a.pasted("private note");
+    d.on(crate::attach::attached("private.png".into(), vec![1]));
+    d.a.act(Act::Close);
+    assert!(d.a.files.is_empty());
+    assert_eq!(d.a.ed_text, "channel draft");
+    d.a.undo_text(false);
+    assert!(d.a.ed_text.is_empty());
+}
+
+#[test]
+fn late_pastes_and_files_do_not_follow_focus() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("draft");
+    let channel = d.a.input_tx();
+    d.a.act(Act::Profile(MIRA));
+    d.paint();
+    let profile = d.a.input_tx();
+    d.a.act(Act::Close);
+    profile(Ev::Clipboard(Clip::Text("private".into())));
+    let next = |d: &Desk| d.ev.try_iter().find(|e| matches!(e, Ev::Input(..))).unwrap();
+    d.on(next(&d));
+    assert_eq!(d.a.ed_text, "draft");
+    d.a.begin_edit(999, "editing", vec![]);
+    channel(Ev::Clipboard(Clip::Text("late".into())));
+    d.on(next(&d));
+    assert_eq!(d.a.ed_text, "editing");
+    d.a.end_edit();
+    d.open(RANDOM, 990..1001);
+    channel(crate::attach::attached("private.txt".into(), vec![1]));
+    d.on(next(&d));
+    assert!(d.a.files.is_empty());
+    d.a.undo_text(false);
+    assert!(d.a.ed_text.is_empty());
+    d.a.open(GENERAL);
+    channel(Ev::Clipboard(Clip::Text(" here".into())));
+    d.on(next(&d));
+    assert_eq!(d.a.ed_text, "draft here");
+}
+
+#[test]
+fn finishing_a_forum_upload_keeps_files_renamed_in_the_meantime() {
+    let mut d = desk();
+    d.a.open(FORUM);
+    d.a.write_post(true);
+    d.a.typed("Trail");
+    d.a.add_file("old.txt".into(), crate::upload::Source::Memory(Arc::new(vec![1])));
+    d.a.submit_post();
+    assert!(d.a.posting.contains_key(&FORUM));
+    d.a.rename_file(d.a.files[0].id, "new.txt".into());
+    let post = Channel { id: 501, parent_id: FORUM, guild_id: TEA, kind: 11, ..Default::default() };
+    d.a.posted(FORUM, Ok(Box::new(post)));
+    assert_eq!(d.a.chan, FORUM);
+    assert_eq!(d.a.files[0].name, "new.txt");
+    assert!(d.a.d.channels.contains_key(&501));
+}
+
+#[test]
+fn adjacent_markdown_blocks_leave_space_between_their_borders() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = "> [!WARNING] High water\nStop|Distance\n---|---\nMeadow|3 km\n>>> Stay safe".into();
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    let at = |s| d.a.find_text(s).unwrap();
+    let pad = d.a.px(6.0);
+    assert!(at("Stop").y - pad > at("High water").bottom());
+    assert_eq!(at("Meadow").y - at("Stop").bottom(), 2 * pad - d.a.px(1.0));
+    assert!(at("Stay safe").y > at("Meadow").bottom() + pad);
+}
+
+#[test]
+fn selecting_table_cells_keeps_columns_and_stops_at_the_fold() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = format!("A|B|C\n-|-|-\nx||z\n```\n{}hidden\n```", "visible\n".repeat(12));
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    let passage = |s| {
+        let r = d.a.find_text(s).unwrap();
+        d.a.passage(r.x, r.y + r.h / 2).unwrap()
+    };
+    let first = passage("A").0;
+    let last = passage("visible").1;
+    for range in [(first, last), (last, first)] {
+        d.a.sel = Some(range);
+        assert_eq!(d.a.selected(), format!("A\tB\tC\nx\t\tz\n{}", "visible\n".repeat(12).trim_end()));
+    }
+}
+
+#[test]
+fn copying_a_selection_respects_the_spoilers_in_each_message() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = "Before ||hidden <@2>|| after".into();
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    let r = d.a.find_text("Before").unwrap();
+    d.a.sel = d.a.passage(r.x, r.y + r.h / 2);
+    assert_eq!(d.a.selected(), "Before ▒▒▒ after");
+    d.a.revealed.insert(1001);
+    assert_eq!(d.a.selected(), format!("Before hidden @{} after", d.a.d.user_name(MIRA, TEA)));
+}
+
+#[test]
+fn timestamps_follow_the_chat_clock_when_it_changes() {
+    use crate::view::display::Change;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = "Meet <t:1700000003:t> and <t:1700000003:F>".into();
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    for change in [Change::Twelve(true), Change::Seconds] {
+        d.a.chat_change(change);
+        d.a.all();
+        d.paint();
+        let clock = d.a.cfg.display.clock(1700000003);
+        assert!(d.a.find_text(&format!("Meet {clock} and")).is_some());
+        assert!(d.a.find_text(&format!("{}, {clock}", crate::date(1700000003))).is_some());
+    }
+}
+
+#[test]
+fn show_more_anchors_the_first_line_and_lasts_for_this_visit() {
+    for code in [false, true] {
+        let mut d = desk();
+        d.open(GENERAL, 990..1001);
+        let mut m = msg(1001, GENERAL, ME);
+        let lines = "one line\n".repeat(34);
+        m.content = if code {
+            format!("```py\n# start here\n{lines}# last line\n```")
+        } else {
+            format!("start here {}", "a long wrapped paragraph ".repeat(110))
+        };
+        d.on(Ev::Create(Box::new(m)));
+        d.paint();
+        let folded = |d: &Desk| d.a.hits.iter().any(|h| matches!(h.act, Act::ShowMore(1001)));
+        assert!(folded(&d));
+        if code {
+            assert!(d.a.hits.iter().any(|h| matches!(&h.act, Act::CopyCode(s) if s.ends_with("# last line"))));
+        }
+        let top = d.a.find_phrase("start here").unwrap().y;
+        d.a.act(Act::ShowMore(1001));
+        d.paint();
+        assert_eq!(d.a.find_phrase("start here").unwrap().y, top);
+        assert!(!folded(&d));
+        d.a.lay.clear();
+        d.a.act(Act::Bottom);
+        d.paint();
+        assert!(!folded(&d));
+        if code {
+            assert!(d.a.find_phrase("last line").is_some());
+        }
+        d.open(RANDOM, 990..1001);
+        d.a.open(GENERAL);
+        d.paint();
+        assert!(folded(&d));
+    }
+}
+
+#[test]
+fn stamp_hints_and_only_visible_relative_times_wake() {
+    use crate::icons::Caption;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = format!("Countdown <t:{}:R> and <t:1700000003:T>", crate::now() + 30);
+    m.edited_timestamp = Some("2026-01-01T00:00:00Z".into());
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(1));
+    for secs in [1700000003, 1767225600] {
+        let (r, _) =
+            d.a.signs.iter().find(|s| matches!(s.1, Caption::Time(t) | Caption::Edited(t) if t == secs)).unwrap();
+        d.a.pointer(r.x + r.w / 2, r.y + r.h / 2);
+        assert!(d.a.hint.is_some());
+    }
+    d.open(RANDOM, 990..1001);
+    d.paint();
+    assert!(d.a.minute.is_none());
+}
+
+#[test]
+fn the_end_of_a_group_is_reachable_without_a_server_subscription() {
+    let mut d = desk();
+    let recipients = (2000..2050).map(|id| User { id, ..Default::default() }).collect();
+    let c = Channel { id: 700, kind: 3, recipients, ..Default::default() };
+    d.on(Ev::Direct(Box::new(c)));
+    d.paint();
+    let listed = |a: &App, u| a.hits.iter().any(|h| matches!(h.act, Act::Profile(id) if id == u));
+    assert!(listed(&d.a, 2000) && !listed(&d.a, 2049));
+    d.a.wheel_at(-4000.0, (1000, 100));
+    d.paint();
+    assert!(listed(&d.a, 2049) && !listed(&d.a, 2000));
+    assert!(d.a.people.is_none());
+}
+
+#[test]
+fn streamer_shortcut_repaints_and_removes_cached_confirmation_labels() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    d.a.run_command(crate::keys::Cmd::Streamer);
+    assert_eq!(d.a.dirty, Rect::new(0, 0, 1100, 740));
+    d.a.run_command(crate::keys::Cmd::Streamer);
+    d.a.act(Act::More(vec![("Remove private account?".into(), Act::Close)]));
+    d.paint();
+    d.a.run_command(crate::keys::Cmd::Streamer);
+    assert!(d.a.popup.is_none());
+}
+
+#[test]
+fn streamer_mode_keeps_friend_aliases_and_activity_private_across_ready() {
+    let mut d = desk();
+    d.a.act(Act::Flip(me::Flip::Streamer));
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": MIRA, "type": 1, "nickname": "private alias"})))));
+    d.a.d.here.insert(MIRA, from(json!({"status":"online", "custom_status":{"text":"reading"}})));
+    assert_eq!(d.a.d.user_name(MIRA, 0), "mira");
+    assert!(d.a.d.friend_status(MIRA).is_none());
+    assert!(!d.a.bond_items(MIRA).iter().any(|(label, _)| label == "Friend nickname"));
+    assert!(d.a.d.in_circle(crate::friends::Circle::Friends, "alias").is_empty());
+    d.a.act(Act::Flip(me::Flip::Streamer));
+    assert_eq!(d.a.d.user_name(MIRA, 0), "private alias");
+    assert_eq!(d.a.d.friend_status(MIRA).as_deref(), Some("reading"));
+}
+
+#[test]
+fn group_search_keeps_the_people_already_chosen() {
+    use crate::group::Do;
+    let mut d = desk();
+    for (id, nickname) in [(MIRA, "Mimi"), (3, "Teddy")] {
+        d.on(Ev::Bond(
+            id,
+            Some(from(json!({"id": id, "type": 1, "nickname": nickname,
+            "user": {"id": id, "username": nickname}}))),
+        ));
+    }
+    d.a.act(Act::Group(Do::Pick(0)));
+    d.a.act(Act::Group(Do::Toggle(MIRA)));
+    d.a.typed("ted");
+    d.paint();
+    let listed = |u| d.a.hits.iter().any(|h| matches!(h.act, Act::Group(Do::Toggle(id)) if id == u));
+    assert!(listed(3) && !listed(MIRA));
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Group(Do::Go))));
+}
+
+#[test]
+fn leaving_streamer_mode_starts_the_skipped_account_request() {
+    for page in [me::Page::Apps, me::Page::Connections] {
+        let mut d = desk_at(String::new());
+        d.a.act(Act::Flip(me::Flip::Streamer));
+        d.a.open_settings(page);
+        d.a.run_command(crate::keys::Cmd::Streamer);
+        // A marker behind all account requests, even when the fake API can't answer.
+        d.a.net.job(|_| Some(Ev::Film));
+        loop {
+            let e = d.ev.recv_timeout(Duration::from_secs(5)).unwrap();
+            if matches!(e, Ev::Film) {
+                break;
+            }
+            d.on(e);
+        }
+        assert!(d.a.grants.is_some() || d.a.connections.is_some());
+    }
+}
+
+#[test]
 fn subscriptions_come_back_after_a_dead_line() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
@@ -215,6 +493,221 @@ fn hover_leaves_nothing_behind() {
 }
 
 #[test]
+fn the_picture_stays_on_screen_while_its_large_copy_loads() {
+    use crate::images::{Decoded, ImgReq};
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let url = "http://127.0.0.1:1/picture";
+    d.a.log().msgs.last_mut().unwrap().attachments.push(from(json!({
+        "id":"72", "url":url, "proxy_url":url, "width":840, "height":420,
+        "filename":"post.png", "content_type":"image/png"
+    })));
+    d.paint();
+    let (at, open) =
+        d.a.hits
+            .iter()
+            .find_map(|h| match &h.act {
+                Act::Zoom(_) => Some((h.r, h.act.clone())),
+                _ => None,
+            })
+            .unwrap();
+    let req = ImgReq { url: crate::view::sized(url, 420, false), w: 420, h: 210, animate: false };
+    let img = crate::canvas::Img { w: 420, h: 210, px: vec![0xff12_3456; 420 * 210] };
+    d.on(Ev::Image(req.key(), Some(Decoded::Still(img))));
+    assert_eq!(d.a.dirty, at);
+    d.paint();
+    let same = d.a.hits.iter().any(|h| matches!(h.act, Act::Zoom(_)) && h.r == at);
+    assert!(same, "loading a picture changed its place");
+    d.a.act(open);
+    d.paint();
+    assert_eq!(d.px[370 * 1100 + 550], 0x123456);
+}
+
+#[test]
+fn repainting_chat_does_not_restart_the_unread_markers() {
+    let mut d = desk();
+    d.open(GENERAL, 951..1001);
+    d.a.motion.test = true;
+    d.a.d.reads.insert(QUARTZ, (990, 1));
+    d.paint();
+    assert!(d.a.motion.at.is_none());
+    d.a.dirty = d.a.area_msgs;
+    d.paint();
+    assert!(d.a.motion.at.is_none());
+}
+
+#[test]
+fn scrolling_repaints_only_the_conversation() {
+    let mut d = desk();
+    d.open(GENERAL, 901..1001);
+    d.paint();
+    d.a.pointer(500, 300);
+    d.paint();
+    for dy in [65.0, 450.0, -180.0, -900.0] {
+        d.a.wheel(dy);
+        assert_eq!(d.a.dirty, d.a.area_msgs);
+        d.paint();
+        let scrolled = d.px.clone();
+        d.a.all();
+        d.paint();
+        assert!(d.px == scrolled, "after scrolling by {dy}");
+    }
+}
+
+#[test]
+fn returning_to_cached_messages_keeps_the_same_line_in_place() {
+    let mut d = desk();
+    d.open(GENERAL, 901..1001);
+    d.a.log().scroll = 320.0;
+    d.paint();
+    let (at, id, _) = d.a.texts[d.a.texts.len() / 2];
+    let line = format!("words {id}");
+    assert_eq!(d.a.find_text(&line), Some(at));
+
+    d.open(RANDOM, 1951..2001);
+    d.paint();
+    d.said(1001, GENERAL, MIRA);
+    d.a.motion.test = true;
+    d.a.mouse = (500, 300);
+    d.a.notch(240.0);
+    d.a.travel(-1);
+    assert!(!d.a.log().loading);
+    d.paint();
+    d.a.motion_step(Instant::now() + Duration::from_millis(32));
+    d.paint();
+    assert_eq!(d.a.find_text(&line), Some(at));
+
+    // A late preview below us changes a message's height.
+    d.on(Ev::Update(Box::new(from(json!({
+        "id":"1000", "channel_id":"100", "embeds":[{"type":"link", "title":"New preview"}]
+    })))));
+    d.paint();
+    assert_eq!(d.a.find_text(&line), Some(at));
+    d.on(Ev::Delete { channel: GENERAL, ids: vec![1000] });
+    d.paint();
+    assert_eq!(d.a.find_text(&line), Some(at));
+    d.a.open(GENERAL);
+    d.paint();
+    assert_eq!(d.a.log().scroll, 0.0);
+}
+
+#[test]
+fn tab_close_marks_match_and_the_row_ends_without_a_rule() {
+    use crate::tabs::Action;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Tab(Action::Add(RANDOM)));
+    let colors = &mut std::rc::Rc::make_mut(&mut d.a.theme).colors;
+    colors.selected = colors.raised;
+    colors.selected_text = colors.muted;
+    for icons in [true, false] {
+        d.a.cfg.icons = icons;
+        d.a.all();
+        d.paint();
+        let buttons: Vec<_> = d.a.hits.iter().filter(|h| matches!(h.act, Act::Tab(Action::Close(_)))).collect();
+        assert_eq!(buttons.len(), 2);
+        let row = |x: i32, y: i32, w: i32| {
+            let at = (y * d.a.size.0 + x) as usize;
+            &d.px[at..at + w as usize]
+        };
+        let (a, b) = (buttons[0].r, buttons[1].r);
+        for y in a.y..a.bottom() {
+            assert_eq!(row(a.x, y, a.w), row(b.x, y, b.w));
+        }
+        let r = d.a.area_msgs;
+        for y in r.y - 2..=r.y {
+            assert!(row(a.x, y, a.w).iter().all(|p| p & 0xffffff == d.a.theme.colors.bg & 0xffffff));
+        }
+    }
+}
+
+#[test]
+fn tabs_open_by_modifier_and_use_one_navigation_history() {
+    use crate::tabs::Action;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    let r = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(RANDOM))).unwrap().r;
+    d.a.pointer(r.x + 8, r.y + r.h / 2);
+    assert!(d.a.tab_mouse(false));
+    assert_eq!(d.a.chan, RANDOM);
+    assert!(d.a.cfg.tabs.is_some());
+    d.a.travel(-1);
+    assert_eq!(d.a.chan, GENERAL);
+    d.a.travel(1);
+    assert_eq!(d.a.chan, RANDOM);
+    d.a.act(Act::Tab(Action::Select(GENERAL)));
+    d.a.act(Act::Tab(Action::Close(RANDOM)));
+    assert!(d.a.cfg.tabs.is_none());
+    assert_eq!(d.a.chan, GENERAL);
+    d.a.act(Act::Tab(Action::Add(RANDOM)));
+    d.a.d.me.id = MIRA;
+    d.a.check_tabs();
+    assert!(d.a.cfg.tabs.is_none());
+    assert_eq!(d.a.cfg.last, 0);
+}
+
+#[test]
+fn server_navigation_and_recents_skip_hidden_channels_but_explicit_search_finds_them() {
+    use crate::switcher::Choice;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.open(QUARTZ, 990..1001);
+    d.on(Ev::GuildSettings(Box::new(from(json!({
+        "guild_id": "10", "hide_muted_channels": true, "channel_overrides": {"100": {"muted": true}}
+    })))));
+    assert_eq!(d.a.first_channel(TEA), Some(RANDOM));
+    assert!(!d.a.switch_items("").contains(&Choice::Channel(GENERAL)));
+    assert_eq!(d.a.switch_items("#general"), [Choice::Channel(GENERAL)]);
+    d.a.act(Act::View(Place::Guild(TEA)));
+    assert_eq!(d.a.chan, RANDOM);
+    d.a.d.reads.insert(GENERAL, (999, 1));
+    assert_eq!(d.a.first_channel(TEA), Some(GENERAL));
+}
+
+#[test]
+fn cancelling_a_gate_keeps_the_current_history_position() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.open(RANDOM, 990..1001);
+    d.a.d.channels.get_mut(&GENERAL).unwrap().nsfw_override = Some(true);
+    d.a.travel(-1);
+    assert!(matches!(d.a.popup, Some(Popup::Gate(GENERAL, ..))));
+    d.a.act(Act::Close);
+    assert_eq!(d.a.trail[d.a.at].chan, RANDOM);
+    d.a.d.channels.get_mut(&GENERAL).unwrap().nsfw_override = None;
+    d.a.travel(-1);
+    assert_eq!(d.a.chan, GENERAL);
+    d.a.travel(1);
+    assert_eq!(d.a.chan, RANDOM);
+}
+
+#[test]
+fn travel_restores_the_message_and_offset_after_new_posts_and_eviction() {
+    let mut d = desk();
+    d.open(GENERAL, 951..1001);
+    d.a.log().scroll = 353.0;
+    d.paint();
+    let top = d.a.trail[d.a.at].reading.unwrap();
+    d.open(RANDOM, 951..1001);
+    d.said(1001, GENERAL, MIRA);
+    d.a.travel(-1);
+    d.paint();
+    assert_eq!(d.a.trail[d.a.at].reading, Some(top));
+    assert!(d.a.log().scroll > 353.0);
+    d.open(QUARTZ, 951..1001);
+    assert!(!d.a.logs.contains_key(&GENERAL));
+    d.a.travel(-1);
+    assert_eq!(d.a.chan, GENERAL);
+    d.page(At::Return(top.0, top.1), 951..1002);
+    d.paint();
+    assert_eq!(d.a.trail[d.a.at].reading, Some(top));
+    d.a.travel(1);
+    assert_eq!(d.a.chan, QUARTZ);
+    assert_eq!(d.a.log().scroll, 0.0);
+}
+
+#[test]
 fn someone_reading_further_up_stays_there() {
     let mut d = desk();
     d.open(GENERAL, 951..1001);
@@ -278,6 +771,57 @@ fn a_deleted_newest_message_is_looked_for_once() {
     d.a.load(At::After(1000));
     d.page(At::After(1000), 0..0);
     assert!(!d.a.log().newer);
+}
+
+#[test]
+fn message_actions_follow_type_and_deleted_announcement_flags() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.kind = 3;
+    assert!(!d.a.may_delete(&m));
+    m.kind = 21;
+    assert!(!d.a.may_react(&m));
+    m.kind = 0;
+    assert!(d.a.may_delete(&m) && m.editable());
+    m.message_snapshots.push(Snapshot::default());
+    assert!(!m.editable());
+    m.message_snapshots.clear();
+    m.flags = 8;
+    assert_eq!(m.displayed(), "words 1001");
+    m.flags = 10;
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    assert!(d.a.find_text("Original message deleted").is_some());
+    assert!(d.a.find_text("words 1001").is_none());
+    d.a.act(Act::MsgMenu(1001));
+    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!() };
+    assert!(!items.iter().any(|(_, act)| matches!(act, Act::Forward(_))));
+    assert!(items.iter().any(|(_, act)| matches!(act, Act::CopyText(t) if t == "[Original message deleted]")));
+}
+
+#[test]
+fn jump_to_date_keeps_the_old_page_if_the_day_was_empty() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Ask::jump_to_date().1);
+    let Some(Popup::Ask(a)) = &mut d.a.popup else { panic!() };
+    a.q = "2026-02-31".into();
+    d.a.answer();
+    assert!(d.a.toast.is_some());
+    let Some(Popup::Ask(a)) = &mut d.a.popup else { panic!() };
+    a.q = "today".into();
+    d.a.answer();
+    assert!(d.a.toast.is_none() && d.a.popup.is_none());
+    let at = At::Day(300, 400);
+    d.a.load(at);
+    d.page(at, 400..425);
+    assert_eq!(d.ids(), (990..1001).collect::<Vec<_>>());
+    d.a.load(at);
+    d.page(at, 315..365);
+    assert_eq!(d.a.lay.jump, Some((315, None)));
+    assert!(d.a.log().newer && d.a.log().more);
+    assert_eq!(d.ids(), (315..365).collect::<Vec<_>>());
 }
 
 #[test]
@@ -394,6 +938,118 @@ fn pins_leave_with_their_channel() {
 }
 
 #[test]
+fn disabled_dms_offer_neither_new_chats_nor_replies_to_existing_ones() {
+    let mut d = desk();
+    d.a.d.dms_disabled = true;
+    d.a.d.channels.insert(30, from(json!({"id":"30","type":1,"recipients":[{"id":"2"}]})));
+    d.a.d.channels.insert(31, from(json!({"id":"31","type":3})));
+    for chan in [30, 31] {
+        assert!(!d.a.can_reply_from_notice(chan));
+    }
+    assert!(!d.a.can_write_card(MIRA));
+    assert!(!d.a.person_items(MIRA).iter().any(|(_, a)| matches!(a, Act::Message(_))));
+    d.a.act(Act::Group(crate::group::Do::Pick(0)));
+    assert!(d.a.popup.is_none());
+    assert!(d.a.can_reply_from_notice(GENERAL));
+}
+
+#[test]
+fn forwarding_rechecks_a_destination_when_its_age_gate_changes() {
+    use crate::forward::Dest;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Forward(1000));
+    d.a.act(Act::ForwardPick(Dest::Channel(RANDOM)));
+    d.a.d.channels.get_mut(&RANDOM).unwrap().nsfw_override = Some(true);
+    let nonce = d.a.nonce;
+    d.a.act(Act::ForwardSend);
+    assert_eq!(d.a.nonce, nonce);
+    assert!(matches!(d.a.popup, Some(Popup::Forward(_))));
+    d.a.act(Act::ForwardPick(Dest::Channel(RANDOM)));
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::ForwardPick(Dest::Channel(RANDOM)))));
+}
+
+#[test]
+fn profile_messages_are_private_and_stop_when_blocked() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_editor("in the channel");
+    d.a.act(Act::Profile(MIRA));
+    d.paint();
+    d.a.typed("in private");
+    d.paint();
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::CardSend)));
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": MIRA, "type": 2})))));
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::CardField | Act::CardSend)));
+    let before = d.a.nonce;
+    d.a.card_send();
+    assert_eq!(d.a.nonce, before);
+    d.a.act(Act::Close);
+    assert_eq!(d.a.chan, GENERAL);
+    assert_eq!(d.a.ed_string(), "in the channel");
+    assert!(!d.a.can_write_card(ME));
+}
+
+#[test]
+fn streamer_mode_hides_and_pauses_a_profile_draft() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Profile(MIRA));
+    d.paint();
+    d.a.typed("private draft");
+    d.paint();
+    let before = d.px.clone();
+    let nonce = d.a.nonce;
+    d.a.act(Act::Flip(me::Flip::Streamer));
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::CardField | Act::CardSend)));
+    d.a.typed("invisible");
+    d.a.pasted("paste");
+    d.press_key(K::Enter, false);
+    assert_eq!(d.a.nonce, nonce);
+    d.a.act(Act::Flip(me::Flip::Streamer));
+    d.paint();
+    assert!(d.px == before);
+}
+
+#[test]
+fn streamer_mode_still_offers_to_open_a_chat() {
+    let mut d = desk();
+    d.a.cfg.streamer = true;
+    assert!(d.a.person_items(MIRA).iter().any(|(_, a)| matches!(a, Act::Message(_))));
+    d.a.act(Act::Profile(MIRA));
+    d.paint();
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Message(MIRA))));
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::CardField)));
+}
+
+#[test]
+fn streamer_shortcut_hides_open_notes_and_nicknames_without_losing_edits() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": MIRA, "type": 1, "nickname": "alias"})))));
+    let nickname = d.a.bond_items(MIRA).into_iter().find(|(s, _)| s == "Friend nickname").unwrap().1;
+    for action in [Act::EditNote(MIRA), nickname] {
+        d.a.act(action);
+        d.a.typed("private");
+        d.paint();
+        let before = d.px.clone();
+        d.a.run_command(crate::keys::Cmd::Streamer);
+        d.paint();
+        assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::SaveNote | Act::Answer)));
+        d.a.typed("ignored");
+        d.a.pasted("ignored");
+        d.press_key(K::Enter, false);
+        d.a.run_command(crate::keys::Cmd::Streamer);
+        d.paint();
+        assert!(d.px == before);
+        d.a.act(Act::Close);
+    }
+}
+
+#[test]
 fn the_clock_of_a_profile_goes_on() {
     let mut d = desk();
     d.a.act(Act::FullProfile(MIRA));
@@ -401,6 +1057,10 @@ fn the_clock_of_a_profile_goes_on() {
     d.on(Ev::Profile { user: MIRA, guild: TEA, res: Ok(Box::new(from(profile))) });
     d.paint();
     assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(60));
+    d.a.chat_change(crate::view::display::Change::Seconds);
+    d.a.all();
+    d.paint();
+    assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(1));
     d.a.minute = Some(Instant::now());
     d.a.dirty = Rect::default();
     d.a.tick();
@@ -453,6 +1113,27 @@ fn someone_known_changes_nothing() {
 }
 
 #[test]
+fn unread_direct_chat_counts_match_the_rail_and_desktop_even_without_a_read_state() {
+    let mut d = desk();
+    let dm = from(json!({"id": "30", "type": 1, "last_message_id": "80", "recipients": [{"id":"2"}]}));
+    d.a.d.channels.insert(30, dm);
+    for (count, muted, badges, expected) in [(0, false, 0, 1), (3, false, 0, 3), (3, true, 0, 0), (3, false, 2, 0)] {
+        if count > 0 {
+            d.a.d.reads.insert(30, (70, count));
+        }
+        d.a.d.gset.insert(0, from(json!({"channel_overrides": {"30": {"muted": muted, "unread_badges": badges}}})));
+        assert_eq!(d.a.d.attention(&d.a.d.channels[&30]), expected);
+        assert_eq!(d.a.title().1, expected);
+        d.a.all();
+        d.paint();
+        assert_eq!(
+            d.a.hits.iter().any(|h| matches!(h.act, Act::Open(30)) && d.a.area_rail.contains(h.r.x, h.r.y)),
+            expected > 0
+        );
+    }
+}
+
+#[test]
 fn the_title_counts_what_can_be_seen() {
     let mut d = desk();
     let me = |id, chan| {
@@ -462,11 +1143,17 @@ fn the_title_counts_what_can_be_seen() {
     };
     d.on(me(1001, GENERAL));
     d.on(me(1001, QUARTZ));
-    assert!(d.a.title().starts_with("(2) "));
+    assert_eq!(d.a.title(), ("(2) nyxr".into(), 2));
+    d.a.flip(crate::me::Flip::AppBadge);
+    assert_eq!(d.a.title(), ("(2) nyxr".into(), 0));
+    d.a.flip(crate::me::Flip::AppBadge);
     d.on(Ev::GuildSettings(Box::new(from(json!({"guild_id": "20", "muted": true})))));
-    assert!(d.a.title().starts_with("(1) "));
+    assert_eq!(d.a.title(), ("(1) nyxr".into(), 1));
+    d.a.cfg.streamer = true;
+    assert_eq!(d.a.title(), ("nyxr".into(), 0));
+    d.a.cfg.streamer = false;
     d.on(Ev::ChannelDel(GENERAL));
-    assert_eq!(d.a.title(), "nyxr");
+    assert_eq!(d.a.title(), ("nyxr".into(), 0));
 }
 
 #[test]
@@ -709,6 +1396,75 @@ fn a_new_name_shows_on_older_messages() {
 }
 
 #[test]
+fn volume_label_clears_the_track_in_a_short_menu() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    let mut items = vec![("Volume".into(), Act::Volume(MIRA))];
+    items.extend((0..14).map(|i| (format!("Item {i}"), Act::Reply(i))));
+    d.a.popup = Some(Popup::Menu { x: 10, y: 10, items });
+    d.paint();
+    let row = d.a.hits.iter().find(|h| matches!(h.act, Act::Volume(_))).unwrap().r;
+    assert!(d.a.track(&row).y >= row.y + d.a.px(30.0));
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Reply(13))));
+}
+
+#[test]
+fn profile_tabs_fit_above_the_buttons_at_high_scale() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    let profile = from(json!({"mutual_guilds": [{"id": TEA}], "mutual_friends": [{"id": ME}]}));
+    d.a.popup = Some(Popup::Profile(Sheet {
+        user: MIRA,
+        at: (0, 0),
+        full: true,
+        tab: 0,
+        scroll: 0.0,
+        data: Some(Ok(Box::new(profile))),
+        quick: None,
+    }));
+    d.paint();
+    for tab in [1, 2] {
+        let hit = d.a.hits.iter().find(|h| matches!(h.act, Act::ProfileTab(n) if n == tab)).unwrap();
+        assert_eq!(hit.r.h, d.a.px(30.0));
+    }
+}
+
+#[test]
+fn settings_actions_match_the_top_buttons() {
+    let mut d = desk();
+    for scale in [1.0, 1.5] {
+        d.a.resize(800, 600, scale);
+        d.a.act(Act::Settings(me::Page::Keys));
+        d.paint();
+        let change = d.a.hits.iter().find(|h| matches!(h.act, Act::Rebind(_))).unwrap();
+        assert_eq!(change.r.h, d.a.px(30.0));
+    }
+}
+
+#[test]
+fn menu_keeps_deletion_below_copy_and_report() {
+    let mut d = desk();
+    let items = vec![
+        crate::admin::gap(),
+        ("Reply".into(), Act::Reply(1)),
+        crate::admin::gap(),
+        ("Delete".into(), Act::AskDelete(1)),
+        crate::admin::gap(),
+        ("Copy".into(), Act::CopyText("1".into())),
+        crate::report::Target::User(MIRA, TEA).item(),
+        crate::admin::gap(),
+    ];
+    d.a.popup = Some(Popup::Menu { x: 10, y: 10, items });
+    d.a.all();
+    d.paint();
+    let actions: Vec<_> = d.a.hits.iter().map(|h| &h.act).collect();
+    assert!(matches!(
+        actions.as_slice(),
+        [.., Act::Reply(_), Act::Block, Act::CopyText(_), Act::Block, Act::Report(_), Act::AskDelete(_)]
+    ));
+}
+
+#[test]
 fn a_long_menu_fits_a_small_window() {
     let mut d = desk();
     d.a.resize(380, 300, 1.0);
@@ -749,7 +1505,7 @@ fn posts_that_failed_to_load_are_asked_for_again() {
 #[test]
 fn fetched_messages_fade_in_like_kept_ones() {
     let mut d = desk();
-    (d.a.motion.test, d.a.focused, d.a.cfg.smooth) = (true, true, true);
+    (d.a.motion.test, d.a.focused) = (true, true);
     d.open(GENERAL, 990..1001);
     d.open(QUARTZ, 990..1001);
     d.a.open(GENERAL);
@@ -800,6 +1556,25 @@ fn a_role_of_mine_calls_me() {
 }
 
 #[test]
+fn typing_in_a_tall_draft_repaints_the_visible_lines_and_count() {
+    let mut d = desk();
+    d.open(GENERAL, 970..1001);
+    d.a.d.max_message = 50;
+    d.a.set_editor(&"abc\n".repeat(9));
+    d.paint();
+    for input in ["line", " more", " than fifty characters", "\nmore lines\nhere"] {
+        d.a.typed(input);
+        assert!(d.a.dirty.y >= d.a.area_msgs.bottom());
+        d.paint();
+        let partial = d.px.clone();
+        d.a.all();
+        d.paint();
+        assert!(partial == d.px, "after typing {input:?}");
+    }
+    assert!(d.a.ed_count.is_some_and(|n| n > 50));
+}
+
+#[test]
 fn typing_repaints_just_the_editor_until_the_text_wraps() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
@@ -836,6 +1611,31 @@ impl Desk {
     fn press_key(&mut self, k: K, shift: bool) {
         self.a.key(KeyIn { k, shift, ctrl: false, alt: false, text: String::new() });
         self.paint();
+    }
+}
+
+#[test]
+fn keyboard_marks_and_returns_to_the_first_unread_message() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    d.press_key(K::Tab, true);
+    d.press_key(K::Up, false);
+    d.a.key(KeyIn { k: K::Enter, shift: false, ctrl: false, alt: true, text: String::new() });
+    assert_eq!(d.a.d.read_to(GENERAL), 998);
+    d.press_key(K::PgUp, true);
+    assert_eq!(d.a.flash.unwrap().0, 999);
+
+    // The boundary itself can be off the loaded page, or deleted.
+    for start in [970, 971] {
+        d.a.log().mark = 970;
+        d.a.log().more = true;
+        d.press_key(K::PgUp, true);
+        assert!(d.a.log().loading);
+        d.page(At::Unread(970), start..1001);
+        assert_eq!(d.a.lay.jump, Some((971, None)));
+        assert_eq!(d.a.flash.unwrap().0, 971);
+        d.a.log().msgs.retain(|m| m.id >= 990);
     }
 }
 
@@ -938,8 +1738,14 @@ fn reply_mentions_follow_the_recipient_and_stay_with_the_draft() {
     assert!(matches!(from::<Reply>(json!(990)), Reply::Plain(990)));
 }
 
+#[path = "server_tests.rs"]
+mod servers;
+
 #[path = "network_tests.rs"]
 mod network;
+
+#[path = "display_tests.rs"]
+mod display;
 
 #[path = "looks_tests.rs"]
 mod looks;
@@ -1122,6 +1928,23 @@ fn quick_reactions_use_available_favourites_without_moving_reply() {
     let (id, e) = quick[0].clone();
     d.a.act(Act::Quick(id, e));
     assert!(d.a.log().msgs.iter().find(|m| m.id == id).unwrap().reactions[0].me);
+}
+
+#[test]
+fn quick_and_typed_reactions_use_the_picker_tone_unless_given_one() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.d.prefs.tone = 5;
+    d.a.d.prefs.emoji = vec!["unicode:wave".into()];
+    let quick = d.a.quick_reactions(1);
+    let wave = emojis::get_by_shortcode("wave").unwrap();
+    let dark = wave.with_skin_tone(emojis::SkinTone::Dark).unwrap().as_str();
+    assert_eq!(quick[0].name, dark);
+    assert!(d.a.shorthand("+:wave:"));
+    assert!(d.a.shorthand("+:wave::skin-tone-3:"));
+    let reactions = &d.a.log().msgs.last().unwrap().reactions;
+    assert_eq!(reactions[0].emoji.name, dark);
+    assert_eq!(reactions[1].emoji.name, wave.with_skin_tone(emojis::SkinTone::Medium).unwrap().as_str());
 }
 
 #[test]
@@ -1406,17 +2229,18 @@ fn what_is_too_long_is_counted_and_stays_in_the_box() {
     for (n, left) in [(1499, None), (1500, Some(500)), (2000, Some(0)), (2293, Some(-293))] {
         d.a.set_editor(&"a".repeat(n));
         d.paint();
-        assert_eq!(d.a.room_shown, left, "{n}");
+        assert_eq!(d.a.room_left(), left, "{n}");
     }
     d.press_key(K::Enter, false);
     assert_eq!((d.a.ed_text.len(), d.a.pending.len()), (2293, 0));
-    assert_eq!(d.a.toast.as_ref().unwrap().0, "This is 293 characters too long to send.");
+    assert_eq!(d.a.toast.as_ref().unwrap().0, "Shorten the message to 2000 characters.");
     // An emoji is two, and what goes out counts, not what is seen: a mention is longer.
     d.a.set_editor(&"\u{1f600}".repeat(1000));
     assert_eq!(d.a.room_left(), Some(0));
     d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     let seen = d.a.room_left().unwrap();
     d.a.picked = vec![(format!("@u{MIRA}"), MIRA)];
+    d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     assert_eq!(d.a.room_left().unwrap(), seen - 1);
     d.a.picked.clear();
     d.a.set_editor(&"a".repeat(2000));
@@ -1467,4 +2291,424 @@ fn buttons_over_selected_text_mark_it() {
     d.a.typed("x");
     d.paint();
     assert!(d.a.format_at.empty());
+}
+
+#[test]
+fn composing_at_the_cursor_keeps_unfinished_text_out_of_drafts() {
+    use winit::event::Ime;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.focus(true);
+    d.a.typed("tea ");
+    for theme in ["wired", "dusk", "page"] {
+        d.a.set_theme(theme);
+        d.a.all();
+        d.paint();
+        let cursor = d.a.ime.caret.unwrap();
+        let before = d.px.clone();
+        d.a.compose_input(Ime::Preedit("café".into(), Some((3, 5))));
+        d.paint();
+        assert_eq!(d.a.ed_text, "tea ");
+        assert_eq!(d.a.ime.caret, Some(cursor));
+        assert!(d.px != before);
+        d.a.compose_input(Ime::Disabled);
+        d.paint();
+        assert_eq!(d.a.ed_text, "tea ");
+    }
+    d.a.compose_input(Ime::Preedit("´".into(), None));
+    d.a.compose_input(Ime::Commit("é".into()));
+    assert_eq!(d.a.ed_text, "tea é");
+}
+
+#[test]
+fn a_password_never_shows_while_it_is_composed() {
+    use winit::event::Ime;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.focus(true);
+    d.a.typed("tea");
+    d.paint();
+    d.a.ask_password();
+    d.a.all();
+    d.paint();
+    let before = d.px.clone();
+    d.a.compose_input(Ime::Preedit("geheim".into(), None));
+    d.a.all();
+    d.paint();
+    assert!(d.px == before);
+    d.a.compose_input(Ime::Commit("geheim".into()));
+    assert_eq!(d.a.typed_secret(), "geheim");
+    assert_eq!(d.a.ed_text, "tea");
+}
+
+#[test]
+fn password_paste_belongs_only_to_the_requesting_field() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("keep this");
+    let ctrl = |a: &mut App, text: &str| {
+        a.key(KeyIn { k: K::Char, text: text.into(), ctrl: true, shift: false, alt: false });
+    };
+    let paste = |at| Ev::VerifyPaste(at, Some(zeroize::Zeroizing::new(" test-é ".into())));
+    d.a.ask_password();
+    ctrl(&mut d.a, "v");
+    d.on(paste(d.a.pending_paste().unwrap()));
+    for key in ["a", "c", "x", "z"] {
+        ctrl(&mut d.a, key);
+    }
+    assert!(d.a.typed_secret() == " test-é ");
+    ctrl(&mut d.a, "v");
+    let late = d.a.pending_paste().unwrap();
+    d.press_key(K::Esc, false);
+    d.on(paste(late));
+    assert_eq!(d.a.ed_text, "keep this");
+    d.a.ask_password();
+    d.on(paste(late));
+    assert!(d.a.typed_secret().is_empty());
+}
+
+#[test]
+fn hiding_the_window_or_losing_the_gateway_drops_the_password_form() {
+    let mut d = desk();
+    d.a.ask_password();
+    d.a.typed("private");
+    d.a.close_verification();
+    assert!(d.a.popup.is_none());
+    d.a.ask_password();
+    d.a.typed("private");
+    d.on(Ev::Incompatible);
+    assert!(d.a.popup.is_none());
+}
+
+#[test]
+fn notice_opens_the_exact_message_for_its_account() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 989, read: false, can_reply: true };
+    d.on(Ev::Notice(crate::notify::Notice { account: MIRA, ..n }));
+    assert_eq!(d.a.chan, GENERAL);
+    d.on(Ev::Notice(n));
+    assert_eq!(d.a.chan, RANDOM);
+    assert_eq!(d.a.flash.map(|f| f.0), Some(989));
+    d.page(At::Around(989), 980..1001);
+    assert_eq!(d.a.lay.jump, Some((989, None)));
+}
+
+#[test]
+fn notice_marks_read_without_opening_or_clearing_newer_messages() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.said(1001, RANDOM, MIRA);
+    d.said(1002, RANDOM, MIRA);
+    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 1001, read: true, can_reply: false };
+    d.on(Ev::Notice(n));
+    assert_eq!(d.a.d.read_to(RANDOM), 1000);
+    d.on(Ev::Notice(crate::notify::Notice { message: 1002, ..n }));
+    assert_eq!(d.a.d.read_to(RANDOM), 1002);
+    assert_eq!(d.a.chan, GENERAL);
+}
+
+#[test]
+fn desktop_links_move_at_once_but_ask_for_the_rest_and_leave_forms_alone() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Launch(String::new()));
+    assert_eq!(d.a.chan, GENERAL);
+    assert!(d.a.popup.is_none());
+    let link = format!("fluxer://channels/{TEA}/{RANDOM}/984");
+    d.a.ask_password();
+    d.on(Ev::Launch(link.clone()));
+    assert!(matches!(d.a.popup, Some(Popup::Verify(_))));
+    assert_eq!(d.a.chan, GENERAL);
+    d.press_key(K::Esc, false);
+    d.on(Ev::Launch(link));
+    assert!(d.a.popup.is_none());
+    assert_eq!(d.a.chan, RANDOM);
+    assert_eq!(d.a.flash.map(|f| f.0), Some(984));
+
+    let person = format!("fluxer://users/{MIRA}");
+    d.on(Ev::Launch(person.clone()));
+    d.paint();
+    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!() };
+    assert!(matches!(&items[0].1, Act::Url(u) if u == &person));
+    d.press_key(K::Enter, false);
+    assert!(d.a.popup.is_none());
+}
+
+#[test]
+fn the_notification_menu_explains_what_will_be_inherited() {
+    let mut d = desk();
+    d.a.d.channels.get_mut(&GENERAL).unwrap().parent_id = 55;
+    d.a.d.channels.insert(55, Channel { id: 55, guild_id: TEA, kind: 4, ..Default::default() });
+    d.on(Ev::GuildSettings(Box::new(from(json!({
+        "guild_id": "10", "message_notifications": 0,
+        "channel_overrides": {"55": {"message_notifications": 1}, "100": {"message_notifications": 2}}
+    })))));
+    d.a.level_menu(GENERAL);
+    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!() };
+    assert!(items.iter().any(|(s, _)| s == "Nothing (current)"));
+    assert!(items.iter().any(|(s, _)| s == "Category · Only mentions"));
+    d.a.act(Act::GuildMenu(TEA));
+    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!() };
+    assert!(items.iter().any(|(_, a)| matches!(a, Act::Notify(TEA, 0, crate::notify::Change::Level(3)))));
+}
+
+#[test]
+fn shortcuts_in_search_do_not_cut_or_undo_the_channel_draft() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("keep this");
+    d.a.act(Act::Search);
+    d.a.typed("query");
+    for key in ["z", "a", "x"] {
+        d.a.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
+        assert_eq!(d.a.ed_string(), "keep this");
+    }
+    d.a.pasted(" here");
+    assert_eq!(d.a.search.as_ref().unwrap().q, "query here");
+    d.a.act(Act::CloseSearch);
+    d.a.undo_text(false);
+    assert_eq!(d.a.ed_string(), "");
+}
+
+#[test]
+fn writing_undo_groups_typing_and_restores_selection_and_mentions() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let a = &mut d.a;
+    let ctrl = |a: &mut App, text: &str, shift| {
+        a.key(KeyIn { k: K::Char, text: text.into(), ctrl: true, shift, alt: false });
+    };
+    for ch in ["c", "a", "f", "é"] {
+        a.typed(ch);
+    }
+    ctrl(a, "z", false);
+    assert_eq!(a.ed_text, "");
+    ctrl(a, "z", true);
+    assert_eq!(a.ed_text, "café");
+    ctrl(a, "a", false);
+    ctrl(a, "b", false);
+    a.pasted("https://example.org");
+    ctrl(a, "z", false);
+    assert_eq!(a.ed_text, "**café**");
+    assert_eq!(a.ed.copy_selection().as_deref(), Some("café"));
+    ctrl(a, "z", false);
+    assert_eq!(a.ed_text, "café");
+    a.typed("@hel");
+    ctrl(a, "y", false);
+    assert_eq!(a.ed_text, "@hel");
+    a.comp = Some(Complete {
+        start: 0,
+        items: vec![("@Helen".into(), "@Helen ".into(), Some(Emoji { id: MIRA, ..Default::default() }))],
+        sel: 0,
+        stickers: false,
+    });
+    a.accept(0);
+    ctrl(a, "z", false);
+    assert_eq!(a.ed_text, "@hel");
+    assert!(a.picked.is_empty());
+    ctrl(a, "y", false);
+    assert_eq!(a.encode(&a.ed_text), "<@2>");
+    a.sent_text();
+    ctrl(a, "z", false);
+    assert!(a.ed_text.is_empty());
+}
+
+#[test]
+fn writing_selects_to_either_end_of_a_multiline_draft() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let a = &mut d.a;
+    a.set_editor("first\nsecond");
+    for (k, shift) in [(K::Home, true), (K::Home, false), (K::End, true)] {
+        a.key(KeyIn { k, text: String::new(), ctrl: true, shift, alt: false });
+        assert_eq!(a.ed.copy_selection().as_deref(), shift.then_some("first\nsecond"));
+    }
+}
+
+#[test]
+fn writing_continues_lists_and_quotes_except_in_code() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    for (before, after) in [
+        ("  - a", "  - a\n  - "),
+        ("  - ", ""),
+        ("> 9. café", "> 9. café\n> 10. "),
+        ("> 10. ", "> "),
+        ("> ", ""),
+        ("> hello", "> hello\n> "),
+        ("* one\n* ", "* one\n"),
+        ("not - a", "not - a\n"),
+        ("+ ", "+ \n"),
+        ("+ one", "+ one\n"),
+        ("```\n- a", "```\n- a\n"),
+    ] {
+        d.a.set_editor(before);
+        d.press_key(K::Enter, true);
+        assert_eq!(d.a.ed_text, after);
+        d.a.undo_text(false);
+        assert_eq!(d.a.ed_text, before);
+    }
+    d.a.set_editor("1. ab");
+    d.press_key(K::Left, false);
+    d.press_key(K::Enter, true);
+    assert_eq!(d.a.ed_text, "1. a\n2. b");
+}
+
+#[test]
+fn writing_counts_wire_text_and_keeps_a_failed_conversion() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let a = &mut d.a;
+    a.d.max_message = 5;
+    a.set_editor("abc");
+    assert_eq!(a.ed_count, None);
+    a.set_editor("a\u{1f600}b");
+    assert_eq!(a.ed_count, Some(4));
+    a.set_editor("/msg @friend private");
+    a.attach_text();
+    assert!(a.files.is_empty());
+    assert_eq!(a.ed_text, "/msg @friend private");
+    a.set_editor("@silent abcdef");
+    assert_eq!(a.ed_count, Some(6));
+    a.send();
+    assert!(a.pending.is_empty());
+    assert_eq!(a.ed_text, "@silent abcdef");
+    a.d.max_file = 3;
+    a.attach_text();
+    assert_eq!(a.ed_text, "@silent abcdef");
+    a.d.max_file = 100;
+    a.attach_text();
+    assert_eq!(a.ed_text, "@silent ");
+    assert_eq!(a.files[0].name, "message.txt");
+    assert_eq!(a.files[0].data.len(), 6);
+    a.send();
+    assert_eq!(a.pending[0].body["flags"], 4096);
+    assert_eq!(a.pending[0].body["content"], "");
+}
+
+#[test]
+fn writing_ranks_mentions_and_keeps_a_keyboard_choice_when_names_arrive() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let joined = |id: Id, name: &str| Ev::Members {
+        guild: TEA,
+        members: vec![from(json!({"user": {"id": id, "username": name}}))],
+        nonce: 0,
+    };
+    d.on(joined(3, "mary_ann"));
+    d.on(joined(4, "anny"));
+    d.on(joined(5, "joanna"));
+    d.on(joined(6, "ann"));
+    d.a.typed("@ann");
+    let list = d.a.comp.as_ref().unwrap();
+    let names: Vec<_> = list.items.iter().map(|i| i.0.as_str()).collect();
+    assert_eq!(names, ["@ann", "@anny", "@mary_ann", "@joanna"]);
+    d.press_key(K::Down, false);
+    d.press_key(K::Down, false);
+    d.on(joined(7, "anna"));
+    let list = d.a.comp.as_ref().unwrap();
+    assert_eq!(list.items[list.sel].0, "@mary_ann");
+    d.press_key(K::PgDn, false);
+    let list = d.a.comp.as_ref().unwrap();
+    assert_eq!(list.items[list.sel].0, "@joanna");
+    d.press_key(K::PgUp, false);
+    d.press_key(K::Tab, true);
+    d.press_key(K::Tab, false);
+    assert_eq!(d.a.ed_text, "@joanna ");
+    d.a.typed("@ann");
+    d.press_key(K::Esc, false);
+    d.on(joined(8, "annette"));
+    assert!(d.a.comp.is_none());
+}
+
+#[test]
+fn writing_ranks_exact_channels_and_stickers_before_partial_matches() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.d.channels.get_mut(&RANDOM).unwrap().name = "gen".into();
+    d.a.typed("#gen");
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].0, "#gen");
+    d.a.clear_editor();
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().stickers = from(json!([
+        {"id": 31, "name": "wave_back"}, {"id": 32, "name": "wave"}
+    ]));
+    d.a.d.prefs.stickers = vec![31];
+    d.a.typed("/sticker wave");
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].2.as_ref().unwrap().id, 32);
+}
+
+#[test]
+fn writing_recent_emoji_follow_the_account_and_exclude_code() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let wave = emojis::get_by_shortcode("wave").unwrap().as_str();
+    let clap = emojis::get_by_shortcode("clap").unwrap().as_str();
+    let mut sent = msg(1002, GENERAL, ME);
+    sent.content = format!("{wave}{clap}{wave} <:test:309>\n```\n<:code:900>\n```");
+    d.on(Ev::Create(Box::new(sent)));
+    assert_eq!(d.a.d.recent_emoji, ["309".into(), format!("unicode:{wave}"), format!("unicode:{clap}")]);
+    let mut other = ready();
+    other["user"]["id"] = "33".into();
+    d.on(Ev::Ready(Box::new(from(other))));
+    assert!(d.a.d.recent_emoji.is_empty());
+}
+
+#[test]
+fn writing_finds_the_open_draft_and_parked_files_by_channel() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.add_file("draft.txt".into(), crate::upload::Source::Memory(Arc::new(vec![1])));
+    d.open(RANDOM, 990..1001);
+    d.a.typed("unfinished");
+    assert_eq!(d.a.drafts_like("").len(), 2);
+    assert_eq!(d.a.drafts_like("#gen"), [GENERAL]);
+    assert_eq!(d.a.drafts_like("random Tea"), [RANDOM]);
+    d.a.clear_editor();
+    assert_eq!(d.a.drafts_like(""), [GENERAL]);
+    d.a.open(GENERAL);
+    d.a.act(Act::Unattach(0));
+    assert!(d.a.drafts_like("").is_empty());
+}
+
+#[test]
+fn a_delayed_message_cue_cannot_outlive_a_change_to_quiet_or_another_account() {
+    let mut d = desk();
+    d.a.cfg.notify = true;
+    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 1001, read: false, can_reply: true };
+    d.a.d.set.status = "dnd".into();
+    d.on(Ev::MessageCue(n));
+    d.a.d.set.status = "online".into();
+    d.on(Ev::MessageCue(crate::notify::Notice { account: MIRA, ..n }));
+    d.a.d.channels.get_mut(&RANDOM).unwrap().nsfw_override = Some(true);
+    d.on(Ev::MessageCue(n));
+    d.a.d.channels.get_mut(&RANDOM).unwrap().nsfw_override = None;
+    assert!(d.a.sounds.made.is_empty());
+    d.on(Ev::MessageCue(n));
+    assert_eq!(d.a.sounds.made, [crate::voice::Cue::Message]);
+}
+
+#[test]
+fn inline_reply_uses_the_notified_message_and_leaves_the_composer_alone() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("Draft in general");
+    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 984, read: false, can_reply: true };
+    d.on(Ev::ReplyNotice(crate::notify::Notice { account: MIRA, ..n }, "wrong account".into()));
+    d.on(Ev::ReplyNotice(crate::notify::Notice { chan: 999, ..n }, "gone".into()));
+    d.on(Ev::ReplyNotice(n, "   ".into()));
+    let limit = d.a.d.max_message;
+    d.a.d.max_message = 1;
+    d.on(Ev::ReplyNotice(n, "\u{1D11E}".into()));
+    d.a.d.max_message = limit;
+    assert!(d.a.pending.is_empty());
+    d.on(Ev::ReplyNotice(n, "/ban is just text".into()));
+    assert_eq!(d.a.pending.len(), 1);
+    let p = &d.a.pending[0];
+    assert_eq!(p.channel, RANDOM);
+    assert_eq!(p.body["content"], "/ban is just text");
+    assert_eq!(p.body["message_reference"]["message_id"], "984");
+    assert_eq!(p.body["allowed_mentions"]["replied_user"], false);
+    assert_eq!(d.a.chan, GENERAL);
+    assert_eq!(d.a.ed_string(), "Draft in general");
 }

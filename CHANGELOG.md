@@ -22,20 +22,18 @@
   Right-click one to react to it, copy it or delete it without leaving the list. Long
   ones open up on a click.
 - Voice channels have a speaker before their name in the channel list.
-- "(edited)" is smaller and no longer looks like part of the message. Rest the pointer
-  on it to see when that was last.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
 - On Linux, videos up to 4K play in the chat instead of opening in another app.
 - Videos load up to 8 MB ahead, with larger requests while they play on. 4K needs that.
-- Rest the pointer on a time in the chat to see the day of the week, the date, the
-  seconds and how long ago that was or how far ahead it is. This works for the time next
-  to a name, times that people wrote and those of link previews.
+- The exact time under the pointer now also says the day of the week and how long ago
+  that was or how far ahead it is. It works for link previews, closed polls and lines
+  such as "joined the server" too.
 - Text that is taller than the message box scrolls with the wheel, or by dragging past
   its edge while selecting.
-- From 500 characters before the limit on, the number that still fits is shown below the
-  message box. It turns from grey through amber to red, and is negative for what is too
-  much. A message that is too long stays in the box instead of being refused.
+- The number below the message box counts down what still fits, from 500 characters
+  before the limit on. It turns from grey through amber to red, and is negative for what
+  is too much.
 - Select text in the message box for buttons that make it bold, italic, underlined,
   struck through, code or a spoiler. A second press takes that away again.
 
@@ -49,6 +47,117 @@
   Fluxer refuses an empty search.
 - Pictures, videos, sound and files whose name has letters such as é or Ж no longer
   fail to load, play or save. Pictures said "Preview unavailable".
+
+## 0.6.0
+
+**Getting around**
+
+- Ctrl+K now finds commands, settings pages and unfinished drafts besides channels and
+  people, and puts the places you visit most first.
+- Move with the keyboard: Alt+Up and Alt+Down for channels, with Shift for unread ones
+  and with Ctrl for servers. Shift+PageUp goes to the first unread message.
+- Ctrl+/ lists every shortcut and can be searched.
+- Tabs for channels. Middle-click or Ctrl+click a channel to open one. They are still
+  there after a restart.
+- Back and forward return to the message you were reading.
+- Jump to any date from the menu of a channel or message.
+- Filter and sort search results with the mouse.
+- Unread channels and servers outside the visible part of a list are pointed out.
+
+**Messages and media**
+
+- Tables, alerts, nested lists and all of Fluxer's timestamps are shown as they should
+  be. Eleven more groups of programming languages have colours.
+- Long messages and code are folded, with "Show more". Code has a copy button.
+- Undo and redo while writing. Lists continue on the next line, and text that is too
+  long can be sent as a file.
+- Rename and reorder files before you send them.
+- A paste or a chosen file never ends up in another channel when you move on while it
+  loads.
+- Copying a selection keeps covered spoilers covered.
+- Start a message with `@silent` to send it without a notification.
+- Recent emoji, and a skin tone that follows your account.
+- Look through the pictures of a channel with the arrow keys, and copy one with Ctrl+C.
+- A video can float above the chat while you go elsewhere. Drag it, resize it, or play
+  it at 0.75 to 2 times the speed.
+- Small text files can be read in the chat. Forums can show their posts as a gallery.
+- Files over 100 MB also work in the first message of a forum post.
+- Gifts show what they are and until when they can be used.
+
+**Calls**
+
+- Choose how sharp and smooth your shared screen is, up to 2160p and 60 frames a second
+  where the server allows it. You can change it while you share.
+- Share a Mac's sound along with its screen, from macOS 13 on.
+- See who is watching your screen.
+- Mute a person or a stream only for yourself, turn the whole call up or down, and bring
+  quiet voices up.
+- Change your microphone or speakers during a call.
+- Everyone in a call has a tile, with or without a camera.
+- The call bar shows how long the call has lasted and its delay.
+- Ring somebody again who didn't answer.
+- Push to talk no longer repeats the end of what you said, and lets go when you pick
+  another key while you hold the old one.
+- An incoming call rings as loud as you set your sounds.
+
+**Servers**
+
+- Pick your own roles where a server offers them. Managers can set up what is offered.
+- View a server as one of its roles, and copy permissions between channels.
+- Change a server's pictures and invite card, pause its invites, and choose who can read
+  older messages.
+- Sort and filter the member list, and combine filters in the audit log.
+- Follow announcement channels. Hide muted channels. Mark a whole category as read.
+- Name emoji and stickers before you upload them.
+- Changing permissions, stickers or privacy keeps what somebody else, or you on another
+  device, changed a moment earlier.
+- The permission to see a channel's members can now be changed.
+- Search public servers by language and tags.
+
+**People**
+
+- Write to someone right from their profile.
+- Pin and close direct messages. Friend nicknames are used everywhere.
+- See who is in a call, on camera or sharing a screen.
+- Group links that last a day, a list of a group's invites, and leaving quietly.
+
+**Your account**
+
+- Sign out your other devices, and see and remove the apps that have access.
+- Choose your badges, linked accounts, time zone, and who may see them.
+- Choose for each server who can send you direct messages.
+
+**Look and feel**
+
+- Eight new themes: Porcelain, Orchard, Gelato, Print, Phosphor, Kiln, Soundings and
+  Cabaret. Try one from Ctrl+T, then keep it or undo.
+- Follow the light or dark setting of your system, with a theme for each.
+- A new Chat page in Settings: compact messages, space between them, 12 or 24 hours,
+  seconds, role colours and more.
+- Reduced motion follows your system, or can be set by hand.
+- Smoother scrolling and typing, and GIFs no longer hold up the rest of the window.
+- Risky choices come last in every menu.
+
+**Your desktop**
+
+- A notification opens its exact message. On Linux and macOS you can also reply from it
+  or mark the message as read, where the desktop supports it.
+- Do not disturb on your system is respected.
+- An optional tray icon, starting at login, and a count on the app icon.
+- The window comes back where it was, and starting nyxr twice shows the one that runs.
+- Fluxer links can open in nyxr. It goes straight to places you are in, and asks about
+  anything else.
+- Streamer mode also hides drafts, nicknames, activity and more kinds of invite links.
+- On Windows: drop files from Explorer, a real Save As dialog, and a title bar in the
+  colours of the theme.
+- On macOS: the usual menus, and updates that install themselves.
+- An update keeps the version before it, in case you need to go back.
+- Notifications work again on older systems such as Ubuntu 22.04.
+- Text from input methods, for Chinese or Japanese for example, is shown while you
+  compose it on Windows and macOS.
+
+The new parts for Windows and macOS have not been tried on real desktops yet. Please
+open an issue if something is wrong.
 
 ## 0.5.1
 

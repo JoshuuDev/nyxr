@@ -1,7 +1,8 @@
 //! ScreenCaptureKit is newer than our macOS 11 deployment target. Load it
 //! only when sharing and look up the macOS 14 picker separately.
 use super::mac_pixels::{Image, BGRA};
-use super::Desktop;
+use super::{mac_sound, Desktop, ScreenAudio};
+use crate::voice::Quality;
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::{autoreleasepool, Allocated, Retained};
@@ -14,7 +15,7 @@ use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_foundation::{NSArray, NSError, NSPoint, NSRect, NSSize, NSString};
 use std::sync::{
     atomic::{AtomicBool, Ordering::Relaxed},
-    mpsc,
+    mpsc, Arc,
 };
 use std::time::{Duration, Instant};
 
@@ -24,13 +25,12 @@ const OLD: &str = "Sharing a screen needs macOS 12.3 or later.";
 const ACCESS: &str = "Allow nyxr in System Settings, Privacy & Security, Screen Recording, then reopen nyxr.";
 const POLL: Duration = Duration::from_millis(100);
 
-fn size(w: f64, h: f64) -> Res<(usize, usize)> {
+fn size(w: f64, h: f64, quality: Quality) -> Res<(usize, usize)> {
     if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
         return Err("Choose a visible screen or window.".into());
     }
-    let scale = (1920.0 / w).min(1080.0 / h).min(1.0);
-    let even = |n: f64| ((n * scale) as usize & !1).max(2);
-    Ok((even(w), even(h)))
+    let (w, h) = quality.fit(w as i32, h as i32);
+    Ok((w as usize, h as usize))
 }
 
 struct Choice {
@@ -50,7 +50,7 @@ extern_protocol!(
 );
 extern_protocol!(
     /// # Safety
-    /// Handle video samples on the serial output queue with the signature in SCStream.h.
+    /// Handle screen and audio samples on the serial output queue with the signature in SCStream.h.
     #[allow(clippy::missing_safety_doc, reason = "Clippy misses the safety section inside extern_protocol!")]
     unsafe trait SCStreamOutput: NSObjectProtocol {}
 );
@@ -209,6 +209,7 @@ fn choose(mut list: Vec<(String, Choice)>) -> Answer {
 }
 
 struct Channels {
+    audio: Option<Arc<ScreenAudio>>,
     frames: mpsc::SyncSender<Image>,
     end: mpsc::Sender<Res<()>>,
 }
@@ -223,9 +224,16 @@ define_class!(
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn picture(&self, _: &AnyObject, sample: &CMSampleBuffer, kind: isize) {
             // The serial queue lends a live sample only for this callback.
-            if kind == 0 && unsafe { sample.is_valid() && sample.data_is_ready() } {
+            if !unsafe { sample.is_valid() && sample.data_is_ready() } {
+                return;
+            }
+            if kind == 0 {
                 if let Some(image) = Image::from_sample(sample) {
                     let _ = self.ivars().frames.try_send(image);
+                }
+            } else if kind == 1 {
+                if let Some(audio) = &self.ivars().audio {
+                    audio.receive(sample);
                 }
             }
         }
@@ -246,8 +254,8 @@ fn stopped(error: &NSError) -> Res<()> {
     }
 }
 
-fn configuration(w: f64, h: f64) -> Res<Obj> {
-    let (width, height) = size(w, h)?;
+fn configuration(w: f64, h: f64, quality: Quality) -> Res<Obj> {
+    let (width, height) = size(w, h, quality)?;
     let class = AnyClass::get(c"SCStreamConfiguration").ok_or(OLD)?;
     // SAFETY: properties of SCStreamConfiguration from 12.3. Audio is off by default.
     unsafe {
@@ -256,13 +264,53 @@ fn configuration(w: f64, h: f64) -> Res<Obj> {
         let _: () = msg_send![&config, setHeight: height];
         let _: () = msg_send![&config, setPixelFormat: BGRA];
         let _: () = msg_send![&config, setQueueDepth: 3isize];
-        let _: () = msg_send![&config, setMinimumFrameInterval: CMTime::new(1, 30)];
+        let _: () = msg_send![&config, setMinimumFrameInterval: CMTime::new(1, quality.fps as i32)];
         Ok(config)
     }
 }
 
-fn stream(choice: Choice, stop: &AtomicBool, mut take: impl FnMut(Option<Desktop>) -> Res<()>) -> Res<()> {
-    let config = configuration(choice.width, choice.height)?;
+// SAFETY: stream, output and queue are the live objects below. Keep the
+// original content filter, so a window only shares its application's audio.
+unsafe fn change_sound(
+    stream: &AnyObject,
+    output: &Output,
+    queue: &DispatchQueue,
+    choice: &Choice,
+    quality: Quality,
+    audio: &Arc<ScreenAudio>,
+    on: bool,
+) -> Res<()> {
+    let config = configuration(choice.width, choice.height, quality)?;
+    if on && !mac_sound::enable(&config) {
+        return Err("Cannot exclude the call.".into());
+    }
+    let change: Result<(), Retained<NSError>> = if on {
+        msg_send![stream, addStreamOutput: output, type: 1isize, sampleHandlerQueue: queue, error: _]
+    } else {
+        msg_send![stream, removeStreamOutput: output, type: 1isize, error: _]
+    };
+    if on && change.is_err() {
+        return Err("Cannot add sound.".into());
+    }
+    let listener = audio.clone();
+    let done = RcBlock::new(move |error: *mut NSError| {
+        if !error.is_null() {
+            listener.fail();
+        }
+    });
+    let _: () = msg_send![stream, updateConfiguration: &*config, completionHandler: &*done];
+    Ok(())
+}
+
+fn stream(
+    choice: Choice,
+    stop: &AtomicBool,
+    quality: &std::sync::Mutex<Quality>,
+    audio: Option<Arc<ScreenAudio>>,
+    mut take: impl FnMut(Option<Desktop>) -> Res<()>,
+) -> Res<()> {
+    let mut active = *quality.lock().unwrap();
+    let config = configuration(choice.width, choice.height, active)?;
     let class = AnyClass::get(c"SCStream").ok_or(OLD)?;
     let (frames, rx) = mpsc::sync_channel(1);
     let (end, ended) = mpsc::channel();
@@ -276,7 +324,7 @@ fn stream(choice: Choice, stop: &AtomicBool, mut take: impl FnMut(Option<Desktop
     // SAFETY: register one screen output on a serial queue. The delegate
     // owns only senders so late callbacks cannot reach the caller's stack.
     unsafe {
-        let channels = Channels { frames, end: end_signal };
+        let channels = Channels { audio: audio.clone(), frames, end: end_signal };
         let output: Retained<Output> = msg_send![super(Output::alloc().set_ivars(channels)), init];
         let alloc: Allocated<AnyObject> = msg_send![class, alloc];
         let stream: Obj =
@@ -290,12 +338,36 @@ fn stream(choice: Choice, stop: &AtomicBool, mut take: impl FnMut(Option<Desktop
         let _: () = msg_send![&stream, startCaptureWithCompletionHandler: &*start];
         let began = Instant::now();
         let mut seen = false;
+        let mut listening = false;
         let result = loop {
             if stop.load(Relaxed) {
                 break Ok(());
             }
             if let Ok(result) = ended.try_recv() {
                 break result;
+            }
+            let wanted = *quality.lock().unwrap();
+            if wanted != active {
+                let config = match configuration(choice.width, choice.height, wanted) {
+                    Ok(c) => c,
+                    Err(e) => break Err(e),
+                };
+                // New settings replace the old ones, those for sound included.
+                if listening && !mac_sound::enable(&config) {
+                    break Err("Cannot exclude the call.".into());
+                }
+                let _: () = msg_send![&stream, updateConfiguration: &*config, completionHandler: &*start];
+                active = wanted;
+            }
+            if let Some(audio) = &audio {
+                let on = audio.wanted();
+                if on != listening {
+                    if change_sound(&stream, &output, &queue, &choice, active, audio, on).is_ok() {
+                        listening = on;
+                    } else {
+                        audio.fail();
+                    }
+                }
             }
             let step = match rx.recv_timeout(POLL) {
                 Ok(image) => {
@@ -320,7 +392,12 @@ fn stream(choice: Choice, stop: &AtomicBool, mut take: impl FnMut(Option<Desktop
     }
 }
 
-pub fn capture(stop: &AtomicBool, take: impl FnMut(Option<Desktop>) -> Res<()>) -> Res<()> {
+pub fn capture(
+    stop: &AtomicBool,
+    quality: &std::sync::Mutex<Quality>,
+    audio: Option<Arc<ScreenAudio>>,
+    take: impl FnMut(Option<Desktop>) -> Res<()>,
+) -> Res<()> {
     static SHARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     // A quick restart must wait for the old observer to leave the shared picker.
     let _guard = SHARING.lock().unwrap();
@@ -338,7 +415,7 @@ pub fn capture(stop: &AtomicBool, take: impl FnMut(Option<Desktop>) -> Res<()>) 
         };
         while !stop.load(Relaxed) {
             match rx.recv_timeout(POLL) {
-                Ok(Ok(Some(choice))) if !stop.load(Relaxed) => return stream(choice, stop, take),
+                Ok(Ok(Some(choice))) if !stop.load(Relaxed) => return stream(choice, stop, quality, audio, take),
                 Ok(Err(e)) => return Err(e),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ => break,
@@ -371,13 +448,23 @@ mod tests {
         }
         load().unwrap();
         autoreleasepool(|_| unsafe {
-            let config = configuration(2560., 1440.).unwrap();
+            let config = configuration(2560., 1440., Quality::default()).unwrap();
             let width: usize = msg_send![&config, width];
             let height: usize = msg_send![&config, height];
             let format: u32 = msg_send![&config, pixelFormat];
             let interval: CMTime = msg_send![&config, minimumFrameInterval];
             assert_eq!((width, height, format), (1920, 1080, BGRA));
             assert_eq!(interval, CMTime::new(1, 30));
+            if mac_sound::can_share_sound() {
+                let off: bool = msg_send![&config, capturesAudio];
+                assert!(!off);
+                assert!(mac_sound::enable(&config));
+                let excluded: bool = msg_send![&config, excludesCurrentProcessAudio];
+                let channels: isize = msg_send![&config, channelCount];
+                let rate: isize = msg_send![&config, sampleRate];
+                assert!(excluded);
+                assert_eq!((channels, rate), (2, 48000));
+            }
             // Register the callback classes, checking their protocol signatures.
             use objc2::ClassType;
             let _ = Output::class();
@@ -389,10 +476,10 @@ mod tests {
 
     #[test]
     fn fit_a_display_or_window_without_upscaling() {
-        assert_eq!(size(3840., 2160.).unwrap(), (1920, 1080));
-        assert_eq!(size(1080., 1920.).unwrap(), (606, 1080));
-        assert_eq!(size(721., 501.).unwrap(), (720, 500));
-        assert!(size(f64::NAN, 720.).is_err());
-        assert!(size(0., 720.).is_err());
+        assert_eq!(size(3840., 2160., Quality::default()).unwrap(), (1920, 1080));
+        assert_eq!(size(1080., 1920., Quality::default()).unwrap(), (606, 1080));
+        assert_eq!(size(721., 501., Quality::default()).unwrap(), (720, 500));
+        assert!(size(f64::NAN, 720., Quality::default()).is_err());
+        assert!(size(0., 720., Quality::default()).is_err());
     }
 }

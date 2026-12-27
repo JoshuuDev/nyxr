@@ -2,12 +2,17 @@
 
 use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{Emoji, Id};
+use crate::view::display::Display;
 use cosmic_text::{
     fontdb, Attrs, Buffer, Color as CtColor, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem, Metrics,
     PlatformFallback, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
 };
 use std::collections::{HashMap, HashSet};
 use unicode_script::Script;
+
+mod blocks;
+pub mod stamp;
+pub use blocks::Align;
 
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
@@ -28,15 +33,36 @@ pub enum Span {
     Everyone,
     Emoji(Emoji),
     Spoiler,
+    Hidden(Box<Span>),
     Code,
+    /// Unix seconds and when the label changes next (zero for a fixed time).
+    Time(i64, i64),
+    /// A moment that nyxr wrote itself, not someone in a message.
+    When(i64),
+    Edited(i64),
+    Cell(Align),
     /// A word of a code block in its own colour.
     Tint(crate::syntax::Tint),
     /// A word of a system line that opens something.
     Tap(crate::system::Tap),
-    /// Says that a message was changed, and when that was last.
-    Edited(i64),
-    /// A moment, and whether it is part of what someone wrote.
-    Time(i64, bool),
+}
+
+impl Span {
+    fn covered(self, parent: Option<&Span>) -> Self {
+        if matches!(parent, Some(Self::Spoiler | Self::Hidden(_))) {
+            Self::Hidden(Box::new(self))
+        } else {
+            self
+        }
+    }
+
+    pub fn visible(&self, shown: bool) -> &Self {
+        match self {
+            Self::Hidden(inner) if shown => inner,
+            Self::Hidden(_) => &Self::Spoiler,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -51,6 +77,9 @@ pub enum Kind {
     Para,
     Head(u8),
     Quote,
+    Alert(bool),
+    Item(u8),
+    Table(bool),
     Code,
     Small,
 }
@@ -74,7 +103,7 @@ fn push(out: &mut Vec<Run>, text: &str, st: u8, span: Option<Span>) {
 }
 
 /// `<...>` tokens: mentions, custom emoji, timestamps and bare links.
-fn angle(s: &str) -> Option<(usize, String, Span)> {
+fn angle(display: &Display, s: &str) -> Option<(usize, String, Span)> {
     let end = s.find('>')?;
     let t = &s[1..end];
     let n = end + 1;
@@ -91,8 +120,8 @@ fn angle(s: &str) -> Option<(usize, String, Span)> {
         return (!t.contains(char::is_whitespace)).then(|| (n, t.to_string(), Span::Link(t.to_string())));
     }
     if let Some(r) = t.strip_prefix("t:") {
-        let secs = r.split(':').next()?.parse().ok()?;
-        return Some((n, crate::full_time(secs), Span::Time(secs, true)));
+        let (label, span) = stamp::parse(display, r)?;
+        return Some((n, label, span));
     }
     let (animated, r) = match t.strip_prefix("a:") {
         Some(r) => (true, r),
@@ -119,7 +148,7 @@ fn link_len(s: &str) -> usize {
     n
 }
 
-fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
+fn inline(display: &Display, s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
     let mut i = 0;
     let mut plain = 0;
     let mut prev = ' ';
@@ -154,9 +183,9 @@ fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
                 }
             }
             '<' => {
-                if let Some((n, text, sp)) = angle(rest) {
+                if let Some((n, text, sp)) = angle(display, rest) {
                     flush(out);
-                    out.push(Run { text, st, span: Some(sp) });
+                    out.push(Run { text, st, span: Some(sp.covered(span)) });
                     used = n;
                 }
             }
@@ -187,7 +216,7 @@ fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
                         let e = if m.len() == 2 && body[e + 2..].starts_with(&m[..1]) { e + 1 } else { e };
                         flush(out);
                         let sp = if m == "||" { Some(&Span::Spoiler) } else { span };
-                        inline(&body[..e], st | bit, sp, depth + 1, out);
+                        inline(display, &body[..e], st | bit, sp, depth + 1, out);
                         used = e + 2 * m.len();
                         break;
                     }
@@ -203,7 +232,7 @@ fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
                         let web = ["https://", "http://", "fluxer:/"].iter().any(|s| u.starts_with(s));
                         if web && !label.is_empty() && !label.contains('\n') && !u.contains(char::is_whitespace) {
                             flush(out);
-                            inline(label, st, Some(&Span::Link(u.into())), depth + 8, out);
+                            inline(display, label, st, Some(&Span::Link(u.into()).covered(span)), depth + 8, out);
                             used = 1 + label.len() + 2 + url.len() + 1;
                         }
                     }
@@ -231,7 +260,7 @@ fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
                 for w in ["@everyone", "@here"] {
                     if rest.starts_with(w) {
                         flush(out);
-                        push(out, w, st, Some(Span::Everyone));
+                        push(out, w, st, Some(Span::Everyone.covered(span)));
                         used = w.len();
                     }
                 }
@@ -251,7 +280,7 @@ fn inline(s: &str, st: u8, span: Option<&Span>, depth: u8, out: &mut Vec<Run>) {
 }
 
 /// A code block as runs, the parts to colour on their own.
-fn tinted(lang: &str, code: &str) -> Vec<Run> {
+pub(crate) fn tinted(lang: &str, code: &str) -> Vec<Run> {
     let run = |text: &str, span| Run { text: text.into(), st: CODE, span };
     let mut out = Vec::new();
     let mut done = 0;
@@ -268,19 +297,43 @@ fn tinted(lang: &str, code: &str) -> Vec<Run> {
     out
 }
 
+/// For callers that only inspect the structure, such as link extraction.
 pub fn parse(src: &str) -> Vec<Block> {
+    parse_with(&Display::default(), src)
+}
+
+pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = src.trim_end();
     let mut para = String::new();
-    fn flush(p: &mut String, out: &mut Vec<Block>) {
+    let flush = |p: &mut String, out: &mut Vec<Block>| {
         if !p.is_empty() {
             let mut runs = Vec::new();
-            inline(p.trim_end_matches('\n'), 0, None, 0, &mut runs);
+            inline(display, p.trim_end_matches('\n'), 0, None, 0, &mut runs);
             out.push(Block { kind: Kind::Para, runs });
             p.clear();
         }
-    }
+    };
     while !rest.is_empty() {
+        // A spoiler at the start of a line can contain whole blocks. Its
+        // first closing pair ends it, so the inner parse cannot nest these.
+        if let Some((inside, after)) = rest.trim_start_matches(' ').strip_prefix("||").and_then(|s| s.split_once("||"))
+        {
+            if inside.contains('\n') && !inside.trim().is_empty() {
+                flush(&mut para, &mut out);
+                for mut block in parse_with(display, inside.trim_matches('\n')) {
+                    for run in &mut block.runs {
+                        run.span = Some(match run.span.take() {
+                            Some(s) => Span::Hidden(Box::new(s)),
+                            None => Span::Spoiler,
+                        });
+                    }
+                    out.push(block);
+                }
+                rest = after.strip_prefix('\n').unwrap_or(after);
+                continue;
+            }
+        }
         if let Some(body) = rest.strip_prefix("```") {
             if let Some(e) = body.find("```") {
                 flush(&mut para, &mut out);
@@ -302,41 +355,46 @@ pub fn parse(src: &str) -> Vec<Block> {
         let n = cut.unwrap_or(eol);
         let line = &rest[..n];
         let t = line.trim_end_matches('\n');
-        let (kind, body) = if let Some(b) = t.strip_prefix("### ") {
-            (Kind::Head(3), b)
-        } else if let Some(b) = t.strip_prefix("## ") {
-            (Kind::Head(2), b)
-        } else if let Some(b) = t.strip_prefix("# ") {
-            (Kind::Head(1), b)
-        } else if let Some(b) = t.strip_prefix("-# ") {
-            (Kind::Small, b)
-        } else if let Some(b) = t.strip_prefix("> ") {
-            (Kind::Quote, b)
-        } else {
-            (Kind::Para, t)
-        };
-        if kind == Kind::Para {
-            let lead = t.len() - t.trim_start().len();
-            match t.trim_start().strip_prefix("- ").or_else(|| t.trim_start().strip_prefix("* ")) {
-                Some(b) => {
-                    para.push_str(&t[..lead]);
-                    para.push_str("• ");
-                    para.push_str(b);
-                    para.push('\n');
-                }
-                None => para.push_str(line),
+        if t.contains('|') {
+            if let Some((rows, used)) = blocks::table(display, rest) {
+                flush(&mut para, &mut out);
+                out.extend(rows);
+                rest = &rest[used..];
+                continue;
             }
-        } else {
+        }
+        if let Some(body) = rest.trim_start_matches(' ').strip_prefix(">>> ") {
             flush(&mut para, &mut out);
             let mut runs = Vec::new();
-            inline(body, if matches!(kind, Kind::Head(_)) { BOLD } else { 0 }, None, 0, &mut runs);
-            match out.last_mut() {
-                Some(l) if kind == Kind::Quote && l.kind == kind => {
-                    l.runs.push(Run { text: "\n".into(), st: 0, span: None });
-                    l.runs.extend(runs);
+            inline(display, body, 0, None, 0, &mut runs);
+            out.push(Block { kind: Kind::Quote, runs });
+            break;
+        }
+        if let Some((kind, body)) = blocks::heading(t) {
+            flush(&mut para, &mut out);
+            let mut runs = Vec::new();
+            inline(display, body, if kind == Kind::Small { 0 } else { BOLD }, None, 0, &mut runs);
+            out.push(Block { kind, runs });
+        } else if let Some(body) = t.trim_start().strip_prefix("> ") {
+            flush(&mut para, &mut out);
+            if let Some(alert) = blocks::alert(display, body) {
+                out.push(alert);
+            } else {
+                let mut runs = Vec::new();
+                inline(display, body, 0, None, 0, &mut runs);
+                match out.last_mut() {
+                    Some(l) if matches!(l.kind, Kind::Quote | Kind::Alert(_)) => {
+                        l.runs.push(Run { text: "\n".into(), st: 0, span: None });
+                        l.runs.extend(runs);
+                    }
+                    _ => out.push(Block { kind: Kind::Quote, runs }),
                 }
-                _ => out.push(Block { kind, runs }),
             }
+        } else if let Some(item) = blocks::item(display, t) {
+            flush(&mut para, &mut out);
+            out.push(item);
+        } else {
+            para.push_str(line);
         }
         rest = &rest[n..];
     }
@@ -345,13 +403,30 @@ pub fn parse(src: &str) -> Vec<Block> {
 }
 
 /// One line of plain text for previews and notifications.
-pub fn plain(src: &str, name: &dyn Fn(&Span) -> String) -> String {
+pub fn plain(display: &Display, src: &str, name: &dyn Fn(&Span) -> String) -> String {
+    readable(display, src, false, name).replace('\n', " ").trim().into()
+}
+
+/// Keep paragraph breaks and code indentation when copying a message.
+pub fn readable(display: &Display, src: &str, shown: bool, name: &dyn Fn(&Span) -> String) -> String {
     let mut s = String::new();
-    for b in parse(src) {
+    for (i, b) in parse_with(display, src).into_iter().enumerate() {
+        if i > 0 {
+            s.push('\n');
+        }
+        let mut hidden = false;
         for r in b.runs {
-            match &r.span {
+            let span = r.span.as_ref().map(|sp| sp.visible(shown));
+            if !shown && span == Some(&Span::Spoiler) {
+                if !hidden {
+                    s += "▒▒▒";
+                }
+                hidden = true;
+                continue;
+            }
+            hidden = false;
+            match span {
                 Some(Span::Emoji(e)) => s += &format!(":{}:", e.name),
-                Some(Span::Spoiler) => s += "▒▒▒",
                 Some(sp @ Span::Link(u)) if r.text == *u => {
                     let n = name(sp);
                     s += if n.is_empty() { u } else { &n };
@@ -360,9 +435,8 @@ pub fn plain(src: &str, name: &dyn Fn(&Span) -> String) -> String {
                 _ => s += &r.text,
             }
         }
-        s.push(' ');
     }
-    s.replace('\n', " ").trim().into()
+    s
 }
 
 /// True when a message is only a few emoji, which are then drawn large.
@@ -509,8 +583,6 @@ pub struct Look<'a> {
     pub link: Color,
     pub mention: Color,
     pub code_color: Color,
-    /// What isn't part of what someone wrote.
-    pub note: Color,
     /// Keywords, strings, numbers and comments in code.
     pub tint: [Color; 4],
     pub emoji: f32,
@@ -618,6 +690,32 @@ fn drawable(db: &fontdb::Database) -> (Vec<u64>, Option<&'static str>) {
     (all, most.1.map(|n| &*n.leak()))
 }
 
+/// Labels are never edited or selected. Keep just the positions needed to draw
+/// them again, without the text, shaping buffers and line layout.
+struct Label {
+    glyphs: Box<[cosmic_text::PhysicalGlyph]>,
+    w: i32,
+    h: i32,
+    line: i32,
+}
+
+impl Label {
+    fn new(t: TextBlock) -> Self {
+        let line = t.buf.layout_runs().next().map_or(0, |r| r.line_y.round() as i32);
+        let glyphs = t.buf.layout_runs().flat_map(|run| {
+            let at = (0.0, run.line_y.round());
+            run.glyphs.iter().map(move |g| g.physical(at, 1.0))
+        });
+        Self { glyphs: glyphs.collect(), w: t.w, h: t.h, line }
+    }
+
+    fn draw(&self, fs: &mut FontSystem, cache: &mut SwashCache, cv: &mut Canvas, x: i32, y: i32, c: Color) {
+        for p in &self.glyphs {
+            glyph(fs, cache, cv, p, x, y, c);
+        }
+    }
+}
+
 pub struct Fonts {
     pub fs: FontSystem,
     /// The font list before any font was opened, to start over from.
@@ -632,7 +730,7 @@ pub struct Fonts {
     met: Vec<&'static str>,
     sought: HashSet<(fontdb::ID, Weight)>,
     cache: SwashCache,
-    labels: HashMap<(u64, u32, u32), TextBlock>,
+    labels: HashMap<(u64, u32, u32), Label>,
     /// How tall capitals are, for a font and size.
     caps: HashMap<(u64, u32), i32>,
     advance: HashMap<String, f32>,
@@ -679,6 +777,11 @@ impl Fonts {
             _ => None,
         });
         files.collect::<HashSet<_>>().len()
+    }
+
+    /// Family names from the original database, without the fallback aliases we add.
+    pub fn families(&self) -> impl Iterator<Item = &str> {
+        self.pristine.faces().filter_map(|f| f.families.first().map(|(name, _)| name.as_str()))
     }
 
     /// The first installed font of a list such as "Inter, Noto Sans". Without
@@ -858,7 +961,7 @@ impl Fonts {
             if let Some(s) = &r.span {
                 spans.push(s.clone());
                 a = a.metadata(spans.len());
-                match s {
+                match s.visible(true) {
                     Span::Emoji(_) => {
                         let a = a.letter_spacing(look.emoji / look.size - em);
                         parts.push(("M".into(), a));
@@ -872,7 +975,7 @@ impl Fonts {
                         a = a.color(ct(look.link))
                     }
                     Span::User(_) | Span::Role(_) | Span::Channel(_) | Span::Everyone => {
-                        let (t, c) = if r.text.is_empty() { name(s) } else { (r.text.clone(), None) };
+                        let (t, c) = if r.text.is_empty() { name(s.visible(true)) } else { (r.text.clone(), None) };
                         parts.push((line(&t).into_owned(), a.color(ct(c.unwrap_or(look.mention)))));
                         continue;
                     }
@@ -881,9 +984,19 @@ impl Fonts {
                     Span::Tap(crate::system::Tap::Person(_)) => {}
                     Span::Tap(_) => a = a.color(ct(look.link)),
                     Span::Edited(_) => {
-                        a = a.color(ct(look.note)).metrics(Metrics::new((look.size * 0.8).round(), look.line));
+                        let size = look.size * 0.82;
+                        a = a.metrics(Metrics::new(size, look.line));
+                        if let Some(col) = name(s).1 {
+                            a = a.color(ct(col));
+                        }
                     }
-                    Span::Jump(_) | Span::Spoiler | Span::Code | Span::Time(..) => {}
+                    Span::Cell(_)
+                    | Span::Time(..)
+                    | Span::When(_)
+                    | Span::Jump(_)
+                    | Span::Spoiler
+                    | Span::Hidden(_)
+                    | Span::Code => {}
                 }
             }
             for (t, emoji) in split_emoji(&shown) {
@@ -916,50 +1029,52 @@ impl Fonts {
         TextBlock { buf, spans: vec![], veiled: vec![], w: w.ceil() as i32, h: h.ceil() as i32 }
     }
 
-    fn label(&mut self, s: &str, family: &str, size: f32, bold: bool, max_w: i32) -> (u64, u32, u32) {
+    fn label(&mut self, s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> (u64, u32, u32) {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut h = DefaultHasher::new();
-        (s, family, bold).hash(&mut h);
+        (s, family, bold, middle).hash(&mut h);
         let key = (h.finish(), size.to_bits(), max_w.max(1) as u32);
         if !self.labels.contains_key(&key) {
             if self.labels.len() > 500 {
                 self.labels.clear();
             }
-            let mut a = Attrs::new().family(Family::Name(family));
-            if bold {
-                a = a.weight(Weight::BOLD);
-            }
-            let mut buf = Buffer::new(&mut self.fs, Metrics::new(size, (size * 1.35).round()));
-            buf.set_wrap(Wrap::None);
-            buf.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(1)));
-            buf.set_size(Some(max_w.max(1) as f32), None);
-            let one = self.known(&line(s)).into_owned();
-            let parts = split_emoji(&one)
-                .into_iter()
-                .map(|(t, e)| (t, if e { a.clone().family(Family::Name(EMOJI_FONT)) } else { a.clone() }));
-            // The next label starts at x + the measured width, in either writing direction.
-            buf.set_rich_text(parts, &a, Shaping::Advanced, Some(cosmic_text::Align::Left));
-            let t = self.finish(buf);
+            let t = Label::new(self.shape_label(s, family, size, bold, max_w, middle));
             self.labels.insert(key, t);
         }
         key
     }
 
+    fn shape_label(&mut self, s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> TextBlock {
+        let mut a = Attrs::new().family(Family::Name(family));
+        if bold {
+            a = a.weight(Weight::BOLD);
+        }
+        let mut buf = Buffer::new(&mut self.fs, Metrics::new(size, (size * 1.35).round()));
+        buf.set_wrap(Wrap::None);
+        let line_limit = EllipsizeHeightLimit::Lines(1);
+        buf.set_ellipsize(if middle { Ellipsize::Middle(line_limit) } else { Ellipsize::End(line_limit) });
+        buf.set_size(Some(max_w.max(1) as f32), None);
+        let one = self.known(&line(s)).into_owned();
+        let parts = split_emoji(&one)
+            .into_iter()
+            .map(|(t, e)| (t, if e { a.clone().family(Family::Name(EMOJI_FONT)) } else { a.clone() }));
+        // The next label starts at x + the measured width, in either writing direction.
+        buf.set_rich_text(parts, &a, Shaping::Advanced, Some(cosmic_text::Align::Left));
+        self.finish(buf)
+    }
+
     pub fn width(&mut self, s: &str, family: &str, size: f32, bold: bool) -> i32 {
-        let k = self.label(s, family, size, bold, 4000);
+        let k = self.label(s, family, size, bold, 4000, false);
         self.labels[&k].w
     }
 
     /// Pixels that a label covers, from where its box starts.
     fn ink(&mut self, k: &(u64, u32, u32)) -> Rect {
         let mut all = Rect::default();
-        for run in self.labels[k].buf.layout_runs() {
-            for g in run.glyphs {
-                let p = g.physical((0.0, run.line_y.round()), 1.0);
-                let Some(im) = self.cache.get_image(&mut self.fs, p.cache_key) else { continue };
-                let (x, y) = (p.x + im.placement.left, p.y - im.placement.top);
-                all = all.union(&Rect::new(x, y, im.placement.width as i32, im.placement.height as i32));
-            }
+        for p in &self.labels[k].glyphs {
+            let Some(im) = self.cache.get_image(&mut self.fs, p.cache_key) else { continue };
+            let (x, y) = (p.x + im.placement.left, p.y - im.placement.top);
+            all = all.union(&Rect::new(x, y, im.placement.width as i32, im.placement.height as i32));
         }
         all
     }
@@ -976,7 +1091,7 @@ impl Fonts {
         if self.caps.len() > 60 {
             self.caps.clear();
         }
-        let k = self.label("H", family, size, bold, 4000);
+        let k = self.label("H", family, size, bold, 4000, false);
         let n = self.ink(&k).h;
         self.caps.insert(key, n);
         n
@@ -986,10 +1101,10 @@ impl Fonts {
     /// the font has it.
     #[allow(clippy::too_many_arguments)]
     pub fn mark(&mut self, cv: &mut Canvas, s: &str, r: Rect, family: &str, size: f32, bold: bool, c: Color) {
-        let k = self.label(s, family, size, bold, 4000);
+        let k = self.label(s, family, size, bold, 4000, false);
         let ink = self.ink(&k);
         let (x, y) = (r.x + (r.w - ink.w) / 2 - ink.x, r.y + (r.h - ink.h) / 2 - ink.y);
-        glyphs(&mut self.fs, &mut self.cache, cv, &self.labels[&k].buf, x, y, c, &|_| true);
+        self.labels[&k].draw(&mut self.fs, &mut self.cache, cv, x, y, c);
     }
 
     /// Draws one line, cut with an ellipsis, standing `low` below `cy`: half the
@@ -1009,14 +1124,14 @@ impl Fonts {
         size: f32,
         bold: bool,
         c: Color,
+        middle: bool,
     ) -> i32 {
-        let k = self.label(s, family, size, bold, max_w);
+        let k = self.label(s, family, size, bold, max_w, middle);
         let t = &self.labels[&k];
         let (w, h) = (t.w, t.h);
-        let line = t.buf.layout_runs().next().map_or(0, |r| r.line_y.round() as i32);
-        let y = if family == EMOJI_FONT { cy - h / 2 } else { cy + low - line };
+        let y = if family == EMOJI_FONT { cy - h / 2 } else { cy + low - t.line };
         if cv.visible(&Rect::new(x, y, w.max(1), h)) {
-            glyphs(&mut self.fs, &mut self.cache, cv, &t.buf, x, y, c, &|_| true);
+            t.draw(&mut self.fs, &mut self.cache, cv, x, y, c);
         }
         w
     }
@@ -1026,6 +1141,25 @@ impl Fonts {
         if self.cache.image_cache.len() > 2500 {
             self.cache = SwashCache::new();
         }
+    }
+}
+
+fn glyph(
+    fs: &mut FontSystem,
+    cache: &mut SwashCache,
+    cv: &mut Canvas,
+    p: &cosmic_text::PhysicalGlyph,
+    x: i32,
+    y: i32,
+    c: Color,
+) {
+    let Some(im) = cache.get_image(fs, p.cache_key) else { return };
+    let (gx, gy) = (x + p.x + im.placement.left, y + p.y - im.placement.top);
+    let (gw, gh) = (im.placement.width as i32, im.placement.height as i32);
+    match im.content {
+        SwashContent::Mask => cv.mask(gx, gy, gw, gh, &im.data, c),
+        SwashContent::Color => cv.rgba(gx, gy, gw, gh, &im.data),
+        SwashContent::SubpixelMask => {}
     }
 }
 
@@ -1054,14 +1188,7 @@ fn glyphs(
                 continue;
             }
             let p = g.physical((x as f32, base.round()), 1.0);
-            let Some(im) = cache.get_image(fs, p.cache_key) else { continue };
-            let (gx, gy) = (p.x + im.placement.left, p.y - im.placement.top);
-            let (gw, gh) = (im.placement.width as i32, im.placement.height as i32);
-            match im.content {
-                SwashContent::Mask => cv.mask(gx, gy, gw, gh, &im.data, g.color_opt.map_or(c, |c| c.0)),
-                SwashContent::Color => cv.rgba(gx, gy, gw, gh, &im.data),
-                SwashContent::SubpixelMask => {}
-            }
+            glyph(fs, cache, cv, &p, 0, 0, g.color_opt.map_or(c, |c| c.0));
         }
         for d in run.decorations {
             let g = &run.glyphs[d.glyph_range.clone()];
@@ -1083,7 +1210,7 @@ fn glyphs(
 }
 
 /// The text between two places, with emoji pictures written as `:name:`.
-pub fn slice(t: &TextBlock, from: cosmic_text::Cursor, to: cosmic_text::Cursor) -> String {
+pub fn slice(t: &TextBlock, from: cosmic_text::Cursor, to: cosmic_text::Cursor, shown: bool) -> String {
     let mut out = String::new();
     for (n, line) in t.buf.lines.iter().enumerate().take(to.line + 1).skip(from.line) {
         if n > from.line {
@@ -1091,11 +1218,27 @@ pub fn slice(t: &TextBlock, from: cosmic_text::Cursor, to: cosmic_text::Cursor) 
         }
         let a = if n == from.line { from.index } else { 0 };
         let b = if n == to.line { to.index } else { usize::MAX };
+        let mut hidden = false;
         for (i, c) in line.text().char_indices().filter(|(i, _)| (a..b).contains(i)) {
-            match line.attrs_list().get_span(i).metadata.checked_sub(1).and_then(|m| t.spans.get(m)) {
+            match line
+                .attrs_list()
+                .get_span(i)
+                .metadata
+                .checked_sub(1)
+                .and_then(|m| t.spans.get(m))
+                .map(|s| s.visible(shown))
+            {
+                Some(Span::Spoiler) if !shown => {
+                    if !hidden {
+                        out.push_str("▒▒▒");
+                    }
+                    hidden = true;
+                    continue;
+                }
                 Some(Span::Emoji(e)) => out.push_str(&format!(":{}:", e.name)),
                 _ => out.push(c),
             }
+            hidden = false;
         }
     }
     out
@@ -1172,7 +1315,7 @@ mod tests {
                 let mut buf = vec![0; (w * h) as usize];
                 let low = f.cap(family, size, bold) / 2;
                 let mut cv = Canvas { buf: &mut buf, w, clip: Rect::new(0, 0, w, h) };
-                f.text(&mut cv, "H", 10, 20, low, 30, family, size, bold, 0xffff_ffff);
+                f.text(&mut cv, "H", 10, 20, low, 30, family, size, bold, 0xffff_ffff, false);
                 let lit: Vec<i32> = (0..h).filter(|y| (0..w).any(|x| buf[(y * w + x) as usize] & 0xff > 100)).collect();
                 let (top, bottom) = (lit[0], lit[lit.len() - 1] + 1);
                 assert!((top + bottom - 40).abs() <= 2, "{theme}, {family}: from {top} to {bottom}");
@@ -1191,6 +1334,30 @@ mod tests {
     }
 
     #[test]
+    fn spoilers_cover_links_mentions_and_pictures() {
+        let s = "||<@12> <@&21> <#4> @everyone <:hi:9> [secret](https://a.b) <https://a.b>||";
+        assert!(plain(&Display::default(), s, &|_| "name".into()).chars().all(|c| c == '▒'));
+        let blocks = "||\n# Secret\n```rust\nlet answer = 42;\n```\n||";
+        assert!(!plain(&Display::default(), blocks, &|_| String::new()).contains("42"));
+        assert_eq!(parse(blocks)[1].kind, Kind::Code);
+        let b = &parse(s)[0];
+        let spans = || b.runs.iter().map(|r| r.span.as_ref().unwrap());
+        assert!(spans().all(|s| s.visible(false) == &Span::Spoiler));
+        assert!(spans().any(|s| matches!(s.visible(true), Span::User(12))));
+        assert!(spans().any(|s| matches!(s.visible(true), Span::Emoji(_))));
+        assert_eq!(spans().filter(|s| matches!(s.visible(true), Span::Link(_))).count(), 2);
+    }
+
+    #[test]
+    fn copied_text_keeps_breaks_and_names_without_markers() {
+        let s = "# A\n**Hi** <@12> <:nod:9> [here](https://a.b) ||secret||\n```py\nx\n  y\n```";
+        let names = |_: &Span| "@Ada".to_string();
+        assert_eq!(readable(&Display::default(), s, false, &names), "A\nHi @Ada :nod: here ▒▒▒\nx\n  y");
+        assert_eq!(readable(&Display::default(), s, true, &names), "A\nHi @Ada :nod: here secret\nx\n  y");
+        assert_eq!(plain(&Display::default(), s, &names), "A Hi @Ada :nod: here ▒▒▒ x   y");
+    }
+
+    #[test]
     fn tokens() {
         assert_eq!(show("<@12> <:hi:9> <a:yo:8>"), "Para[@u12| |@ehi| |@eyo]");
         assert_eq!(show("a < b > c <@x>"), "Para[a < b > c <@x>]");
@@ -1205,7 +1372,7 @@ mod tests {
     fn blocks() {
         assert_eq!(show("# T\nx\n> q1\n> q2"), "Head(1)[T/1]Para[x]Quote[q1|\n|q2]");
         assert_eq!(show("a```rust\nfn x\n```b"), "Para[a]Code[fn/16@other| x/16]Para[b]");
-        assert_eq!(show("- a\n- b"), "Para[• a\n• b]");
+        assert_eq!(show("- a\n- b"), "Item(0)[• |a]Item(0)[• |b]");
         assert_eq!(show("```open"), "Para[```open]");
     }
 
@@ -1221,7 +1388,6 @@ mod tests {
             link: 0,
             mention: 0,
             code_color: 0,
-            note: 0,
             emoji: 1.4,
             uni: 1.2,
             tint: Default::default(),
@@ -1273,7 +1439,7 @@ mod tests {
 
     #[test]
     fn names_of_emoji_in_messages() {
-        let say = |s: &str| plain(s, &|_| String::new());
+        let say = |s: &str| plain(&Display::default(), s, &|_| String::new());
         assert_eq!(say("I :heart: it, :slight_smile:"), "I ❤\u{fe0f} it, 🙂");
         assert_eq!(
             say("a:heart:b `:heart:` \\:heart: :nope: 12:30:45 ::"),
@@ -1329,8 +1495,8 @@ mod font_tests {
         {
             for bold in [false, true] {
                 let draw = |f: &mut Fonts| {
-                    let k = f.label(s, "IBM Plex Mono", 14.0, bold, 300);
-                    let g = f.labels[&k].buf.layout_runs().next().unwrap().glyphs[0].clone();
+                    let t = f.shape_label(s, "IBM Plex Mono", 14.0, bold, 300, false);
+                    let g = t.buf.layout_runs().next().unwrap().glyphs[0].clone();
                     let name = f.fs.db().face(g.font_id).unwrap().post_script_name.clone();
                     (name, g.glyph_id, g.w)
                 };
@@ -1366,7 +1532,6 @@ mod font_tests {
             link: color,
             mention: color,
             code_color: color,
-            note: color,
             emoji: 20.0,
             uni: 1.0,
             tint: [color; 4],
@@ -1378,21 +1543,36 @@ mod font_tests {
     fn a_name_is_one_line_and_reads_from_its_beginning() {
         let mut f = Fonts::new();
         for s in ["Mira x", "Mira\u{2029}x", "Mira\u{2028}x", "Mira\u{85}x", "Mira\rx", "Mira\nx", "Mira\u{b}x"] {
-            let k = f.label(s, "IBM Plex Mono", 15.0, false, 300);
-            assert_eq!((f.labels[&k].buf.lines.len(), f.labels[&k].h), (1, 20), "{s:?}");
+            let t = f.shape_label(s, "IBM Plex Mono", 15.0, false, 300, false);
+            assert_eq!((t.buf.lines.len(), t.h), (1, 20), "{s:?}");
         }
-        let k = f.label("photo\u{202e}gnp.exe", "IBM Plex Mono", 15.0, false, 300);
-        assert_eq!(f.labels[&k].buf.lines[0].text(), "photognp.exe");
+        let t = f.shape_label("photo\u{202e}gnp.exe", "IBM Plex Mono", 15.0, false, 300, false);
+        assert_eq!(t.buf.lines[0].text(), "photognp.exe");
         let b = block(&mut f, "\u{202e}https://evil.example/moc.knab//:sptth");
         let run = b.buf.layout_runs().next().unwrap();
         assert!(run.glyphs.windows(2).all(|g| g[0].x < g[1].x && g[0].start < g[1].start));
     }
 
     #[test]
+    fn cached_labels_draw_the_same_pixels_as_their_layout() {
+        let mut f = Fonts::new();
+        for s in ["Mira", "مرحبا", "long channel name to shorten", "A mixed label 123"] {
+            let t = f.shape_label(s, "Noto Sans", 15.0, false, 90, false);
+            let mut pixels = [0; 120 * 40];
+            let mut cv = Canvas { buf: &mut pixels, w: 120, clip: Rect::new(0, 0, 120, 40) };
+            f.draw(&mut cv, &t.buf, 13, 7, 0xffffffff, &|_| true);
+            let expected = cv.buf.to_vec();
+            cv.buf.fill(0);
+            let k = f.label(s, "Noto Sans", 15.0, false, 90, false);
+            f.labels[&k].draw(&mut f.fs, &mut f.cache, &mut cv, 13, 7, 0xffffffff);
+            assert!(cv.buf == expected, "{s}");
+        }
+    }
+
+    #[test]
     fn right_to_left_names_stay_in_their_measured_space() {
         let mut f = Fonts::new();
-        let k = f.label("مرحبا", "Noto Sans", 16.0, false, 300);
-        let b = &f.labels[&k];
+        let b = f.shape_label("مرحبا", "Noto Sans", 16.0, false, 300, false);
         let run = b.buf.layout_runs().next().unwrap();
         assert!(run.rtl);
         assert!(run.glyphs.iter().all(|g| g.x + g.w <= b.w as f32 + 1.0));
@@ -1445,7 +1625,19 @@ mod font_tests {
         }
         let clip = Rect::new(0, 0, 60, 60);
         let mut buf = vec![0xff00_0000; 60 * 60];
-        f.text(&mut Canvas { buf: &mut buf, w: 60, clip }, "🎉", 4, 30, 0, 50, "Noto Sans", 32.0, false, 0xffff_ffff);
+        f.text(
+            &mut Canvas { buf: &mut buf, w: 60, clip },
+            "🎉",
+            4,
+            30,
+            0,
+            50,
+            "Noto Sans",
+            32.0,
+            false,
+            0xffff_ffff,
+            false,
+        );
         let coloured = buf.iter().filter(|p| (*p >> 16 & 255).abs_diff(*p & 255) > 40).count();
         assert!(coloured > 50, "{coloured} pixels");
     }

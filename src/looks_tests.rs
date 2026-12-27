@@ -24,10 +24,11 @@ fn on_screen(d: &Desk) {
 #[test]
 fn the_selected_channel_is_visible_even_at_the_end() {
     let mut d = many_channels();
-    let items = d.a.switch_items("");
+    let items = crate::switcher::choices(&d.a.d, [], d.a.chan, "");
     assert_eq!(items.len(), 12);
-    for (sel, &id) in items.iter().enumerate() {
-        d.a.popup = Some(Popup::Switcher { q: String::new(), sel });
+    for (sel, &item) in items.iter().enumerate() {
+        let crate::switcher::Choice::Channel(id) = item else { panic!("expected channel") };
+        d.a.popup = Some(Popup::Switcher { q: String::new(), sel, items: items.clone() });
         d.a.all();
         d.paint();
         on_screen(&d);
@@ -97,7 +98,15 @@ fn a_long_menu_fits_between_the_edges() {
 fn the_profile_buttons_are_inside_the_window() {
     let mut d = many_channels();
     for full in [false, true] {
-        d.a.popup = Some(Popup::Profile(Sheet { user: MIRA, at: (400, 490), full, tab: 0, scroll: 0.0, data: None }));
+        d.a.popup = Some(Popup::Profile(Sheet {
+            user: MIRA,
+            at: (400, 490),
+            full,
+            tab: 0,
+            scroll: 0.0,
+            data: None,
+            quick: None,
+        }));
         d.a.all();
         d.paint();
         on_screen(&d);
@@ -197,4 +206,166 @@ fn a_long_menu_scrolls_without_squeezing_its_rows_together() {
     assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::Open(0))));
     let last = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(39))).unwrap();
     assert!(last.r.h >= d.a.px(20.0));
+}
+
+#[test]
+fn empty_picker_explains_the_blank_grid() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.0);
+    for tab in [Tab::Emoji, Tab::Stickers, Tab::Gifs, Tab::Favs] {
+        d.a.popup = Some(Popup::Picker { tab, q: "nothingmatches".into(), react: None, scroll: 0.0 });
+        d.a.all();
+        d.paint();
+        // The middle of the grid should have text even when there are no cells.
+        let middle = &d.px.as_chunks::<800>().0[260..360];
+        assert!(middle.iter().any(|row| row[440..660].iter().any(|&p| p != row[400])));
+    }
+}
+
+#[test]
+fn profile_picture_actions_line_up_even_when_only_one_can_be_removed() {
+    let mut d = desk();
+    d.a.popup = Some(Popup::Settings { page: me::Page::Profile, scroll: 0.0, q: String::new() });
+    let mut account = Account::default();
+    account.user.avatar = "picture".into();
+    d.a.edits = Some(d.a.form_for(account));
+    for (width, scale) in [(1180, 1.0), (800, 1.5), (420, 2.0)] {
+        d.a.resize(width, 740, scale);
+        d.paint();
+        on_screen(&d);
+        let changes: Vec<_> = d.a.hits.iter().filter(|h| matches!(h.act, Act::Picture(_))).collect();
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0].r.x, changes[1].r.x);
+    }
+}
+
+#[test]
+fn profile_message_has_room_for_both_lines_and_a_send_button() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.set_theme("page");
+    for full in [false, true] {
+        d.a.popup = Some(Popup::Profile(Sheet {
+            user: MIRA,
+            at: (400, 490),
+            full,
+            tab: 0,
+            scroll: 0.0,
+            data: None,
+            quick: None,
+        }));
+        for scale in [1.0, 1.5] {
+            d.a.resize(800, 600, scale);
+            d.paint();
+            if scale == 1.0 {
+                d.a.typed("first\nsecond");
+                d.paint();
+            }
+            let field = d.a.hits.iter().find(|h| matches!(h.act, Act::CardField)).unwrap().r;
+            let send = d.a.hits.iter().find(|h| matches!(h.act, Act::CardSend)).unwrap().r;
+            assert!(field.h - 2 * d.a.px(8.0) >= (2.5 * d.a.theme.fonts.size * scale).ceil() as i32);
+            assert!(send.h >= d.a.px(30.0) && send.x > field.right());
+            on_screen(&d);
+        }
+    }
+}
+
+#[test]
+fn editing_a_profile_makes_room_for_save_without_hiding_the_field() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    d.a.popup = Some(Popup::Settings { page: me::Page::Profile, scroll: 10000.0, q: String::new() });
+    d.a.edits = Some(d.a.form_for(Account::default()));
+    d.paint();
+    let bio = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Field(3))).unwrap().r;
+    let before = bio(&d);
+    assert!(d.a.size.1 - before.bottom() < d.a.px(40.0));
+    d.a.pointer(before.x + 10, before.y + 10);
+    d.a.click(false);
+    d.a.typed("Hello");
+    d.paint();
+    let save = d.a.hits.iter().find(|h| matches!(h.act, Act::SaveProfile)).unwrap().r;
+    assert!(bio(&d).bottom() < save.y);
+    assert_eq!(before.h, bio(&d).h);
+}
+
+#[test]
+fn unread_banner_has_its_own_space_above_tall_posts() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    d.open(GENERAL, 960..1001);
+    let log = d.a.log();
+    log.mark = 965;
+    log.told = false;
+    log.msgs.last_mut().unwrap().content = "a full line\n".repeat(17);
+    d.paint();
+    let banner = d.a.hits.iter().find(|h| matches!(h.act, Act::ToNew(_))).unwrap();
+    let row = d.a.hits.iter().find(|h| matches!(h.alt, Some(Act::MsgMenu(1000)))).unwrap();
+    assert!(row.r.y >= banner.r.bottom(), "{:?} {:?}", row.r, banner.r);
+    d.a.act(banner.act.clone());
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::ToNew(_))));
+}
+
+#[test]
+fn devices_with_the_same_long_prefix_look_different_in_settings_and_menus() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    for menu in [false, true] {
+        let mut picture = |port: &str| {
+            let name = format!("alsa_output.usb-Example_Studio_Audio_Adapter_Serial_Number_0123456789.{port}");
+            let device = crate::calls::Device { name: name.clone(), id: name.clone(), mic: false };
+            if menu {
+                let items = vec![(name, Act::Device(Box::new(device)))];
+                d.a.popup = Some(Popup::Menu { x: 10, y: 10, items });
+            } else {
+                d.a.voice.devices = vec![device];
+                d.a.popup = Some(Popup::Settings { page: me::Page::Voice, scroll: 10000.0, q: String::new() });
+            }
+            d.a.all();
+            d.paint();
+            assert!(d.a.hits.iter().any(|h| matches!(&h.act, Act::Device(v) if !v.id.is_empty() && !h.r.empty())));
+            d.px.clone()
+        };
+        assert!(picture("analog-stereo") != picture("digital-hdmi"), "menu: {menu}");
+    }
+}
+
+#[test]
+fn picture_shape_is_one_choice_like_the_other_appearance_choices() {
+    let mut d = desk();
+    d.a.popup = Some(Popup::Settings { page: me::Page::Look, scroll: 10000.0, q: String::new() });
+    d.paint();
+    let shapes: Vec<_> = d.a.hits.iter().filter(|h| matches!(h.act, Act::Faces(_))).collect();
+    assert_eq!(shapes.len(), 3);
+    assert!(shapes.iter().all(|h| h.r.y == shapes[0].r.y && h.r.h == d.a.px(30.0)));
+}
+
+#[test]
+fn a_long_confirmation_leaves_its_date_visible_above_cancel() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    let question = "Let members without history permission read messages after 25 December 2026, 00:00?";
+    let items = vec![(question.into(), Act::Delete(1)), ("Cancel".into(), Act::Close)];
+    d.a.popup = Some(Popup::Menu { x: 700, y: 450, items });
+    d.paint();
+    let yes = d.a.hits.iter().find(|h| matches!(h.act, Act::Delete(1))).unwrap();
+    let cancel = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::Close)).unwrap();
+    assert_eq!(yes.r.h, 2 * cancel.r.h);
+    assert_eq!(yes.r.bottom(), cancel.r.y);
+    on_screen(&d);
+}
+
+#[test]
+fn the_microphone_label_fits_beside_its_percentage_in_print() {
+    let mut d = desk();
+    d.a.resize(800, 600, 1.5);
+    d.a.set_theme("print");
+    d.a.call_sound();
+    d.paint();
+    let mic = d.a.hits.iter().find(|h| matches!(h.act, Act::Volume(crate::talk::MIC))).unwrap();
+    let track = d.a.track(&mic.r);
+    let label = d.a.tw("Microphone volume", crate::view::Face::Ui);
+    let percent = d.a.tw("100%", crate::view::Face::Small);
+    assert!(label + percent + d.a.px(8.0) <= track.w);
 }

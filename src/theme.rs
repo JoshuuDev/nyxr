@@ -113,6 +113,8 @@ pub struct Shape {
     pub avatar_radius: i32,
     pub border: i32,
     pub rule: Rule,
+    /// Space above a new speaker, in logical pixels.
+    pub message_gap: i32,
     pub author_prefix: String,
     pub author_suffix: String,
     pub lowercase_categories: bool,
@@ -126,6 +128,9 @@ pub struct Theme {
     #[serde(skip)]
     pub name: String,
     pub colors: Colors,
+    /// Original palette and the local percentage, only when changed.
+    #[serde(skip)]
+    pub(crate) saturation: Option<Box<(Colors, i32)>>,
     pub fonts: Fonts,
     pub shape: Shape,
 }
@@ -133,7 +138,24 @@ pub struct Theme {
 macro_rules! builtin { ($($n:literal),*) => {
     const BUILTIN: &[(&str, &str)] = &[$(($n, include_str!(concat!("../themes/", $n, ".toml")))),*];
 } }
-builtin!("wired", "dusk", "plain", "page", "pitch", "beacon", "carbon", "tram");
+builtin!(
+    "wired",
+    "dusk",
+    "plain",
+    "page",
+    "pitch",
+    "beacon",
+    "carbon",
+    "tram",
+    "phosphor",
+    "porcelain",
+    "kiln",
+    "orchard",
+    "soundings",
+    "gelato",
+    "cabaret",
+    "print"
+);
 
 /// A theme file is far smaller than this.
 pub const MOST: usize = 16 << 10;
@@ -190,6 +212,7 @@ pub fn parse(name: &str, src: &str) -> Result<Theme, String> {
     t.fonts.name_size = sane(t.fonts.name_size, 14.0, 8.0, 40.0);
     t.shape.radius = t.shape.radius.clamp(0, 40);
     t.shape.avatar_radius = t.shape.avatar_radius.clamp(0, 50);
+    t.shape.message_gap = t.shape.message_gap.clamp(4, 32);
     t.shape.border = t.shape.border.clamp(0, 6);
     t.shape.contrast = sane(t.shape.contrast, 3.0, 1.0, 7.0);
     Ok(t)
@@ -208,14 +231,49 @@ fn newer(full: &mut toml::Table) {
         c.entry("avatars").or_insert(six.map(toml::Value::from).to_vec().into());
     }
     if let Some(s) = full.get_mut("shape").and_then(|s| s.as_table_mut()) {
+        s.entry("message_gap").or_insert(12.into());
         s.entry("contrast").or_insert(3.0.into());
     }
 }
 
 impl Theme {
+    pub fn original_colours(&self) -> &Colors {
+        self.saturation.as_ref().map_or(&self.colors, |s| &s.0)
+    }
+
+    /// Resolve accents once, always from the colours the theme supplied.
+    pub fn saturate(&mut self, percent: i32) {
+        if percent == 100 {
+            if let Some(original) = self.saturation.take() {
+                self.colors = original.0;
+            }
+            return;
+        }
+        let original = self.saturation.get_or_insert_with(|| Box::new((self.colors.clone(), percent)));
+        original.1 = percent;
+        let c = &mut self.colors;
+        let raw = &original.0;
+        for (out, col) in [
+            (&mut c.accent, raw.accent),
+            (&mut c.on_accent, raw.on_accent),
+            (&mut c.selected, raw.selected),
+            (&mut c.selected_text, raw.selected_text),
+            (&mut c.link, raw.link),
+            (&mut c.mention, raw.mention),
+            (&mut c.mention_bg, raw.mention_bg),
+            (&mut c.danger, raw.danger),
+            (&mut c.on_danger, raw.on_danger),
+            (&mut c.online, raw.online),
+            (&mut c.idle, raw.idle),
+        ] {
+            *out = tint::saturate(col, percent);
+        }
+    }
+
     /// A colour someone else chose, made readable on this theme.
     pub fn readable(&self, c: Color) -> Color {
         let on = [self.colors.bg, self.colors.sidebar, self.colors.raised];
+        let c = self.saturation.as_ref().map_or(c, |s| tint::saturate(c, s.1));
         tint::readable(c, &on, self.shape.contrast)
     }
 
@@ -227,10 +285,10 @@ impl Theme {
     pub fn to_toml(&self) -> String {
         let text = |s: &str| toml::Value::from(s).to_string();
         let mut out = String::from("[colors]\n");
-        for (k, c) in self.colors.list() {
+        for (k, c) in self.original_colours().list() {
             out += &format!("{k} = \"{}\"\n", hex_of(c));
         }
-        let six = self.colors.avatars.map(|c| format!("\"{}\"", hex_of(c))).join(", ");
+        let six = self.original_colours().avatars.map(|c| format!("\"{}\"", hex_of(c))).join(", ");
         out += &format!("avatars = [{six}]\n");
         let (f, s) = (&self.fonts, &self.shape);
         out += &format!("\n[fonts]\nui = {}\nnames = {}\ncode = {}\n", text(&f.ui), text(&f.names), text(&f.code));
@@ -245,6 +303,9 @@ impl Theme {
         out += &format!("rule = \"{rule}\"\nauthor_prefix = {}\n", text(&s.author_prefix));
         out += &format!("author_suffix = {}\n", text(&s.author_suffix));
         out += &format!("lowercase_categories = {}\nbold_names = {}\n", s.lowercase_categories, s.bold_names);
+        if s.message_gap != 12 {
+            out += &format!("message_gap = {}\n", s.message_gap);
+        }
         out + &format!("contrast = {:?}\n", s.contrast)
     }
 }
@@ -318,10 +379,10 @@ mod tests {
         for (n, s) in BUILTIN {
             let t = parse(n, s).unwrap();
             let c = &t.colors;
-            let body = if *n == "beacon" { 7.0 } else { 4.5 };
+            let body = if matches!(*n, "beacon" | "print") { 7.0 } else { 4.5 };
             // The first two stay as they are.
             let old = matches!(*n, "wired" | "dusk");
-            let bad = trouble(c, body, if *n == "beacon" { 7.0 } else { 3.0 });
+            let bad = trouble(c, body, if body == 7.0 { body } else { 3.0 });
             assert!(bad.is_empty(), "{n}: {bad:?}");
             let on = behind(c);
             if !old {
@@ -339,6 +400,23 @@ mod tests {
             for r in [0xff00_0000, 0xffff_ffff, 0xffff_ff00, 0xff00_00ff, 0xff9c_bfae, 0xffe0_907c] {
                 assert!(least(t.readable(r), &[c.bg, c.sidebar, c.raised]) >= t.shape.contrast, "{n}: role {r:x}");
             }
+        }
+    }
+
+    #[test]
+    fn new_palettes_hold_up_under_hover_and_mentions() {
+        for (n, src) in BUILTIN {
+            if matches!(*n, "wired" | "dusk" | "plain" | "page" | "pitch" | "beacon" | "carbon" | "tram") {
+                continue;
+            }
+            let t = parse(n, src).unwrap();
+            let c = t.colors;
+            let on = tint::tests::behind(&c);
+            for col in [c.accent, c.link, c.mention, c.danger] {
+                assert!(tint::least(col, &on) >= 4.5, "{n}: {col:x}");
+            }
+            assert!(tint::least(c.faint, &on) >= 3.0, "{n}: hint");
+            assert!(tint::contrast(c.code_comment, tint::over(c.code_bg, c.hover)) >= 4.5, "{n}: comment");
         }
     }
 
@@ -374,5 +452,28 @@ mod tests {
         assert!(parse("x", "[colors]\naccnt = \"#ffffff\"").is_err());
         assert!(parse("x", "[colors]\naccent = \"red\"").is_err());
         assert!(parse("x", "base = \"nope\"").is_err());
+    }
+
+    #[test]
+    fn muted_channels_and_hints_stay_readable() {
+        for (n, src) in BUILTIN {
+            let c = parse(n, src).unwrap().colors;
+            let dim = tint::mix(c.muted, c.sidebar, 0.35);
+            let ratio = tint::contrast(dim, c.sidebar);
+            assert!(ratio >= 3.0 && ratio < tint::contrast(c.muted, c.sidebar), "{n}: muted channel {ratio}");
+            assert!(tint::least(c.faint, &[c.bg, c.sidebar, c.raised, c.input]) >= 3.0, "{n}: hint");
+        }
+    }
+
+    #[test]
+    fn serif_themes_use_book_faces_before_heavy_or_narrow_fallbacks() {
+        let fonts = crate::text::Fonts::new();
+        if fonts.families().any(|name| name == "Source Serif Pro") {
+            for name in ["porcelain", "orchard"] {
+                let t = load(name).unwrap();
+                assert_ne!(fonts.pick(&t.fonts.names), "DejaVu Serif", "{name}");
+            }
+            assert_ne!(fonts.pick(&load("kiln").unwrap().fonts.ui), "Liberation Serif");
+        }
     }
 }

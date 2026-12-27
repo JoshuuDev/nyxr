@@ -22,16 +22,19 @@ pub enum Do {
 }
 
 pub struct Form {
-    channel: Id,
+    pub(super) channel: Id,
     age: usize,
     uses: usize,
     temporary: bool,
     pub scroll: f32,
+    /// An outstanding request number, or None once delivered.
+    sent: std::collections::HashMap<Id, Option<u64>>,
 }
 
 impl Data {
     fn invites_allowed(&self, id: Id) -> bool {
         self.channels.get(&id).is_some_and(|c| matches!(c.kind, 0 | 2 | 5 | 13 | 15 | 16))
+            && self.gate(id).is_none()
             && self.powers_in(id).is_some_and(|p| p & (1 << INVITE) != 0 && p & (1 << 10) != 0)
             && self.quiet_until(id) == 0
     }
@@ -42,9 +45,20 @@ impl Data {
     }
 }
 
+impl crate::net::Http {
+    pub(crate) fn invite_link(&self, chan: Id, body: Value) -> Result<String, String> {
+        let data = self.call("POST", &format!("/channels/{chan}/invites"), Some(body))?;
+        let i: Invite = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+        if i.code.is_empty() {
+            return Err("The server returned no invite code.".into());
+        }
+        Ok(format!("{}/{}", self.invite, i.code))
+    }
+}
+
 impl App {
     pub fn invite_channel(&self, guild: Id) -> Option<Id> {
-        let rows = crate::view::guild_rows(&self.d, guild, &Default::default(), self.chan);
+        let rows = self.d.sidebar_rows(guild, &Default::default(), self.chan, 0);
         rows.into_iter()
             .filter(|&id| self.d.invites_allowed(id))
             .min_by_key(|&id| (id != self.chan, self.d.channels[&id].is_voice()))
@@ -60,7 +74,14 @@ impl App {
             for &u in self.d.friends.keys().filter(|&&u| self.d.invite_friend(guild, u)) {
                 self.ask.want(guild, u);
             }
-            self.over(Popup::Invite(Form { channel, age: 6, uses: 0, temporary: false, scroll: 0.0 }));
+            self.over(Popup::Invite(Form {
+                channel,
+                age: 6,
+                uses: 0,
+                temporary: false,
+                scroll: 0.0,
+                sent: Default::default(),
+            }));
         }
     }
 
@@ -102,13 +123,19 @@ impl App {
         let guild = self.guild_of(f.channel);
         let mut friends: Vec<_> = self.d.friends.keys().copied().filter(|&u| self.d.invite_friend(guild, u)).collect();
         friends.sort_by_cached_key(|&u| self.d.user_name(u, 0).to_lowercase());
-        if !friends.is_empty() {
+        if !friends.is_empty() && !self.net.http.dms_disabled {
             lines.push(heading("Send in a direct message"));
             for u in friends {
+                let (state, acts) = match f.sent.get(&u) {
+                    None => ("", vec![("Send invite", Act::Invitation(Do::Send(u)))]),
+                    Some(Some(_)) => ("Sending", vec![]),
+                    Some(None) => ("Sent", vec![("Open chat", Act::Message(u))]),
+                };
                 lines.push(Line {
                     text: self.d.user_name(u, 0),
-                    face: self.d.users.get(&u).cloned(),
-                    acts: vec![("Send invite", Act::Invitation(Do::Send(u)))],
+                    friend: Some(u),
+                    sub: state.into(),
+                    acts,
                     ..Default::default()
                 });
             }
@@ -129,29 +156,41 @@ impl App {
         };
         let chan = f.channel;
         let body = json!({"max_age": AGES[f.age].1, "max_uses": USES[f.uses].1, "temporary": f.temporary});
-        if !self.d.invites_allowed(chan) || user.is_some_and(|u| !self.d.invite_friend(self.guild_of(chan), u)) {
+        let guild = self.d.channels.get(&chan).map_or(0, |c| c.guild_id);
+        if !self.d.invites_allowed(chan) || user.is_some_and(|u| !self.d.invite_friend(guild, u)) {
             return self.say("That invite is no longer available.");
         }
-        self.act(Act::Close);
-        self.net.side(move |h| {
-            let create = || -> Result<Ev, String> {
-                let b = h.call("POST", &format!("/channels/{chan}/invites"), Some(body))?;
-                let i: Invite = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-                if i.code.is_empty() {
-                    return Err("The server returned no invite code.".into());
-                }
-                let link = format!("{}/{}", h.invite, i.code);
-                let Some(u) = user else { return Ok(Ev::Invited(link)) };
-                let send = || -> Result<(), String> {
-                    let b = h.call("POST", "/users/@me/channels", Some(json!({"recipient_id": u.to_string()})))?;
-                    let dm: Channel = serde_json::from_slice(&b).map_err(|e| e.to_string())?;
-                    h.call("POST", &format!("/channels/{}/messages", dm.id), Some(json!({"content": link})))?;
-                    Ok(())
-                };
-                Ok(Ev::Done(send().map(|_| "Invite sent.").map_err(|e| format!("Invite created but not sent: {e}"))))
-            };
-            Some(create().unwrap_or_else(Ev::Failed))
+        let me = self.d.me.id;
+        self.nonce += 1;
+        let nonce = self.nonce;
+        if let Some(u) = user {
+            if self.net.http.dms_disabled || f.sent.contains_key(&u) {
+                return;
+            }
+            f.sent.insert(u, Some(nonce));
+        } else {
+            self.act(Act::Close);
+        }
+        let known = user.and_then(|u| self.d.dm_with(u));
+        self.net.job(move |h| {
+            let create = || h.invite_link(chan, body);
+            let Some(user) = user else { return Some(create().map_or_else(Ev::Failed, Ev::Invited)) };
+            let result = create().and_then(|link| h.send_dm(user, known, me, nonce, link));
+            Some(Ev::InviteReply(crate::direct::send::Reply { user, nonce, result }))
         });
+    }
+
+    pub fn invite_reply(&mut self, reply: crate::direct::send::Reply) {
+        if let Some(Popup::Invite(f)) = &mut self.popup {
+            if f.sent.get(&reply.user) == Some(&Some(reply.nonce)) {
+                if reply.result.is_ok() {
+                    f.sent.insert(reply.user, None);
+                } else {
+                    f.sent.remove(&reply.user);
+                }
+            }
+        }
+        self.delivered(reply);
     }
 }
 
@@ -172,6 +211,9 @@ mod tests {
         assert!(!d.invites_allowed(3));
         d.channels.get_mut(&3).unwrap().permission_overwrites[0].allow |= 1;
         assert!(d.invites_allowed(3));
+        d.channels.get_mut(&3).unwrap().nsfw_override = Some(true);
+        assert!(!d.invites_allowed(3));
+        d.channels.get_mut(&3).unwrap().nsfw_override = None;
         d.channels.get_mut(&3).unwrap().kind = 4;
         assert!(!d.invites_allowed(3));
     }

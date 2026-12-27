@@ -48,8 +48,12 @@ pub(super) struct Request {
 
 #[derive(Default)]
 struct Slot {
+    // Both outputs belong to the same picker selection. Never reuse it across calls.
+    #[cfg(target_os = "macos")]
+    audio: Option<Arc<crate::os::ScreenAudio>>,
     stop: Arc<AtomicBool>,
     whole: AtomicBool,
+    quality: Arc<Mutex<super::Quality>>,
     frame: Mutex<Option<Frame>>,
     ended: Mutex<Option<String>>,
 }
@@ -96,6 +100,9 @@ impl Slot {
         if cfg!(test) {
             return tones(&self.stop, take);
         }
+        #[cfg(target_os = "macos")]
+        return self.audio.as_ref().ok_or("Share a screen first.")?.run(&self.stop, take);
+        #[cfg(not(target_os = "macos"))]
         crate::os::screen_sound(&self.stop, take)
     }
 
@@ -166,6 +173,7 @@ impl Slot {
         let mut last: Option<Instant> = None;
         let mut refresh = began;
         let mut own = request.own.map(Own::new);
+        let mut active = None;
         let take = |pic: Option<Desktop>| {
             if self.stop.load(Relaxed) || self.frame.lock().unwrap().is_some() {
                 return Ok(());
@@ -176,9 +184,11 @@ impl Slot {
             let whole = now >= refresh || self.whole.load(Relaxed);
             let still = pic.is_none();
             if let Some(pic) = pic {
-                if encoder.as_ref().is_none_or(|e| e.source != pic.source) {
+                let quality = *self.quality.lock().unwrap();
+                if active != Some(quality) || encoder.as_ref().is_none_or(|e| e.source != pic.source) {
                     drop(encoder.take());
-                    encoder = Some(Encoder::new(pic.source)?);
+                    encoder = Some(Encoder::new(pic.source, quality)?);
+                    active = Some(quality);
                 }
                 encoder.as_mut().unwrap().picture(pic.data, pic.stride)?;
             }
@@ -210,12 +220,14 @@ impl Slot {
         };
         #[cfg(test)]
         if cfg!(test) {
-            return generated(&self.stop, take);
+            return generated(&self.stop, &self.quality, take);
         }
         #[cfg(windows)]
-        return capture(request.picker?.ok_or("Choose a screen first.")?, &self.stop, take);
-        #[cfg(not(windows))]
-        capture(&self.stop, take)
+        return capture(request.picker?.ok_or("Choose a screen first.")?, &self.stop, &self.quality, take);
+        #[cfg(target_os = "macos")]
+        return capture(&self.stop, &self.quality, self.audio.clone(), take);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        capture(&self.stop, &self.quality, take)
     }
 }
 
@@ -262,7 +274,16 @@ impl Run {
             (self.tell)(News::Trouble(why));
             return Ok(());
         }
-        let slot = Arc::new(Slot::default());
+        let slot = Arc::new(Slot {
+            #[cfg(target_os = "macos")]
+            audio: match feed {
+                Feed::Screen if with_sound => Some(Arc::default()),
+                Feed::Sound => s.shares[Feed::Screen as usize].as_ref().and_then(|v| v.slot.audio.clone()),
+                _ => None,
+            },
+            quality: self.shared.quality.clone(),
+            ..Slot::default()
+        });
         let worker = slot.clone();
         let wake = self.nudge.again();
         let tell = self.tell.clone();
@@ -377,7 +398,11 @@ impl Share {
 
 /// A moving white bar on a red desktop. Unit test builds never open the picker.
 #[cfg(test)]
-fn generated(stop: &AtomicBool, mut take: impl FnMut(Option<Desktop>) -> Result<(), String>) -> Result<(), String> {
+fn generated(
+    stop: &AtomicBool,
+    quality: &Mutex<super::Quality>,
+    mut take: impl FnMut(Option<Desktop>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut pixels = [40, 40, 200, 255].repeat(1920 * 1080);
     let mut x = 0;
     while !stop.load(Relaxed) {
@@ -391,7 +416,8 @@ fn generated(stop: &AtomicBool, mut take: impl FnMut(Option<Desktop>) -> Result<
         }
         x = (x + 48) % (1856 * 4);
         take(Some(Desktop { source: (1920, 1080, true), stride: 1920 * 4, data: &pixels }))?;
-        std::thread::sleep(Duration::from_secs_f64(1.0 / 30.0).saturating_sub(now.elapsed()));
+        let interval = quality.lock().unwrap().interval();
+        std::thread::sleep(interval.saturating_sub(now.elapsed()));
     }
     Ok(())
 }

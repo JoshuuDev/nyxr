@@ -70,10 +70,17 @@ if [ "$(uname -s)" = Darwin ]; then
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
+    <key>CFBundleURLTypes</key>
+    <array><dict>
+        <key>CFBundleURLName</key><string>com.github.lumice.nyxr.fluxer</string>
+        <key>CFBundleTypeRole</key><string>Viewer</string>
+        <key>CFBundleURLSchemes</key><array><string>fluxer</string></array>
+    </dict></array>
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAudioCaptureUsageDescription</key><string>nyxr shares audio from other apps only when you include sound with your screen.</string>
     <key>NSCameraUsageDescription</key><string>nyxr uses your camera when you turn it on in a call.</string>
-    <key>NSMicrophoneUsageDescription</key><string>nyxr uses the microphone for voice calls.</string>
+    <key>NSMicrophoneUsageDescription</key><string>nyxr uses your microphone for calls, voice messages and microphone tests.</string>
 </dict>
 </plist>
 EOF

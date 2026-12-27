@@ -77,6 +77,15 @@ impl Data {
         }
     }
 
+    /// A DM may arrive without a mention count. Its unread icon still counts once.
+    pub fn attention(&self, c: &Channel) -> u32 {
+        let n = self.mentions(c.id);
+        if (n == 0 && !(c.is_dm() && self.unread(c.id))) || !self.badge_allows(c.id, n) || self.muted(c.id) {
+            return 0;
+        }
+        n.max(1)
+    }
+
     pub fn badge_allows(&self, id: Id, mentions: u32) -> bool {
         let Some(c) = self.channels.get(&id) else { return false };
         let set = |v: Option<i32>| v.filter(|l| (0..=2).contains(l));
@@ -283,7 +292,7 @@ impl App {
     }
 
     /// Marks several channels read, each up to a message.
-    fn ack_many(&mut self, all: Vec<(Id, Id)>) {
+    pub(crate) fn ack_many(&mut self, all: Vec<(Id, Id)>) {
         for part in all.chunks(100) {
             let v: Vec<Value> = part
                 .iter()
@@ -413,7 +422,7 @@ impl App {
                 continue;
             }
             let guild = m.guild_id;
-            let mut body = text::plain(&self.veil(&m.content), &|s| self.d.mention(s, guild).0);
+            let mut body = text::plain(&self.cfg.display, &self.veil(m.displayed()), &|s| self.d.mention(s, guild).0);
             if body.is_empty() {
                 body = m.attachments.first().map_or("Preview".into(), |a| a.filename.clone());
             }
@@ -445,7 +454,7 @@ impl App {
             let av = Rect::new(r.x + pad, cy - s / 2, s, s);
             self.avatar(cv, av, &m.author.clone(), m.guild_id);
             let guild = self.d.guild(m.guild_id);
-            let col = guild.and_then(|g| g.color_of(m.author.id)).unwrap_or(c.bright);
+            let col = guild.and_then(|g| g.color_of(m.author.id)).map_or(c.bright, |col| t.readable(col));
             let server = guild.map(|g| g.name.clone());
             let name =
                 if m.webhook_id == 0 { self.d.user_name(m.author.id, m.guild_id) } else { m.author.display().into() };
@@ -461,7 +470,7 @@ impl App {
             let k = self.px(24.0);
             let cross = Rect::new(r.right() - k - gap / 2, r.y + gap / 2, k, k);
             let px = x + nw + gap;
-            let note = format!("{place}  {}", crate::when(unix_secs(m.id)));
+            let note = format!("{place}  {}", self.cfg.display.when(unix_secs(m.id)));
             self.txt(cv, &note, px, cy, (cross.x - px - gap).max(0), Face::Small, c.muted);
             let body = Rect::new(r.x + pad, r.y + head + gap, w - 2 * pad, h - head - 2 * gap);
             let inner = cv.push_clip(body);

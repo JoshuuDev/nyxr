@@ -14,7 +14,6 @@ use crate::me;
 use crate::model::*;
 use crate::net::{enc, At, Clip, Ev, Net, Tx};
 use crate::prefs::{self, Prefs};
-use crate::system;
 use crate::text::{self, Fonts, Span};
 use crate::theme::{self, Theme};
 use crate::threads::{self, Forum, Threads};
@@ -46,11 +45,14 @@ pub enum Tab {
 /// A picture opened large.
 #[derive(Clone, Debug, Default)]
 pub struct Zoom {
+    pub attachment: Id,
     pub proxy: String,
     pub open: String,
     pub w: u32,
     pub h: u32,
     pub anim: bool,
+    /// The picture already shown in chat.
+    pub preview: Option<u64>,
     /// How much larger than fitting the window. 0 and 1 both mean fitted.
     pub k: f32,
     /// How far its middle has been moved from the middle of the window.
@@ -128,18 +130,24 @@ pub enum Act {
     Row,
     View(Place),
     Open(Id),
+    Travel(isize),
     Collapse(Id),
+    Tab(crate::tabs::Action),
+    /// Scroll the server or channel list to an unread row.
+    Reveal(bool, i32),
     Url(String),
     Play(String),
     Film(String, String),
     Movie(crate::film::Control),
     Audio(String, Option<(i32, i32)>),
+    AudioSpeed,
     Record(crate::audio::Record),
     /// Says where a link leads before it opens, and then opens it, always or once.
     Out(crate::links::Way),
     Go(crate::links::Way, bool),
     Zoom(Box<Zoom>),
     Spoiler(Id),
+    ShowMore(Id),
     React(Id, Emoji),
     Quick(Id, Emoji),
     Reply(Id),
@@ -148,6 +156,9 @@ pub enum Act {
     AskDelete(Id),
     Delete(Id),
     CopyText(String),
+    CopyCode(Rc<str>),
+    CopyPicture(String),
+    ExpandText(Id, Id),
     /// Saves something or removes it, from a menu and from the star on it.
     Keep(Box<Keep>),
     Star(Box<Keep>),
@@ -172,6 +183,7 @@ pub enum Act {
     ToNew(Id),
     /// Zooms the open picture by this many steps. 0 fits it to the window.
     ZoomBy(i32),
+    StepPicture(i32),
     /// The open picture itself, which can be dragged.
     Grab,
     Picker(Tab, Option<Id>),
@@ -181,11 +193,14 @@ pub enum Act {
     UnFav(Id),
     AskUnFav(Id),
     FavEmoji(Emoji),
+    SkinTone(usize),
     FavSticker(Id),
     Faces(Faces),
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
+    ChooseFont,
+    Font(String),
     /// Own themes: making, changing and sharing them.
     Make(maker::Do),
     /// The settings window, at one of its pages.
@@ -205,6 +220,8 @@ pub enum Act {
     StatusEmoji,
     AskLogout,
     Switcher,
+    Command(crate::keys::Cmd),
+    Drafts,
     Close,
     Attach,
     Unattach(usize),
@@ -215,7 +232,10 @@ pub enum Act {
     Save(String, String),
     FileMenu(u64),
     FileSpoiler(u64),
+    AttachText,
     FileAbout(u64),
+    FileRename(u64),
+    FileMove(u64, isize),
     /// Opens the list of places to forward a message to.
     Forward(Id),
     ForwardPick(crate::forward::Dest),
@@ -244,11 +264,15 @@ pub enum Act {
     ProfileTab(u8),
     /// Opens or creates the direct message with someone.
     Message(Id),
+    Activity(Id, Id),
+    CardField,
+    CardSend,
     Size(Sz, i32),
     /// Shows or hides who is in this channel.
     People,
     Search,
     SearchField,
+    SearchTool(crate::find::Tool),
     /// Takes a line of the list under the search field.
     Offer(usize),
     CloseSearch,
@@ -257,6 +281,16 @@ pub enum Act {
     Do(Box<Req>),
     /// Asks before doing it, saying what it is.
     Sure(String, Box<Req>),
+    RevokeApp(Id, bool),
+    ShowBadge(usize),
+    LinkAccount(me::connections::Action),
+    EndDevice(crate::devices::Action),
+    Zone(me::zone::Action),
+    GuildDms {
+        guild: Id,
+        bots: bool,
+        allow: bool,
+    },
     Ask(Box<Ask>),
     Answer,
     EditNote(Id),
@@ -270,11 +304,13 @@ pub enum Act {
     Invite(Id),
     Invitation(crate::admin::invite::Do),
     PickEmoji,
+    PickManyEmoji,
     MoreFound,
     /// Opens a channel at one message.
     Goto(Id, Id),
     GuildMenu(Id),
     MarkGuild(Id),
+    MarkCategory(Id),
     /// Changes how a guild notifies.
     /// A change to the notifications of a server (channel 0) or a channel.
     Notify(Id, Id, crate::notify::Change),
@@ -290,9 +326,11 @@ pub enum Act {
     /// Shows posts with this tag, or puts it on the new one.
     Tag(Id, bool),
     SortPosts,
+    PostLayout,
     MorePosts,
     /// Starts a post, or puts it aside.
     WritePost(bool),
+    CancelPost,
     PostTitle,
     Friends(Circle),
     OlderLog(Id),
@@ -306,6 +344,8 @@ pub enum Act {
     AgeMenu(Id),
     /// Calls the people of a direct message.
     Call(Id),
+    RingMenu(Id),
+    RingPerson(Id, Id, bool),
     Leave,
     Mute,
     Deafen,
@@ -315,9 +355,12 @@ pub enum Act {
     UseCamera(Id, u64, String),
     CameraOff,
     Cameras,
+    CallGrid,
     Tile(usize),
     PageOfCameras(usize),
     ShareScreen,
+    ShareHeight(u64, u32),
+    ShareRate(u64, u32),
     StartShare(bool, Id, u64),
     StopScreenSound,
     StopSharing,
@@ -332,6 +375,11 @@ pub enum Act {
     WatchFit,
     WatchMenu,
     WatchVolume,
+    LocalMute(Id),
+    CallSound,
+    Viewers,
+    Viewer(Id),
+    PickDevice(bool),
     /// How loud someone is, as a row to drag in.
     Volume(Id),
     Device(Box<crate::calls::Device>),
@@ -345,6 +393,9 @@ pub enum Act {
     Folders(crate::folders::Do),
     /// Where channels and roles stand.
     Order(crate::order::Do),
+    Sections(crate::server::Edit),
+    ServerArt(crate::server::Art),
+    GuildFeature(Id, &'static str, bool),
     /// Starts or stops trying the microphone.
     TryMic,
     /// The next key becomes the one to hold for talking.
@@ -374,12 +425,14 @@ pub const TOAST: Duration = Duration::from_secs(6);
 
 pub enum Popup {
     Picker { tab: Tab, q: String, react: Option<Id>, scroll: f32 },
-    Switcher { q: String, sel: usize },
+    Switcher { q: String, sel: usize, items: Vec<crate::switcher::Choice> },
     Forward(Box<crate::forward::Forward>),
     Audience { scroll: f32 },
     Topic { scroll: f32 },
     Gate(Id, crate::age::Gate, Box<Act>),
     Ask(Ask),
+    Verify(Box<crate::devices::Confirm>),
+    Zone(me::zone::Panel),
     Note(Box<crate::notes::Form>),
     Way(crate::links::Way),
     Admin(Admin),
@@ -391,7 +444,7 @@ pub enum Popup {
     Zoom(Zoom),
     Movie,
     Profile(Sheet),
-    Settings { page: me::Page, scroll: f32 },
+    Settings { page: me::Page, scroll: f32, q: String },
     Maker(Box<Maker>),
     Inbox(crate::inbox::Inbox),
     News { all: bool, scroll: f32 },
@@ -402,6 +455,10 @@ pub enum Popup {
     Pins(Search),
 }
 impl Popup {
+    pub(crate) fn private_form(&self) -> bool {
+        matches!(self, Popup::Note(_)) || matches!(self, Popup::Ask(a) if a.private())
+    }
+
     /// Whether it is still there after a menu or question on top of it.
     pub fn stays(&self) -> bool {
         matches!(
@@ -415,7 +472,7 @@ impl Popup {
                 | Popup::Inbox(_)
                 | Popup::News { .. }
                 | Popup::Places(_)
-                | Popup::Group(_)
+                | Popup::Group(crate::group::Pick { links: None, .. })
                 | Popup::Pins(_)
                 | Popup::Profile(Sheet { full: true, .. })
         )
@@ -431,6 +488,7 @@ pub struct Sheet {
     pub tab: u8,
     pub scroll: f32,
     pub data: Option<Result<Box<Profile>, String>>,
+    pub quick: Option<Box<crate::direct::card::Quick>>,
 }
 
 /// How long the loaded history gets by messages that arrive while someone
@@ -452,6 +510,8 @@ pub struct Log {
     pub loaded: bool,
     pub error: Option<At>,
     pub scroll: f32,
+    /// A visible message, its distance from the top and the scroll at that point.
+    pub anchor: Option<(Id, i32, f32)>,
     /// Arrived while scrolled up; their height is added to `scroll` next frame.
     pub grew: Vec<Id>,
     /// Where the "new" line goes: the last message read before opening.
@@ -476,6 +536,7 @@ pub struct People {
 
 #[derive(Default)]
 pub struct Search {
+    pub order: crate::find::Sort,
     pub q: String,
     /// Whether typing goes here instead of to the composer.
     pub focus: bool,
@@ -530,12 +591,17 @@ pub struct Data {
     /// The largest file this account may send here, or 0 while not known.
     pub max_file: u64,
     pub max_message: u64,
+    pub max_group: usize,
+    pub dms_disabled: bool,
     /// Whether emoji work outside the server they belong to.
     pub global_emoji: bool,
     pub reads: HashMap<Id, (Id, u32)>,
     pub gset: HashMap<Id, GuildSettings>,
+    /// Hide private nicknames and activity in labels built without the view.
+    pub streamer: bool,
     /// Friends, open requests and blocked people.
     pub friends: HashMap<Id, Relationship>,
+    pub pinned_dms: HashMap<Id, usize>,
     /// Which of them are here.
     pub here: HashMap<Id, Presence>,
     /// Everyone in voice, by connection.
@@ -544,6 +610,7 @@ pub struct Data {
     pub stages: HashMap<Id, crate::stage::Stage>,
     pub audience: Option<Box<crate::audience::List>>,
     pub prefs: Prefs,
+    pub recent_emoji: Vec<String>,
     pub accepted: Vec<crate::age::Gate>,
     pub prefs_raw: String,
     pub set: Settings,
@@ -554,12 +621,6 @@ pub struct Data {
 }
 
 impl Data {
-    /// Direct messages, the latest first.
-    pub fn dms(&self) -> Vec<Id> {
-        let mut v: Vec<&Channel> = self.channels.values().filter(|c| c.is_dm()).collect();
-        v.sort_by_key(|c| std::cmp::Reverse((c.last_message_id.max(1), c.id)));
-        v.iter().map(|c| c.id).collect()
-    }
     pub fn guild(&self, id: Id) -> Option<&Guild> {
         self.guilds.iter().find(|g| g.id == id)
     }
@@ -568,8 +629,8 @@ impl Data {
         if let Some(m) = self.guild(guild).and_then(|g| g.members.get(&u)).filter(|m| !m.nick.is_empty()) {
             return m.nick.clone();
         }
-        if let Some(n) = self.friends.get(&u).map(|r| &r.nickname).filter(|n| guild == 0 && !n.is_empty()) {
-            return n.clone();
+        if let Some(n) = self.friend_nick(u).filter(|_| guild == 0) {
+            return n.into();
         }
         self.users.get(&u).map_or_else(|| "unknown user".into(), |u| u.display().to_string())
     }
@@ -579,10 +640,15 @@ impl Data {
         if c.kind == 999 {
             return "Personal notes".into();
         }
+        if c.kind == 1 {
+            if let Some(u) = c.recipients.first() {
+                return self.direct_name(self.users.get(&u.id).unwrap_or(u)).into();
+            }
+        }
         if !c.name.is_empty() {
             return c.name.clone();
         }
-        let v: Vec<String> = c.recipients.iter().map(|u| self.user_name(u.id, 0)).collect();
+        let v: Vec<_> = c.recipients.iter().map(|u| self.direct_name(self.users.get(&u.id).unwrap_or(u))).collect();
         if v.is_empty() {
             "Empty group".into()
         } else {
@@ -688,7 +754,7 @@ impl Data {
     }
 
     /// 0 all messages, 1 only mentions, 2 nothing.
-    fn level(&self, c: &Channel) -> i32 {
+    pub(crate) fn level(&self, c: &Channel) -> i32 {
         if c.is_thread() {
             return match (c.member.map_or(0, |m| m.flags), self.channels.get(&c.parent_id)) {
                 (f, _) if f & 2 != 0 => 0,
@@ -708,8 +774,13 @@ impl Data {
 
 #[derive(Default)]
 pub struct Config {
+    pub display: crate::view::display::Display,
     pub theme: String,
+    pub follow_system: bool,
+    /// Light, then dark.
+    pub themes: [String; 2],
     pub instance: String,
+    pub follow_zone: String,
     pub last: Id,
     /// The channel last open in each server.
     pub been: HashMap<Id, Id>,
@@ -724,6 +795,11 @@ pub struct Config {
     pub animate: bool,
     pub auto_update: bool,
     pub notify: bool,
+    pub app_badge: bool,
+    pub tray: bool,
+    pub close_to_tray: bool,
+    pub autostart: bool,
+    pub start_hidden: bool,
     /// Whether notifications show the message itself.
     pub preview: bool,
     /// The microphone and speakers for calls. Empty for the system's own choice.
@@ -737,10 +813,12 @@ pub struct Config {
     pub icons: bool,
     pub quick_reactions: bool,
     pub faces: Faces,
-    /// Whether things glide instead of jumping.
-    pub smooth: bool,
+    pub reduce: crate::motion::Reduce,
     /// How loud the own voice is sent, in percent.
     pub gain: i32,
+    pub output: i32,
+    pub lift: bool,
+    pub quality: crate::voice::Quality,
     /// Whether a key has to be held to be heard, and which.
     pub push: bool,
     pub talk_key: String,
@@ -748,9 +826,11 @@ pub struct Config {
     pub call_sounds: bool,
     pub message_sounds: bool,
     pub movie_volume: i32,
+    pub video_place: crate::film::Placement,
     pub sound_volume: i32,
     /// How loud people are, in percent, where that isn't 100.
     pub volumes: HashMap<Id, i32>,
+    pub local_mutes: HashSet<Id>,
     /// The kinds of mention the inbox leaves out, as bits.
     pub inbox_off: u8,
     /// The reasons a moderator gave last.
@@ -763,6 +843,8 @@ pub struct Config {
     /// How wide the channel list and the member list are.
     pub lists: [i32; 2],
     pub keys: crate::keys::Keys,
+    pub tabs: Option<Box<crate::tabs::Tabs>>,
+    pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
 }
@@ -794,6 +876,8 @@ impl Config {
         let on = |k: &str| t.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
         Config {
+            display: crate::view::display::Display::load(&t),
+            follow_zone: s("follow_zone").unwrap_or_default(),
             sizes: SIZES.map(|s| size(s.1)),
             people: on("people"),
             mod_view: t.get("mod_view").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -801,6 +885,11 @@ impl Config {
             animate: on("animate"),
             auto_update: on("auto_update"),
             notify: on("notify"),
+            app_badge: on("app_badge"),
+            tray: t.get("tray").and_then(|v| v.as_bool()).unwrap_or(false),
+            close_to_tray: t.get("close_to_tray").and_then(|v| v.as_bool()).unwrap_or(false),
+            autostart: t.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false),
+            start_hidden: t.get("start_hidden").and_then(|v| v.as_bool()).unwrap_or(false),
             preview: on("notify_text"),
             mic: s("microphone").unwrap_or_default(),
             out: s("speakers").unwrap_or_default(),
@@ -814,14 +903,21 @@ impl Config {
                 Some("square") => Faces::Square,
                 _ => Faces::Theme,
             },
-            smooth: on("smooth"),
+            reduce: crate::motion::Reduce::load(&t),
             gain: loud("microphone_volume"),
+            quality: crate::calls::quality::load(&t),
+            output: loud("call_volume"),
+            lift: t.get("lift_quiet_voices").and_then(|v| v.as_bool()).unwrap_or(false),
             push: t.get("push_to_talk").and_then(|v| v.as_bool()).unwrap_or(false),
             talk_key: s("talk_key").unwrap_or_else(|| "ControlRight".into()),
             call_sounds: on("call_sounds"),
             message_sounds: on("message_sounds"),
             movie_volume: loud("video_volume").min(100),
+            video_place: crate::film::Placement::load(&t),
             sound_volume: loud("sound_volume"),
+            local_mutes: (t.get("local_mutes").and_then(|v| v.as_array()).into_iter().flatten())
+                .filter_map(|v| v.as_str()?.parse().ok())
+                .collect(),
             volumes: (t.get("volumes").and_then(|v| v.as_table()).into_iter().flatten())
                 .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
                 .collect(),
@@ -843,7 +939,14 @@ impl Config {
                 })
                 .collect(),
             keys: crate::keys::Keys::load(t.get("keys").and_then(|v| v.as_table())),
+            tabs: crate::tabs::Tabs::load(&t),
+            tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
+            follow_system: t.get("follow_system").and_then(|v| v.as_bool()).unwrap_or(false),
+            themes: [
+                s("theme_light").unwrap_or_else(|| "page".into()),
+                s("theme_dark").unwrap_or_else(|| "wired".into()),
+            ],
             theme: s("theme").unwrap_or_else(|| "wired".into()),
             instance: s("instance").unwrap_or_else(|| "https://fluxer.com".into()),
             last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
@@ -854,7 +957,14 @@ impl Config {
 
     pub fn save(&self) {
         let mut t = toml::Table::new();
+        self.display.save(&mut t);
+        if !self.follow_zone.is_empty() {
+            t.insert("follow_zone".into(), self.follow_zone.clone().into());
+        }
         t.insert("theme".into(), self.theme.clone().into());
+        t.insert("follow_system".into(), self.follow_system.into());
+        t.insert("theme_light".into(), self.themes[0].clone().into());
+        t.insert("theme_dark".into(), self.themes[1].clone().into());
         t.insert("instance".into(), self.instance.clone().into());
         t.insert("last_channel".into(), self.last.to_string().into());
         let mut c: Vec<String> = self.collapsed.iter().map(|i| i.to_string()).collect();
@@ -866,7 +976,16 @@ impl Config {
         t.insert("been".into(), been.into());
         let volumes: toml::Table = self.volumes.iter().map(|(u, v)| (u.to_string(), i64::from(*v).into())).collect();
         t.insert("volumes".into(), volumes.into());
+        let mut muted: Vec<_> = self.local_mutes.iter().map(Id::to_string).collect();
+        muted.sort();
+        t.insert("local_mutes".into(), muted.into());
         t.insert("keys".into(), self.keys.save().into());
+        if let Some(tabs) = &self.tabs {
+            tabs.save(&mut t);
+        }
+        if self.tab_bar {
+            t.insert("tab_bar".into(), true.into());
+        }
         for (k, v) in [("microphone", &self.mic), ("speakers", &self.out)] {
             t.insert(k.into(), v.clone().into());
         }
@@ -885,6 +1004,11 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        t.insert("app_badge".into(), self.app_badge.into());
+        t.insert("tray".into(), self.tray.into());
+        t.insert("close_to_tray".into(), self.close_to_tray.into());
+        t.insert("autostart".into(), self.autostart.into());
+        t.insert("start_hidden".into(), self.start_hidden.into());
         t.insert("echo_removal".into(), self.echo.into());
         t.insert("icons".into(), self.icons.into());
         t.insert("quick_reactions".into(), self.quick_reactions.into());
@@ -893,14 +1017,19 @@ impl Config {
             Faces::Round => drop(t.insert("faces".into(), "round".into())),
             Faces::Square => drop(t.insert("faces".into(), "square".into())),
         }
-        t.insert("smooth".into(), self.smooth.into());
+        t.insert("reduce_motion".into(), self.reduce.name().into());
         t.insert("auto_update".into(), self.auto_update.into());
         t.insert("microphone_volume".into(), i64::from(self.gain).into());
+        t.insert("share_height".into(), i64::from(self.quality.height).into());
+        t.insert("share_fps".into(), i64::from(self.quality.fps).into());
+        t.insert("call_volume".into(), i64::from(self.output).into());
+        t.insert("lift_quiet_voices".into(), self.lift.into());
         t.insert("push_to_talk".into(), self.push.into());
         t.insert("talk_key".into(), self.talk_key.clone().into());
         t.insert("call_sounds".into(), self.call_sounds.into());
         t.insert("message_sounds".into(), self.message_sounds.into());
         t.insert("video_volume".into(), i64::from(self.movie_volume).into());
+        self.video_place.save(&mut t);
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
@@ -986,6 +1115,12 @@ pub struct KeyIn {
     pub alt: bool,
 }
 
+struct Visit {
+    chan: Id,
+    /// Top visible message and its offset from the top of the conversation.
+    reading: Option<(Id, i32)>,
+}
+
 pub struct App {
     pub net: Net,
     pub polls: crate::polls::Polls,
@@ -1004,6 +1139,7 @@ pub struct App {
     pub under: Option<Box<Popup>>,
     /// Invites looked up this run, by code.
     pub invites: HashMap<String, crate::join::Info>,
+    pub gifts: HashMap<String, crate::gift::State>,
     /// The server and channel to open once they are there; server 0 is a group.
     pub arriving: Option<(Id, Id)>,
     /// The group a chosen picture is for.
@@ -1014,6 +1150,11 @@ pub struct App {
     pub binding: Option<crate::keys::Cmd>,
     /// Where the account is signed in, as last asked.
     pub devices: Option<Result<Vec<crate::devices::Device>, String>>,
+    pub confirmed: Option<crate::net::verify::Pass>,
+    pub zone_pending: Option<Instant>,
+    pub grants: Option<Result<Vec<me::apps::Grant>, String>>,
+    pub profile_badges: Option<Result<me::badges::List, String>>,
+    pub connections: Option<Result<Vec<me::connections::Link>, String>>,
     pub people: Option<People>,
     pub search: Option<Search>,
     /// What the mod view shows, while it is open.
@@ -1022,6 +1163,8 @@ pub struct App {
     pub mod_keyed: bool,
     /// The open forum, kept while one of its posts is open.
     pub forum: Option<Forum>,
+    pub posting: HashMap<Id, threads::Sending>,
+    pub file_text: crate::snippet::Files,
     /// Selected message text, from where the drag began to where it is.
     pub sel: Option<(Spot, Spot)>,
     /// The text on screen, for finding what the pointer is on.
@@ -1036,12 +1179,17 @@ pub struct App {
     pub grip: Option<maker::Grip>,
     /// The window shows a theme that isn't saved yet.
     pub trying: bool,
+    pub gallery: Option<Box<maker::Gallery>>,
+    pub trial: Option<Rc<Theme>>,
+    pub system_dark: Option<bool>,
     /// The last click on a message: when, where, and which in a row.
     pub clicked: Option<(Instant, (i32, i32), u8)>,
     /// When a selection held at the edge scrolls on.
     pub pull_at: Option<Instant>,
     pub ed: Editor<'static>,
     pub ed_text: String,
+    pub ed_count: Option<u64>,
+    pub history: crate::compose::History,
     pub drafts: HashMap<Id, Draft>,
     pub drafts_read: bool,
     /// What the drafts file holds, so that it is only written when that changes.
@@ -1056,6 +1204,7 @@ pub struct App {
     /// Mentions picked in the composer: the visible "@name" and who it means.
     pub picked: Vec<(String, Id)>,
     pub comp: Option<Complete>,
+    awaiting_names: bool,
     pub reply: Option<crate::reply::Reply>,
     pub editing: Option<Id>,
     pub files: Vec<crate::attach::Waiting>,
@@ -1069,6 +1218,7 @@ pub struct App {
     pub voice: crate::calls::Voices,
     pub film: Option<Box<crate::film::Film>>,
     pub player: Option<Box<crate::audio::Player>>,
+    pub listening: crate::audio::Listening,
     pub recorder: Option<Box<crate::audio::Recorder>>,
     pub max_recording: u64,
     pub talk: crate::talk::Talk,
@@ -1103,7 +1253,7 @@ pub struct App {
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
     /// Where icons are, their drawings by size, and the one whose name shows.
-    pub signs: Vec<(Rect, crate::icons::Named)>,
+    pub signs: Vec<(Rect, crate::icons::Caption)>,
     pub drawn: HashMap<(crate::icons::Sign, i32), Vec<u8>>,
     pub hint: Option<crate::icons::Hint>,
     pub motion: crate::motion::Motion,
@@ -1137,7 +1287,7 @@ pub struct App {
     pub scale: f32,
     pub base: f32,
     /// Channels visited, and where in them we are, for back and forward.
-    trail: Vec<Id>,
+    trail: Vec<Visit>,
     at: usize,
     pub mouse: (i32, i32),
     pub focused: bool,
@@ -1146,6 +1296,8 @@ pub struct App {
     /// Everything on screen that lights up under the pointer.
     pub glows: std::cell::RefCell<Vec<Rect>>,
     pub side_scroll: f32,
+    pub reveal_channel: bool,
+    pub group_scroll: f32,
     pub rail_scroll: f32,
     pub menu_scroll: f32,
     pub anims: Vec<(u64, Rect)>,
@@ -1157,6 +1309,8 @@ pub struct App {
     /// The member list or search results.
     pub area_right: Rect,
     pub area_rail: Rect,
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub ime: crate::os::ime::Composition,
     /// All the text being written, also what is scrolled out of the box.
     pub area_ed: Rect,
     /// The part of the message box that shows it.
@@ -1168,8 +1322,6 @@ pub struct App {
     pub marking: bool,
     /// The buttons over selected text.
     pub format_at: Rect,
-    /// How many more characters fit, if that is shown.
-    pub room_shown: Option<i64>,
     theme_time: Option<std::time::SystemTime>,
     pub nonce: u64,
     pub quit: bool,
@@ -1214,6 +1366,8 @@ impl App {
             popup: None,
             ed,
             ed_text: String::new(),
+            ed_count: None,
+            history: Default::default(),
             drafts: HashMap::new(),
             drafts_read: false,
             drafts_written: String::new(),
@@ -1223,6 +1377,7 @@ impl App {
             slow_at: Rect::default(),
             picked: Vec::new(),
             comp: None,
+            awaiting_names: false,
             reply: None,
             editing: None,
             files: Vec::new(),
@@ -1233,6 +1388,7 @@ impl App {
             voice: Default::default(),
             film: None,
             player: None,
+            listening: Default::default(),
             recorder: None,
             max_recording: 0,
             talk: Default::default(),
@@ -1289,14 +1445,22 @@ impl App {
             people: None,
             binding: None,
             devices: None,
+            confirmed: None,
+            zone_pending: None,
+            grants: None,
+            profile_badges: None,
+            connections: None,
             search: None,
             modview: None,
             mod_keyed: false,
             forum: None,
+            posting: HashMap::new(),
+            file_text: Default::default(),
             sel: None,
             texts: Vec::new(),
             under: None,
             invites: HashMap::new(),
+            gifts: HashMap::new(),
             arriving: None,
             picture_for: 0,
             edits: None,
@@ -1308,10 +1472,15 @@ impl App {
             slide: None,
             grip: None,
             trying: false,
+            gallery: None,
+            trial: None,
+            system_dark: None,
             clicked: None,
             pull_at: None,
             area_right: Rect::default(),
             side_scroll: 0.0,
+            reveal_channel: false,
+            group_scroll: 0.0,
             rail_scroll: 0.0,
             menu_scroll: 0.0,
             anims: Vec::new(),
@@ -1320,13 +1489,14 @@ impl App {
             area_msgs: Rect::default(),
             area_side: Rect::default(),
             area_rail: Rect::default(),
+            #[cfg(any(windows, target_os = "macos", test))]
+            ime: Default::default(),
             area_ed: Rect::default(),
             area_box: Rect::default(),
             ed_scroll: 0.0,
             ed_seen: Default::default(),
             marking: false,
             format_at: Rect::default(),
-            room_shown: None,
             theme_time: None,
             nonce: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1375,7 +1545,7 @@ impl App {
     // ---- looks ----
 
     /// Rebuilds everything that depends on fonts, colours or scale.
-    fn restyle(&mut self) {
+    pub(crate) fn restyle(&mut self) {
         self.lay.clear();
         self.fonts.trim();
         let th = self.theme.clone();
@@ -1385,7 +1555,10 @@ impl App {
             b.set_metrics(Metrics::new(size, (size * 1.45).round()));
             b.set_wrap(Wrap::WordOrGlyph);
         });
-        self.set_editor(&text);
+        let (cursor, selection) = (self.ed.cursor(), self.ed.selection());
+        self.replace_editor(&text);
+        self.ed.set_selection(selection);
+        self.ed.set_cursor(cursor);
         self.theme_time = theme_mtime(&self.cfg.theme);
         self.all();
     }
@@ -1394,6 +1567,7 @@ impl App {
         match theme::load(name) {
             Ok(t) => {
                 self.theme = Rc::new(self.dress(t));
+                self.trial = None;
                 self.cfg.theme = name.into();
                 self.cfg.save();
                 self.restyle();
@@ -1434,6 +1608,12 @@ impl App {
         self.all();
     }
 
+    pub fn remember_reading(&mut self, top: Option<(Id, i32)>) {
+        if let Some(v) = self.trail.get_mut(self.at).filter(|v| v.chan == self.chan) {
+            v.reading = top;
+        }
+    }
+
     /// Goes back (-1) or forward (1) through the channels visited.
     pub fn travel(&mut self, by: isize) {
         if self.screen != Screen::Main {
@@ -1445,19 +1625,28 @@ impl App {
         let mut i = self.at;
         while let Some(n) = i.checked_add_signed(by).filter(|n| *n < self.trail.len()) {
             i = n;
-            let c = self.trail[i];
-            if c != self.chan && self.d.channels.contains_key(&c) {
-                self.at = i;
-                return self.open(c);
+            let c = self.trail[i].chan;
+            if c != self.chan && self.d.sees(c) {
+                if !self.ask_entry(c, Act::Travel(by)) {
+                    self.at = i;
+                    self.open(c);
+                }
+                return;
             }
         }
     }
 
     pub fn focus(&mut self, on: bool) {
         self.focused = on;
+        if !on {
+            self.tab_interrupt();
+        }
         self.steer_end();
         if on {
-            if !self.trying && theme_mtime(&self.cfg.theme) != self.theme_time {
+            self.sync_zone();
+            self.ask_motion();
+            self.gallery = None;
+            if !self.trying && self.trial.is_none() && theme_mtime(&self.cfg.theme) != self.theme_time {
                 let n = self.cfg.theme.clone();
                 self.set_theme(&n);
             }
@@ -1484,6 +1673,11 @@ impl App {
     }
 
     pub fn set_editor(&mut self, s: &str) {
+        self.history = Default::default();
+        self.replace_editor(s);
+    }
+
+    pub(crate) fn replace_editor(&mut self, s: &str) {
         let th = self.theme.clone();
         let a = Attrs::new().family(Family::Name(&th.fonts.ui));
         self.ed.with_buffer_mut(|b| b.set_text(s, &a, Shaping::Advanced, None));
@@ -1492,10 +1686,13 @@ impl App {
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = s.into();
+        self.ed_count = self.message_count();
+        self.awaiting_names = false;
         self.comp = None;
     }
 
     fn insert(&mut self, s: &str) {
+        self.checkpoint();
         self.ed.insert_string(s, None);
         self.edited();
         self.all();
@@ -1505,6 +1702,7 @@ impl App {
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = self.ed_string();
+        self.ed_count = self.message_count();
         self.complete();
         if !self.ed_text.trim().is_empty() && self.editing.is_none() && self.chan != 0 && !self.in_forum() {
             let now = Instant::now();
@@ -1523,6 +1721,10 @@ impl App {
 
     fn complete(&mut self) {
         self.comp = None;
+        self.awaiting_names = false;
+        if self.ed.selection() != Selection::None {
+            return;
+        }
         let c = self.ed.cursor();
         let line = self.ed.with_buffer(|b| b.lines.get(c.line).map(|l| l.text().to_string()).unwrap_or_default());
         let Some(before) = line.get(..c.index) else { return };
@@ -1557,7 +1759,9 @@ impl App {
                 }
             }
             for e in emojis::iter() {
-                if let Some(s) = e.shortcodes().find(|s| s.contains(&word)) {
+                if let Some(s) =
+                    e.shortcodes().filter(|s| s.contains(&word)).min_by_key(|s| crate::mention::rank(s, &word))
+                {
                     items.push((format!("{} {s}", e.as_str()), format!("{} ", e.as_str()), None));
                 }
             }
@@ -1567,32 +1771,34 @@ impl App {
                     items.push((format!("{e} {s}"), format!("{e} "), None));
                 }
             }
-            items.sort_by_key(|(n, ..)| {
+            items.sort_by_cached_key(|(n, ..)| {
                 let n = n.rsplit(' ').next().unwrap_or(n).to_lowercase();
-                (n != word, !n.starts_with(&word))
+                crate::mention::rank(&n, &word)
             });
+            for (label, insert, custom) in items.iter_mut().take(8) {
+                if custom.is_none() {
+                    let glyph = insert.trim_end();
+                    let toned = self.d.prefs.toned(glyph);
+                    if toned != glyph {
+                        *label = label.replacen(glyph, toned, 1);
+                        *insert = format!("{toned} ");
+                    }
+                }
+            }
         } else if before[start..].starts_with('#') {
             items = self.d.channel_mentions(self.chan, &word);
         } else {
-            let mut ids: Vec<Id> = match self.d.guild(guild) {
-                Some(g) => g.members.keys().copied().collect(),
-                None => self.d.channels.get(&self.chan).map_or(vec![], |c| c.recipients.iter().map(|u| u.id).collect()),
-            };
-            ids.sort_unstable();
-            for id in ids {
-                let n = self.d.user_name(id, guild);
-                let u = self.d.users.get(&id).map(|u| u.username.to_lowercase()).unwrap_or_default();
-                if n.to_lowercase().starts_with(&word) || u.starts_with(&word) {
-                    items.push((format!("@{n}"), format!("@{n} "), Some(Emoji { id, ..Default::default() })));
-                }
+            self.awaiting_names = true;
+            items = self.mentions(guild, &word);
+            if c.line == 0
+                && before[..start].trim().is_empty()
+                && word.len() >= 2
+                && "silent".starts_with(&word)
+                && self.editing.is_none()
+                && !self.in_forum()
+            {
+                items.insert(0, ("@silent    Send without notifications".into(), "@silent ".into(), None));
             }
-            if items.len() < 8 {
-                self.ask_for_names(guild, &word);
-            }
-            // A few places are kept for everyone, here and roles.
-            let more = self.d.group_mentions(self.chan, &word);
-            items.truncate(8 - more.len().min(4));
-            items.extend(more);
         }
         items.truncate(8);
         if !items.is_empty() {
@@ -1610,6 +1816,7 @@ impl App {
     }
 
     fn accept(&mut self, i: usize) {
+        self.awaiting_names = false;
         let Some(c) = self.comp.take() else { return };
         let Some((label, ins, e)) = c.items.into_iter().nth(i) else { return };
         if c.stickers {
@@ -1621,6 +1828,7 @@ impl App {
         if self.complete_reaction(&ins, e.as_ref()) {
             return;
         }
+        self.checkpoint();
         if let (true, Some(e)) = (label.starts_with(['@', '#']) && ins.starts_with(label.as_str()), e) {
             self.picked.retain(|p| p.0 != label);
             self.picked.push((label, e.id));
@@ -1630,7 +1838,9 @@ impl App {
         start.index = c.start;
         self.ed.delete_range(start, end);
         self.ed.set_cursor(start);
-        self.insert(&ins);
+        self.ed.insert_string(&ins, None);
+        self.edited();
+        self.all();
         // After the sticker command come the stickers themselves.
         self.comp.take_if(|c| !c.stickers);
     }
@@ -1673,11 +1883,11 @@ impl App {
         }
         let content = self.encode(&typed);
         if let Some(id) = self.editing {
-            if content.is_empty() {
-                self.act(Act::AskDelete(id));
+            if self.too_long(&content) {
                 return;
             }
-            if self.too_long(&content) {
+            if content.is_empty() {
+                self.act(Act::AskDelete(id));
                 return;
             }
             self.nonce += 1;
@@ -1699,18 +1909,27 @@ impl App {
             self.act(Act::CancelCtx);
             return self.queue(p);
         }
+        let quiet = crate::compose::silent_content(&content);
+        let content = quiet.unwrap_or(&content);
+        // Never post the arguments of a private command to this channel.
+        if quiet.is_some() && content.starts_with('/') {
+            return self.say("Remove @silent before using a slash command.");
+        }
         // Kept in the composer until the wait is over; the time left stands under it.
         if content.is_empty() && self.files.is_empty() || self.slow_left(self.chan) > 0 {
             return;
         }
         let mut body = if content.starts_with('/') {
-            let Some(body) = self.slash_body(&content) else { return };
+            let Some(body) = self.slash_body(content) else { return };
             body
         } else {
             json!({"content":content})
         };
         if self.too_long(body["content"].as_str().unwrap_or_default()) {
             return;
+        }
+        if quiet.is_some() {
+            body["flags"] = crate::compose::SUPPRESS_NOTIFICATIONS.into();
         }
         if !self.files.is_empty() {
             body["attachments"] = crate::attach::listed(&self.files).into();
@@ -1738,7 +1957,7 @@ impl App {
             }
             return;
         }
-        if let Some(why) = self.d.silenced(self.chan) {
+        if let Some(why) = self.why_silenced(self.chan) {
             return self.say(why);
         }
         let wait = self.slow_left(self.chan);
@@ -1798,19 +2017,28 @@ impl App {
         if id == self.chan {
             return self.act(Act::Bottom);
         }
-        if self.trail.get(self.at) != Some(&id) {
+        let tab = self.cfg.tabs.as_mut().is_some_and(|t| t.visit(self.chan, id));
+        if self.trail.get(self.at).is_none_or(|v| v.chan != id) {
+            let reading =
+                if tab { self.trail.iter().rev().find(|v| v.chan == id).and_then(|v| v.reading) } else { None };
             self.trail.truncate(self.at + 1);
-            self.trail.push(id);
+            self.trail.push(Visit { chan: id, reading });
             if self.trail.len() > 50 {
                 self.trail.remove(0);
             }
             self.at = self.trail.len() - 1;
         }
+        self.stop_wheel();
+        let reading = self.trail[self.at].reading;
+        self.lay.jump = None;
         let old = self.chan;
         self.stash(old);
+        self.group_scroll = 0.0;
         self.typed_at = None;
-        self.stop_audio();
+        self.leave_media();
+        self.file_text = Default::default();
         self.chan = id;
+        self.reveal_channel = true;
         if self.search.as_ref().is_some_and(|s| s.focus) {
             self.offer();
         }
@@ -1862,8 +2090,13 @@ impl App {
             log.used = frame;
             log.mark = mark;
             log.told = false;
-            log.scroll = 0.0;
-            if log.newer {
+            if let Some((msg, offset)) = reading {
+                if log.msgs.iter().any(|m| m.id == msg) {
+                    self.lay.jump = Some((msg, Some(offset)));
+                } else {
+                    self.load(At::Return(msg, offset));
+                }
+            } else if log.newer {
                 self.act(Act::Bottom);
             } else if !log.loaded {
                 self.load(At::Newest);
@@ -1878,6 +2111,7 @@ impl App {
         }
         self.lay.clear();
         self.revealed.clear();
+        self.lay.expanded.clear();
         self.want_ack();
         self.all();
     }
@@ -1896,7 +2130,7 @@ impl App {
         self.counted = None;
         let here = self.guild_of(self.chan);
         let mut subs = serde_json::Map::new();
-        for g in self.trail.iter().map(|c| self.guild_of(*c)).filter(|g| *g != 0) {
+        for g in self.trail.iter().map(|v| self.guild_of(v.chan)).filter(|g| *g != 0) {
             let off = json!({"active": false, "typing": false, "member_list_channels": {}});
             subs.insert(g.to_string(), if g == here { self.listen(g) } else { off });
         }
@@ -1937,7 +2171,7 @@ impl App {
         let request = self.nonce;
         let log = self.log();
         // Jumping somewhere else replaces whatever was on its way.
-        if channel == 0 || log.loading && !matches!(at, At::Around(_)) {
+        if channel == 0 || log.loading && !matches!(at, At::Around(_) | At::Unread(_) | At::Return(..) | At::Day(..)) {
             return;
         }
         log.loading = true;
@@ -1948,7 +2182,8 @@ impl App {
             At::Newest => {}
             At::Before(id) => path += &format!("&before={id}"),
             At::After(id) => path += &format!("&after={id}"),
-            At::Around(id) => path += &format!("&around={id}"),
+            At::Around(id) | At::Unread(id) | At::Return(id, _) => path += &format!("&around={id}"),
+            At::Day(start, _) => path += &format!("&after={}", start.saturating_sub(1)),
         }
         self.net.side(move |h| Some(Ev::Messages { request, channel, at, res: h.get(&path) }));
     }
@@ -1957,7 +2192,7 @@ impl App {
     pub fn jump(&mut self, id: Id) {
         self.flash = Some((id, Instant::now() + Duration::from_secs(3)));
         if self.log().msgs.iter().any(|m| m.id == id) {
-            self.lay.jump = Some(id);
+            self.lay.jump = Some((id, None));
         } else {
             self.load(At::Around(id));
         }
@@ -2132,6 +2367,7 @@ impl App {
             s.total = 0;
         }
         s.done = Some(q.clone());
+        s.busy = false;
         s.offers.clear();
         s.error = None;
         if !more {
@@ -2140,6 +2376,7 @@ impl App {
         match body {
             Ok(mut b) => {
                 s.busy = true;
+                s.order = crate::find::Sort::from_body(&b);
                 s.page = page;
                 b["page"] = json!(page);
                 self.net.side(move |h| {
@@ -2171,7 +2408,7 @@ impl App {
         }
     }
 
-    fn ack(&mut self, chan: Id) {
+    pub(crate) fn ack(&mut self, chan: Id) {
         let Some(last) = self.d.channels.get(&chan).map(|c| c.last_message_id).filter(|l| *l != 0) else { return };
         self.save_read(chan, (last, 0), false);
         // Reading the only new post of a forum leaves nothing new there.
@@ -2247,6 +2484,7 @@ impl App {
         let old = self.d.users.insert(u.id, u.clone());
         if old.is_some_and(|o| o.display() != u.display() || o.avatar != u.avatar) {
             self.lay.clear();
+            self.all();
         }
     }
 
@@ -2261,6 +2499,7 @@ impl App {
         if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
             if g.meet(m.user.id, m) {
                 self.lay.clear();
+                self.all();
             }
         }
     }
@@ -2287,7 +2526,11 @@ impl App {
 
     pub fn on_ev(&mut self, ev: Ev) {
         match ev {
+            Ev::Reduced(answer) => self.system_motion(answer),
+            Ev::Scheme(dark) => self.system_scheme(dark),
             Ev::Film => self.film_event(),
+            Ev::FileText(msg, id, got) => self.received_text(msg, id, got),
+            Ev::PictureCopied(data) => self.picture_ready(data),
             Ev::Checked(r) => self.checked(r),
             Ev::Discovered(h) => {
                 self.net = Net::start(*h, self.net.tx.clone());
@@ -2314,11 +2557,22 @@ impl App {
                 self.all();
             }
             Ev::Incompatible => {
+                self.close_verification();
                 self.screen = Screen::Incompatible;
                 self.all();
             }
+            Ev::Zone(saved) => self.zone_saved(saved),
+            Ev::Verified(at, result) => self.verified(at, result),
             Ev::LoggedOut => {
+                self.confirmed = None;
+                self.zone_pending = None;
+                self.devices = None;
+                self.grants = None;
+                self.profile_badges = None;
+                self.connections = None;
                 self.net.disconnected();
+                self.posting.clear();
+                self.file_text = Default::default();
                 self.offline = None;
                 self.typing.clear();
                 self.status_at = None;
@@ -2327,6 +2581,7 @@ impl App {
                 self.give_up();
                 self.leave();
                 self.stop_audio();
+                self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
                 let _ = std::fs::remove_file(token_path());
@@ -2364,10 +2619,7 @@ impl App {
             Ev::Stage(e) => self.stage_ev(e),
             Ev::Voice(no, n) => self.voice_news(no, n),
             Ev::Level(l) => self.level(l),
-            Ev::Devices(d) => {
-                self.voice.devices = d;
-                self.all();
-            }
+            Ev::Devices(d) => self.devices_found(d),
             Ev::Update(mut p) => {
                 if let Some(text) = &p.content {
                     self.pending.retain(|q| q.edit != Some(p.id) || q.body["content"].as_str() != Some(text.as_str()));
@@ -2508,6 +2760,10 @@ impl App {
                 self.all();
             }
             Ev::Bond(id, r) => self.bonded(id, r),
+            Ev::PinnedDms(pins) => {
+                self.d.set_pins(pins);
+                self.all();
+            }
             Ev::Here(h) => {
                 if self.d.friends.contains_key(&h.user.id) {
                     self.d.here.insert(h.user.id, h.presence);
@@ -2537,24 +2793,37 @@ impl App {
                     self.all();
                 }
             }
+            Ev::PostProgress(forum, pct) => self.post_progress(forum, pct),
             Ev::Posted(forum, res) => self.posted(forum, res),
             Ev::ChannelDel(id) => {
+                self.d.pinned_dms.remove(&id);
                 let gone = self.d.channels.remove(&id);
                 self.d.channels.retain(|_, c| !c.is_thread() || c.parent_id != id);
                 self.unshut(id);
+                self.dismiss_missing_targets();
+                let had_tabs = self.cfg.tabs.is_some();
+                self.check_tabs();
                 self.logs.remove(&id);
                 self.lay.forget(id);
                 if self.chan != 0 && !self.d.channels.contains_key(&self.chan) {
-                    // From a thread, back to where it was.
+                    // A closed chat can be reopened with its draft intact.
+                    let closed = gone.as_ref().is_some_and(|c| c.kind == 1);
                     let up = gone.filter(|c| c.is_thread()).map_or(0, |c| c.parent_id);
                     self.stop_audio();
-                    self.stash(0);
+                    self.stash(if closed { id } else { 0 });
+                    if closed {
+                        self.cfg.last = 0;
+                        self.cfg.been.remove(&0);
+                        self.cfg.save();
+                    }
                     if matches!(self.popup, Some(Popup::Topic { .. })) {
                         (self.popup, self.under) = (None, None);
                     }
                     self.pins_close();
                     self.chan = 0;
-                    if self.d.channels.contains_key(&up) {
+                    if had_tabs && self.cfg.last != 0 {
+                        self.open(self.cfg.last);
+                    } else if self.d.channels.contains_key(&up) {
                         self.open(up);
                     }
                 }
@@ -2580,6 +2849,11 @@ impl App {
             Ev::GuildProps { id, props } => {
                 let large = props.large();
                 if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == id) {
+                    g.member_dms_disabled = props.member_dms_disabled().unwrap_or(g.member_dms_disabled);
+                    if let Some(features) = props.features {
+                        g.features = features;
+                    }
+                    g.announcements_off = g.features.iter().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED");
                     (g.name, g.icon) = (props.name, props.icon);
                     if props.owner_id != 0 {
                         g.owner = props.owner_id;
@@ -2587,13 +2861,18 @@ impl App {
                     g.level = props.default_message_notifications.unwrap_or(g.level);
                     g.large |= large;
                     g.nsfw = props.nsfw.unwrap_or(g.nsfw);
+                    g.warning = props.content_warning_level;
                 }
                 self.check_entry();
                 self.all();
             }
+            Ev::MemberLeft(guild, user) => self.member_left(guild, user),
             Ev::GuildDel(id) => {
                 self.d.guilds.retain(|g| g.id != id);
                 self.d.channels.retain(|_, c| c.guild_id != id);
+                self.dismiss_missing_targets();
+                let had_tabs = self.cfg.tabs.is_some();
+                self.check_tabs();
                 if self.place == Place::Guild(id) {
                     self.place = Place::Dms;
                 }
@@ -2605,6 +2884,9 @@ impl App {
                     }
                     self.pins_close();
                     self.chan = 0;
+                    if had_tabs && self.cfg.last != 0 {
+                        self.open(self.cfg.last);
+                    }
                 }
                 self.all();
             }
@@ -2618,6 +2900,13 @@ impl App {
             Ev::RoleDel { guild, role } => {
                 if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
                     g.roles.remove(&role);
+                    for member in g.members.values_mut() {
+                        member.roles.retain(|id| *id != role);
+                    }
+                    for c in self.d.channels.values_mut().filter(|c| c.guild_id == guild) {
+                        c.permission_overwrites.retain(|o| o.id != role);
+                    }
+                    self.role_gone(guild, role);
                     self.lay.clear();
                     self.all();
                 }
@@ -2655,11 +2944,11 @@ impl App {
                         if self.search.as_ref().is_some_and(|s| s.focus && s.pick.unwrap_or(0) == 0) {
                             self.offer();
                         }
-                        let sel = self.comp.as_ref().map(|c| c.sel);
-                        if self.comp.is_some() || self.ed_text.contains('@') {
+                        if self.awaiting_names && guild == self.guild_of(self.chan) {
+                            let selected = self.comp.as_ref().filter(|c| c.sel > 0).map(|c| c.items[c.sel].clone());
                             self.complete();
-                            if let (Some(c), Some(s)) = (&mut self.comp, sel) {
-                                c.sel = s.min(c.items.len() - 1);
+                            if let (Some(c), Some(item)) = (&mut self.comp, selected) {
+                                c.sel = c.items.iter().position(|i| *i == item).unwrap_or(0);
                             }
                         }
                         self.all();
@@ -2715,7 +3004,28 @@ impl App {
             Ev::Messages { request, channel, at, res } => self.messages(request, channel, at, res),
             Ev::MemberList(e) => self.people_came(*e),
             Ev::Counts(c) => self.people_counted(c),
-            Ev::Done(r) => self.done(r),
+            Ev::Done(page, r) => self.done(page, r),
+            Ev::Connections(r) => {
+                if matches!(self.popup, Some(Popup::Settings { page: me::Page::Connections, .. })) && !self.cfg.streamer
+                {
+                    self.connections = Some(r);
+                    self.all();
+                }
+            }
+            Ev::ProfileBadges(r) => {
+                if matches!(self.popup, Some(Popup::Settings { page: me::Page::ProfileBadges, .. }))
+                    && !self.cfg.streamer
+                {
+                    self.profile_badges = Some(r);
+                    self.all();
+                }
+            }
+            Ev::Apps(r) => {
+                if matches!(self.popup, Some(Popup::Settings { page: me::Page::Apps, .. })) {
+                    self.grants = Some(r);
+                    self.all();
+                }
+            }
             Ev::SignedIn(r) => {
                 self.devices = Some(r);
                 self.all();
@@ -2730,7 +3040,7 @@ impl App {
             Ev::AdminRows { guild, page, rows } => {
                 let top = self.popup.as_mut().filter(|p| p.stays());
                 if let Some(Popup::Admin(a)) = top.or(self.under.as_deref_mut()) {
-                    if (a.guild, a.page) == (guild, page) {
+                    if (a.guild, a.page) == (guild, page) && !a.editing_section() {
                         a.rows = Some(match (a.rows.take(), rows) {
                             (Some(Ok(Rows::Log(old))), Ok(Rows::Log(new))) => Ok(Rows::Log(old.join(new))),
                             (_, rows) => rows,
@@ -2739,13 +3049,17 @@ impl App {
                     }
                 }
             }
+            Ev::Gift(code, reply) => self.gift_known(code, reply),
+            Ev::InviteReply(r) => self.invite_reply(r),
             Ev::Invited(link) => {
                 self.copy(&link);
-                self.done(Ok("Invite link copied."));
+                self.done(self.admin_page().filter(|(_, p)| *p == Page::Invites), Ok("Invite link copied."));
             }
-            Ev::NewEmoji(name, data) => self.add_emoji(name, data),
-            Ev::NewPicture("sticker", name, data) => self.add_sticker(&name, &data),
-            Ev::NewPicture("webhook", name, data) => self.hook_picked(&name, &data),
+            Ev::ServerArt(pick, which, name, data) => self.art_picked(pick, which, name, data),
+            Ev::Expression(pick, sticker, many, name, data) => {
+                self.upload_expression(pick, &name, &data, sticker, many)
+            }
+            Ev::HookPicture(pick, id, name, data) => self.hook_picked(pick, id, &name, &data),
             Ev::NewPicture(which, name, data) => self.new_picture(which, &name, &data),
             Ev::Me(r, say) => self.me_came(r, say),
             Ev::MineHere(guild, r, say) => self.here_came(guild, r, say),
@@ -2816,6 +3130,7 @@ impl App {
                     self.all();
                 }
             }
+            Ev::CardReply(r) => self.card_reply(r),
             Ev::Profile { user, guild, res } => {
                 if let Ok(p) = &res {
                     self.d.users.insert(user, p.user.clone());
@@ -2845,10 +3160,29 @@ impl App {
                 self.place = Place::Dms;
                 self.open(id);
             }
-            Ev::Image(key, img) => {
-                self.imgs.insert(key, img);
-                self.all();
+            Ev::Frame(r) => {
+                if let Some(key) = self.imgs.ready(r) {
+                    for &(_, area) in self.anims.iter().filter(|a| a.0 == key) {
+                        self.dirty = self.dirty.union(&area);
+                    }
+                }
             }
+            Ev::Image(key, img) => {
+                let area = self.imgs.insert(key, img);
+                self.dirty = self.dirty.union(&area);
+            }
+            Ev::VerifyPaste(at, text) => self.verify_paste(at, text),
+            Ev::Clipboard(Clip::Text(t)) if matches!(self.popup, Some(Popup::Verify(_))) => {
+                drop(zeroize::Zeroizing::new(t));
+            }
+            Ev::Input(target, ev) => {
+                if self.input_target() == target {
+                    self.on_ev(*ev);
+                } else if self.screen == Screen::Main {
+                    self.say("The destination changed. Paste or attach again.");
+                }
+            }
+            Ev::Clipboard(_) if matches!(self.popup, Some(Popup::Verify(_))) => {}
             Ev::Clipboard(Clip::Text(t)) => self.pasted(&t),
             Ev::Clipboard(Clip::File { name, data }) => {
                 self.accept_file(name, crate::upload::Source::Memory(Arc::new(data)))
@@ -2857,11 +3191,45 @@ impl App {
             Ev::Drag(d) => self.file_drag(d),
             Ev::Misplaced(old, e) => self.misplaced(old, e),
             Ev::Preview { id, got, large } => self.previewed(id, got, large),
-            Ev::OpenChannel(c) => self.open(c),
+            #[cfg(target_os = "macos")]
+            Ev::MacEdit(key) => self.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false }),
+            Ev::Tray(command) => {
+                use crate::os::tray::Command;
+                match command {
+                    Command::Quit => self.quit = true,
+                    Command::Mute | Command::Deafen if self.voice.call.is_some() => {
+                        self.hush_self(command == Command::Deafen)
+                    }
+                    _ => {}
+                }
+            }
+            Ev::Notice(n) => self.clicked_notice(n),
+            Ev::MessageCue(n) => self.message_cue(n),
+            Ev::ReplyNotice(n, text) => self.reply_notice(n, text),
+            Ev::Launch(link) => {
+                if self.screen != Screen::Main || !crate::os::instance::link(&link) {
+                    return;
+                }
+                // A desktop launch must not replace a form or change where typing goes.
+                if self.popup.is_some() {
+                    return self.say("Close the dialog and open the link again.");
+                }
+                if self.only_moves(&link) {
+                    return self.follow_link(&link);
+                }
+                let items = vec![("Open this Fluxer link?".into(), Act::Url(link)), ("Cancel".into(), Act::Close)];
+                self.menu_scroll = 0.0;
+                self.popup = Some(Popup::Menu { x: self.size.0 / 3, y: self.size.1 / 3, items });
+                self.keyboard_start();
+                self.all();
+            }
         }
     }
 
     fn accept_file(&mut self, name: String, data: crate::upload::Source) {
+        if matches!(self.popup, Some(Popup::Profile(_))) {
+            return self.say("Open the direct chat to attach files.");
+        }
         match self.no_files() {
             Some(why) => self.say(why),
             None => self.add_file(name, data),
@@ -2885,6 +3253,7 @@ impl App {
                 }
                 self.d.heard_of(v);
             }
+            self.viewers_changed();
         }
         self.d.stages.retain(|c, _| self.d.channels.get(c).is_some_and(|c| c.guild_id != g.id));
         self.d.put_stages(g.stage_instances, g.stage_counts);
@@ -2902,6 +3271,7 @@ impl App {
             self.d.channels.insert(id, c);
             self.unshut(id);
         }
+        let current = self.voice.call.as_ref().is_some_and(|c| c.guild == g.id);
         let old = self.d.guilds.iter().position(|o| o.id == g.id);
         let joined = iso_secs(&g.joined_at).map(first_id).or(old.map(|i| self.d.guilds[i].joined)).unwrap_or(Id::MAX);
         let mut members = old.map(|i| std::mem::take(&mut self.d.guilds[i].members)).unwrap_or_default();
@@ -2916,6 +3286,10 @@ impl App {
             id: g.id,
             owner: g.properties.owner_id,
             nsfw: g.properties.nsfw.unwrap_or_default(),
+            warning: g.properties.content_warning_level,
+            announcements_off: g.properties.features.iter().flatten().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED"),
+            member_dms_disabled: g.properties.member_dms_disabled().unwrap_or_default(),
+            features: g.properties.features.unwrap_or_default(),
             name: g.properties.name,
             icon: g.properties.icon,
             roles: g.roles.into_iter().map(|r| (r.id, r)).collect(),
@@ -2934,6 +3308,9 @@ impl App {
                 self.d.guilds.push(g);
                 self.order_guilds();
             }
+        }
+        if current {
+            self.refresh_quality();
         }
         self.check_watch();
     }
@@ -2955,16 +3332,19 @@ impl App {
         self.offline = None;
         self.stars = Kept::default();
         let limits = &self.net.http.limits;
+        self.voice.traits = r.traits.clone();
         self.max_recording = crate::attach::limit(limits, &r.traits, "max_voice_message_duration", 1200);
         let max_file = crate::attach::max_size(limits, &r.traits);
+        let max_group = crate::attach::limit(limits, &r.traits, "max_group_dm_recipients", crate::group::MOST) as usize;
         let max_message = crate::attach::limit(limits, &r.traits, "max_message_length", 2000);
         // An instance that names no limits is taken to have none.
         let global_emoji =
             limits.is_null() || crate::attach::limit(limits, &r.traits, "feature_global_expressions", 0) > 0;
         let mut old = std::mem::replace(
             &mut self.d,
-            Data { me: r.user.clone(), max_file, max_message, global_emoji, ..Default::default() },
+            Data { me: r.user.clone(), max_file, max_message, max_group, global_emoji, ..Default::default() },
         );
+        self.d.streamer = self.cfg.streamer;
         if old.me.id != self.d.me.id {
             if old.me.id != 0 {
                 // A different account signed in after the session ended.
@@ -2976,15 +3356,23 @@ impl App {
                 self.drafts_read = false;
                 self.drafts_written.clear();
                 self.pending.clear();
+                self.posting.clear();
+                self.file_text = Default::default();
+                self.listening = Default::default();
                 self.polls = Default::default();
                 (self.popup, self.under, self.modview) = (None, None, None);
                 (self.edits, self.devices) = (None, None);
+                (self.confirmed, self.grants, self.connections) = (None, None, None);
+                self.profile_badges = None;
+                self.zone_pending = None;
                 (self.favs, self.fav_next) = (Vec::new(), None);
                 (self.search, self.forum, self.sel, self.picks, self.comp, self.flash) =
                     (None, None, None, None, None, None);
                 (self.arriving, self.picture_for, self.large, self.keyboard) = (None, 0, None, None);
                 self.invites.clear();
+                self.gifts.clear();
                 self.revealed.clear();
+                self.lay.expanded.clear();
                 self.cool.clear();
                 self.slow_shown.clear();
                 self.undo.clear();
@@ -2996,8 +3384,10 @@ impl App {
             }
             old = Data::default();
         }
+        self.d.dms_disabled = self.net.http.dms_disabled;
         self.polls.session = r.session_id;
         // After a lost connection nobody turns into a stranger.
+        self.d.recent_emoji = old.recent_emoji;
         self.d.accepted = old.accepted;
         self.d.users = old.users;
         for u in r.users.into_iter().chain([r.user]) {
@@ -3015,6 +3405,7 @@ impl App {
                 }
             }
         }
+        self.d.set_pins(r.pinned_dms);
         for c in r.private_channels {
             for u in &c.recipients {
                 self.d.users.entry(u.id).or_insert_with(|| u.clone());
@@ -3030,6 +3421,7 @@ impl App {
         self.settings(r.user_settings);
         self.d.hosts = self.net.http.hosts.clone();
         self.screen = Screen::Main;
+        self.sync_zone();
         // Messages may have been missed, so history is fetched again.
         self.logs.clear();
         self.refresh_bookmarks();
@@ -3040,6 +3432,7 @@ impl App {
         self.linked.clear();
         self.ask = Asker::default();
         self.lay.clear();
+        self.check_tabs();
         let want = if self.chan != 0 { self.chan } else { self.cfg.last };
         // Everything in the composer waits under its channel while that reopens.
         if self.chan != 0 {
@@ -3075,6 +3468,14 @@ impl App {
                     log.error = Some(at);
                     return self.all();
                 }
+                if let At::Day(start, end) = at {
+                    if channel != self.chan {
+                        return;
+                    }
+                    if !v.first().is_some_and(|m| (start..end).contains(&m.id)) {
+                        return self.say("No messages on that date.");
+                    }
+                }
                 let mut log = std::mem::take(log);
                 self.take_threads(channel, v.iter_mut());
                 let full = v.len() >= PAGE;
@@ -3082,7 +3483,7 @@ impl App {
                 for m in &v {
                     self.learn(m);
                 }
-                self.links_seen(v.iter().map(|m| m.content.as_str()));
+                self.links_seen(v.iter().map(Message::displayed));
                 let end = self.d.channels.get(&channel).map_or(0, |c| c.last_message_id);
                 let back = log.newer;
                 match at {
@@ -3120,17 +3521,31 @@ impl App {
                         }
                         log.msgs.append(&mut v);
                     }
-                    At::Around(id) => {
+                    At::Day(..) => {
+                        let first = v[0].id;
+                        self.lay.jump = Some((first, None));
+                        self.flash = Some((first, Instant::now() + Duration::from_secs(3)));
+                        log.grew.clear();
+                        log.more = true;
+                        log.newer = full || v.last().is_some_and(|m| m.id < end);
+                        log.msgs = v;
+                    }
+                    At::Around(id) | At::Unread(id) | At::Return(id, _) => {
                         log.more = true;
                         log.newer = v.last().is_some_and(|m| m.id < end);
                         log.grew.clear();
-                        // The last read message may be gone; the first new one isn't.
-                        let near = v.iter().find(|m| m.id == id || id == log.mark && m.id > id);
-                        if let Some(m) = near {
-                            self.lay.jump = Some(m.id);
-                        } else {
-                            self.toast =
-                                Some(("That message is gone.".into(), Instant::now() + Duration::from_secs(4)));
+                        if channel == self.chan {
+                            let unread = matches!(at, At::Unread(_));
+                            let near = v.iter().find(|m| if unread { m.id > id } else { m.id == id });
+                            if let Some(m) = near {
+                                let offset = if let At::Return(_, y) = at { Some(y) } else { None };
+                                self.lay.jump = Some((m.id, offset));
+                                if unread {
+                                    self.flash = Some((m.id, Instant::now() + Duration::from_secs(3)));
+                                }
+                            } else {
+                                self.say("That message is gone.");
+                            }
                         }
                         log.msgs = v;
                     }
@@ -3168,7 +3583,7 @@ impl App {
             people_in(&m).skip(1).for_each(|u| self.ask.want(guild, u));
         }
         self.take_threads(m.channel_id, std::iter::once(&mut m));
-        self.links_seen(std::iter::once(m.content.as_str()));
+        self.links_seen(std::iter::once(m.displayed()));
         let (id, chan) = (m.id, m.channel_id);
         let mine = m.author.id == self.d.me.id;
         self.typing.retain(|t| (t.0, t.1) != (chan, m.author.id));
@@ -3180,6 +3595,7 @@ impl App {
             return;
         }
         if mine && matches!(m.kind, 0 | 19) {
+            self.d.sent_emoji(&m.content);
             m.saved.get_or_insert(false);
             self.cool_from(chan, 0);
         }
@@ -3221,12 +3637,20 @@ impl App {
                     1 => ping,
                     _ => false,
                 };
-        if !mine && !looking && !muted && loud && !blocked && m.flags & (1 << 12) == 0 && self.d.set.status != "dnd" {
-            if self.d.gate(chan).is_none() {
-                self.notify(&m, &c);
-            }
-            if self.cfg.notify && !self.cfg.streamer {
+        let alerts = self.cfg.notify && !self.cfg.streamer && self.d.set.status != "dnd";
+        if alerts
+            && !mine
+            && !looking
+            && !muted
+            && loud
+            && !blocked
+            && m.flags & (1 << 12) == 0
+            && self.d.gate(chan).is_none()
+        {
+            if self.headless {
                 self.cue(crate::voice::Cue::Message);
+            } else {
+                self.notify(&m, &c);
             }
         }
         let mut back = false;
@@ -3238,7 +3662,7 @@ impl App {
                 // Whoever answers has seen what was new.
                 log.mark = id;
             }
-            let away = log.scroll > 0.0 && !mine && self.chan == chan;
+            let away = log.scroll > 0.0 && !mine && (self.chan == chan || log.msgs.len() <= 150);
             // Nothing moves for someone reading further up, but the end of the
             // channel isn't kept without limit.
             log.newer |= away && log.msgs.len() >= MOST;
@@ -3251,6 +3675,7 @@ impl App {
                     log.grew.push(id);
                 } else {
                     log.scroll = 0.0;
+                    log.grew.clear();
                     // An older page on its way belongs before the oldest of these.
                     if log.msgs.len() > 150 && !log.loading {
                         for old in log.msgs.drain(..log.msgs.len() - 80) {
@@ -3275,40 +3700,31 @@ impl App {
     /// Tells about something that is not a message.
     pub fn tell(&self, title: &str, body: &str) {
         if self.d.set.status != "dnd" {
-            self.toast(title.into(), body, 0);
+            self.toast(title.into(), body, 0, 0, false);
         }
     }
 
-    fn notify(&self, m: &Message, c: &Channel) {
+    fn notify(&mut self, m: &Message, c: &Channel) {
         let who = self.d.user_name(m.author.id, m.guild_id);
         let title = match self.d.guild(c.guild_id) {
             Some(g) => format!("{who} in #{} ({})", c.name, g.name),
             None if c.kind == 3 => format!("{who} in {}", self.d.chan_name(c.id)),
             None => who,
         };
-        let mut body = if let Some(b) = crate::polls::brief(m) {
-            b
-        } else if system::is(m.kind) {
-            system::line(m, &self.d, m.guild_id).into_iter().map(|r| r.text).collect()
-        } else {
-            text::plain(&m.content, &|s| self.d.mention(s, m.guild_id).0)
-        };
-        if !self.cfg.preview {
-            body = "Sent a message".into();
-        }
-        if body.is_empty() {
-            body = if m.stickers.is_empty() { "Sent an attachment" } else { "Sent a sticker" }.into();
-        }
-        self.toast(title, &body, c.id);
+        let body = crate::notify::preview(&self.d, m, self.cfg.preview, &self.cfg.display);
+        let sound = self.cfg.message_sounds
+            && self.cfg.sound_volume > 0
+            && (!crate::os::SYSTEM_SOUND || self.sounds.due(crate::voice::Cue::Message, Instant::now()));
+        self.toast(title, &body, c.id, m.id, sound);
     }
 
     /// Tells about a call that rings.
     pub fn ring_notice(&self, who: &str, chan: Id) {
-        self.toast(format!("{who} is calling"), "", chan);
+        self.toast(format!("{who} is calling"), "", chan, 0, false);
     }
 
-    /// A desktop notification. A click opens the channel, if there is one.
-    fn toast(&self, title: String, body: &str, chan: Id) {
+    /// A desktop notification. A click opens the message or the call.
+    fn toast(&self, title: String, body: &str, chan: Id, message: Id, sound: bool) {
         if self.headless || !self.cfg.notify || self.cfg.streamer {
             return;
         }
@@ -3317,12 +3733,20 @@ impl App {
         let tx: Tx = self.net.tx.clone();
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
+        let can_reply = message != 0 && self.can_reply_from_notice(chan);
+        let notice = crate::notify::Notice { account: self.d.me.id, chan, message, read: false, can_reply };
         let waits = Waits::new();
         crate::net::spawn("notify", move || {
-            let clicked = crate::os::notify(&title, &body, chan, waits.is_some());
+            if crate::os::quiet() {
+                return;
+            }
+            if sound && !crate::os::SYSTEM_SOUND {
+                tx(Ev::MessageCue(notice));
+            }
+            let clicked = crate::os::notify(&title, &body, notice, waits.is_some(), sound);
             drop(waits);
-            if clicked && chan != 0 {
-                tx(Ev::OpenChannel(chan));
+            if let Some(event) = clicked.filter(|_| chan != 0) {
+                tx(event);
             }
         });
     }
@@ -3356,6 +3780,8 @@ impl App {
             Act::Audience(id) => self.audience_open(id),
             Act::Topic => self.popup = Some(Popup::Topic { scroll: 0.0 }),
             Act::Call(id) => self.call(id),
+            Act::RingMenu(id) => self.ring_menu(id),
+            Act::RingPerson(id, u, stop) => self.ring_person(id, u, stop),
             Act::Leave => self.leave(),
             Act::Mute => self.hush_self(false),
             Act::Deafen => self.hush_self(true),
@@ -3364,9 +3790,12 @@ impl App {
             Act::UseCamera(chan, no, device) => self.start_camera(chan, no, device),
             Act::CameraOff => self.stop_camera(),
             Act::Cameras => self.show_cameras(),
+            Act::CallGrid => self.call_grid(),
             Act::Tile(i) => self.select_tile(i),
             Act::PageOfCameras(page) => self.camera_page(page),
             Act::ShareScreen => self.choose_share(),
+            Act::ShareHeight(no, value) => self.share_setting(no, true, value),
+            Act::ShareRate(no, value) => self.share_setting(no, false, value),
             Act::StartShare(sound, chan, no) => self.share_screen(sound, chan, no),
             Act::StopScreenSound => self.stop_screen_sound(),
             Act::StopSharing => self.stop_sharing(),
@@ -3376,10 +3805,14 @@ impl App {
             Act::WatchFloat(on) => self.watch_float(on),
             Act::WatchFit => self.watch_fit(),
             Act::WatchVolume => self.watch_volume(),
+            Act::LocalMute(u) => self.local_mute(u),
             Act::WatchMenu => {
                 let items = self.watch_items();
                 self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
+            Act::CallSound => self.call_sound(),
+            Act::Viewers => self.show_viewers(self.mouse),
+            Act::PickDevice(mic) => self.pick_device(mic),
             Act::Device(d) => self.set_device(*d),
             Act::Bookmark(a) => self.bookmark_act(a),
             Act::Inbox(d) => self.inbox_act(d),
@@ -3393,6 +3826,9 @@ impl App {
             Act::Group(d) => self.group_act(d),
             Act::Folders(d) => self.folder_act(d),
             Act::Order(d) => self.order_act(d),
+            Act::Sections(d) => self.edit_sections(d),
+            Act::ServerArt(which) => self.pick_art(which),
+            Act::GuildFeature(g, feature, on) => self.guild_feature(g, feature, on),
             Act::TryMic => self.try_mic(),
             Act::TalkKey => self.choose_key(),
             Act::View(p) => {
@@ -3407,7 +3843,11 @@ impl App {
                 let there = |c: &Channel, g: Id| c.guild_id == g && (g != 0 || c.is_dm());
                 if let Some(g) = to.filter(|g| !self.d.channels.get(&self.chan).is_some_and(|c| there(c, *g))) {
                     let been = self.cfg.been.get(&g).copied();
-                    let been = been.filter(|c| self.d.channels.get(c).is_some_and(|c| there(c, g)));
+                    let been = been.filter(|c| {
+                        self.d.channels.get(c).is_some_and(|c| there(c, g))
+                            && self.d.sees(*c)
+                            && (g == 0 || !self.d.hidden_by_mute(*c))
+                    });
                     let first = || if g == 0 { self.d.dms().first().copied() } else { self.first_channel(g) };
                     if let Some(c) = been.or_else(first) {
                         self.open(c);
@@ -3415,7 +3855,16 @@ impl App {
                     }
                 }
             }
+            Act::Open(c) if matches!(self.popup, Some(Popup::Switcher { .. })) && !self.d.sees(c) => {
+                self.say("That channel is no longer available.");
+            }
             Act::Open(c) => self.open(c),
+            Act::Travel(by) => self.travel(by),
+            Act::Tab(action) => self.tab_action(action),
+            Act::Reveal(rail, dy) => {
+                let scroll = if rail { &mut self.rail_scroll } else { &mut self.side_scroll };
+                *scroll = (*scroll + dy as f32).max(0.0);
+            }
             Act::Collapse(c) => {
                 if !self.cfg.collapsed.remove(&c) {
                     self.cfg.collapsed.insert(c);
@@ -3426,6 +3875,7 @@ impl App {
             Act::Url(u) | Act::Play(u) if self.headless => println!("opened {u}"),
             Act::Url(u) => crate::open_url(&u),
             Act::Record(a) => self.record_click(a),
+            Act::AudioSpeed => self.audio_speed(),
             Act::Audio(url, bar) => self.audio_click(url, bar),
             Act::Movie(control) => self.control_film(control),
             Act::Film(url, original) => self.start_film(url, original),
@@ -3433,6 +3883,7 @@ impl App {
             Act::Out(w) => self.over(Popup::Way(w)),
             Act::Go(w, always) => self.go(w, always),
             Act::Zoom(z) => self.over(Popup::Zoom(*z)),
+            Act::ShowMore(id) => self.show_more(id),
             Act::Spoiler(m) => {
                 self.revealed.insert(m);
                 self.lay.forget(m);
@@ -3498,6 +3949,12 @@ impl App {
                 self.net.fire("DELETE", format!("/channels/{}/messages/{id}", self.chan), None);
             }
             Act::CopyText(t) => self.copy(&t),
+            Act::CopyCode(code) => {
+                self.copy(&code);
+                self.say("Code copied.");
+            }
+            Act::ExpandText(msg, id) => self.expand_text(msg, id),
+            Act::CopyPicture(url) => self.copy_picture(url),
             Act::Keep(k) => self.keep(*k, true),
             Act::Star(k) => match self.stars.find(&k) {
                 Some(id @ 1..) => self.act(Act::AskUnFav(id)),
@@ -3514,7 +3971,16 @@ impl App {
             Act::ChanMenu(id) => {
                 let fav = self.d.prefs.channels.iter().any(|c| c.channel == id);
                 let mut items = Vec::new();
-                if self.d.channels.get(&id).is_some_and(|c| c.is_thread() || c.is_forum()) {
+                if self.chan != 0
+                    && id != self.chan
+                    && self.d.sees(id)
+                    && self.d.channels.get(&id).is_some_and(|c| c.has_text() || c.is_forum())
+                {
+                    items.push(("Open in new tab".into(), Act::Tab(crate::tabs::Action::Add(id))));
+                }
+                if self.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
+                    items.push(("Mark category as read".into(), Act::MarkCategory(id)));
+                } else if self.d.channels.get(&id).is_some_and(|c| c.is_thread() || c.is_forum()) {
                     items.push(("Mark as read".into(), Act::MarkRead(id)));
                 } else if self.d.channels.get(&id).is_some_and(|c| c.has_text()) {
                     let l = if fav { "Remove from favourites" } else { "Add to favourites" };
@@ -3523,6 +3989,7 @@ impl App {
                 }
                 if let Some(u) = self.d.channels.get(&id).filter(|c| c.kind == 1).and_then(|c| c.recipients.first()) {
                     items.insert(0, ("View profile".into(), Act::FullProfile(u.id)));
+                    items.extend(self.bond_items(u.id).into_iter().filter(|(s, _)| s == "Friend nickname"));
                     items.push(("Copy user ID".into(), Act::CopyText(u.id.to_string())));
                 }
                 if self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
@@ -3534,6 +4001,9 @@ impl App {
                 if let Some(c) = self.voice.call.as_ref().filter(|c| c.chan == id) {
                     if self.may_share() {
                         items.insert(0, c.share_item());
+                        if c.sharing() {
+                            items.insert(0, ("Stream quality".into(), Act::ShareScreen));
+                        }
                     }
                     if c.screen_sound {
                         items.insert(0, ("Stop sharing sound".into(), Act::StopScreenSound));
@@ -3541,15 +4011,23 @@ impl App {
                     if self.may_share() {
                         items.insert(0, c.camera_item());
                     }
+                    if c.live {
+                        items.insert(0, ("Show everyone".into(), Act::CallGrid));
+                    }
                     if self.has_cameras() {
                         items.insert(0, ("Watch cameras".into(), Act::Cameras));
                     }
                 }
+                if id == self.chan && self.d.channels.get(&id).is_some_and(Channel::has_text) {
+                    items.push(Ask::jump_to_date());
+                }
+                items.extend(self.d.follow_item(id));
                 items.extend(self.stage_menu(id));
                 items.extend(self.thread_items(id));
                 items.extend(self.invite_items(id));
                 items.extend(self.quiet_items(id));
                 items.push(crate::admin::gap());
+                items.extend(self.d.direct_items(id));
                 items.extend(self.group_items(id));
                 items.extend(self.hook_items(id));
                 items.extend(self.channel_items(id));
@@ -3607,6 +4085,11 @@ impl App {
             Act::StatusEmoji => {
                 self.over(Popup::Picker { tab: Tab::Emoji, q: String::new(), react: None, scroll: 0.0 })
             }
+            Act::SkinTone(i) => {
+                if self.d.prefs.tone != i {
+                    self.change_prefs(move |p| prefs::set_tone(p, i));
+                }
+            }
             Act::Emoji(e) if self.choosing_status() => self.choose_status(e),
             Act::Emoji(e) if self.poll_emoji(&e) => {}
             Act::Emoji(e) => {
@@ -3663,11 +4146,32 @@ impl App {
                 let items = vec![(what.into(), Act::Logout), ("Stay".into(), Act::Close)];
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
-            Act::Theme(n) => self.set_theme(&n),
+            Act::Theme(n) => self.preview_theme(&n),
+            Act::ChooseFont => self.choose_font(),
+            Act::Font(name) => {
+                self.cfg.display.font = name;
+                let theme = self.cfg.theme.clone();
+                self.set_theme(&theme);
+            }
             Act::Make(d) => self.make(d),
-            Act::Switcher => self.popup = Some(Popup::Switcher { q: String::new(), sel: 0 }),
+            a @ (Act::Drafts | Act::Switcher) => {
+                self.under = None;
+                let q = if matches!(a, Act::Drafts) { "draft: " } else { "" };
+                let items = self.switch_items(q);
+                self.popup = Some(Popup::Switcher { q: q.into(), sel: 0, items });
+            }
+            Act::Command(cmd) => {
+                self.popup = None;
+                self.run_command(cmd);
+            }
             Act::Close => self.close(),
             Act::Do(r) => self.request(*r),
+            Act::GuildDms { guild, bots, allow } => self.guild_dms(guild, bots, allow),
+            Act::EndDevice(action) => self.end_device(action),
+            Act::Zone(action) => self.edit_zone(action),
+            Act::LinkAccount(action) => self.link_account(action),
+            Act::ShowBadge(i) => self.profile_badges(Some(i)),
+            Act::RevokeApp(id, confirmed) => self.revoke_app(id, confirmed),
             Act::Sure(what, r) => {
                 let (x, y) = self.mouse;
                 let items = vec![(what, Act::Do(r)), ("Cancel".into(), Act::Close)];
@@ -3688,17 +4192,21 @@ impl App {
             }
             Act::Invite(c) => self.create_invite(c),
             Act::Invitation(action) => self.invitation(action),
-            Act::PickEmoji => self.pick(true, Ev::NewEmoji),
-            Act::PickSticker => self.pick(false, |n, d| Ev::NewPicture("sticker", n, d)),
+            Act::PickEmoji => self.pick_expression(false, false),
+            Act::PickManyEmoji => self.pick_expression(false, true),
+            Act::PickSticker => self.pick_expression(true, false),
             Act::HookCopy(id) => self.hook_copy(id),
             Act::HookPicture(id, choose) => self.hook_picture(id, choose),
             Act::Attach if self.headless => self.pick(true, crate::attach::attached),
-            Act::Attach => crate::pick_files(self.net.tx.clone(), true, None),
+            Act::Attach => crate::pick_files(self.input_tx(), true, None),
             Act::ShowFile(id) => self.show_waiting(id),
             Act::Save(url, name) => self.save_file(url, name),
             Act::FileMenu(id) => self.file_menu(id),
             Act::FileSpoiler(id) => self.file_spoiler(id),
+            Act::AttachText => self.attach_text(),
             Act::FileAbout(id) => self.file_about(id),
+            Act::FileRename(id) => self.file_rename(id),
+            Act::FileMove(id, by) => self.file_move(id, by),
             Act::Forward(id) => self.start_forward(id),
             Act::ForwardPick(d) => self.forward_pick(d),
             Act::ForwardFocus(comment) => self.forward_focus(comment),
@@ -3725,9 +4233,18 @@ impl App {
                 self.net.login();
             }
             Act::Logout => {
+                self.confirmed = None;
+                self.zone_pending = None;
+                self.devices = None;
+                self.grants = None;
+                self.profile_badges = None;
+                self.connections = None;
                 let _ = std::fs::remove_file(token_path());
                 crate::compose::forget_saved();
                 crate::recent::forget();
+                if self.cfg.tabs.take().is_some() {
+                    self.cfg.save();
+                }
                 self.search = None;
                 self.drafts_read = false;
                 self.drafts_written.clear();
@@ -3737,10 +4254,14 @@ impl App {
                 (self.popup, self.under) = (None, None);
                 self.stop_audio();
                 self.screen = Screen::Leaving;
+                self.posting.clear();
+                self.file_text = Default::default();
+                self.listening = Default::default();
                 self.net.sign_out();
                 self.all();
             }
             Act::Jump(id) => self.jump(id),
+            Act::StepPicture(n) => self.step_picture(n),
             Act::ZoomBy(n) => {
                 let mid = (self.size.0 / 2, self.size.1 / 2);
                 self.zoom_by(if n == 0 { 0.0 } else { 1.5f32.powi(n) }, mid);
@@ -3751,7 +4272,11 @@ impl App {
             }
             Act::ToNew(id) => {
                 self.log().told = true;
-                self.jump(id);
+                if id == self.log().mark {
+                    self.load(At::Unread(id));
+                } else {
+                    self.jump(id);
+                }
             }
             Act::Goto(c, id) if self.ask_entry(c, Act::Goto(c, id)) => {}
             Act::Goto(c, id) => {
@@ -3781,6 +4306,7 @@ impl App {
                 self.cfg.people = hid || !self.cfg.people;
                 self.cfg.save();
             }
+            Act::SearchTool(tool) => self.search_tool(tool),
             Act::Search | Act::SearchField => {
                 self.popup = None;
                 self.search.get_or_insert_with(Search::default).focus = true;
@@ -3805,8 +4331,13 @@ impl App {
                         items.push((format!("Notify for {name}"), a));
                     }
                 }
+                if level != 3 {
+                    let reset = Act::Notify(g, 0, crate::notify::Change::Level(3));
+                    items.push(("Use server default".into(), reset));
+                }
                 items.push(("Unread badges".into(), Act::BadgeMenu(g, 0)));
                 items.push(("Mentions and mobile alerts".into(), Act::ServerAlerts(g)));
+                items.push(self.d.hide_muted_item(g));
                 items.push(crate::admin::gap());
                 items.extend(self.move_items(crate::folders::What::Server(g)));
                 items.push(("Copy server ID".into(), Act::CopyText(g.to_string())));
@@ -3826,28 +4357,14 @@ impl App {
             Act::BadgeMenu(g, c) => self.badge_menu(g, c),
             Act::Levels(c) => self.level_menu(c),
             Act::ServerAlerts(g) => self.server_alerts(g),
-            Act::MarkGuild(g) => {
-                let all: Vec<(Id, Id)> = self
-                    .d
-                    .channels
-                    .values()
-                    .filter(|c| c.guild_id == g && (self.d.unread(c.id) || self.d.mentions(c.id) > 0))
-                    .map(|c| (c.id, c.last_message_id))
-                    .collect();
-                for part in all.chunks(100) {
-                    let v: Vec<Value> = part
-                        .iter()
-                        .map(|(c, m)| json!({"channel_id": c.to_string(), "message_id": m.to_string(), "mention_count": 0}))
-                        .collect();
-                    self.net.fire("POST", "/read-states/ack".into(), Some(json!({"read_states": v})));
-                }
-                self.d.reads.extend(all.into_iter().map(|(c, m)| (c, (m, 0))));
-            }
+            Act::MarkGuild(g) => self.ack_many(self.d.unread_in(g, None)),
+            Act::MarkCategory(id) => self.ack_many(self.d.unread_in(self.guild_of(id), Some(id))),
             Act::Size(s, by) => self.set_size(s, by),
             Act::Threads(c, tab) => self.open_threads(c, tab),
             Act::MoreThreads => self.more_threads(),
             Act::Tag(t, new) => self.toggle_tag(t, new),
             Act::SortPosts => self.sort_posts(),
+            Act::PostLayout => self.post_layout(),
             Act::MorePosts => self.fetch_posts(true),
             Act::WritePost(on) => {
                 if let Some(s) = &mut self.search {
@@ -3857,21 +4374,23 @@ impl App {
             }
             Act::Friends(c) => self.open_friends(c),
             Act::OlderLog(g) => self.fetch_log(g, true),
+            Act::CancelPost => self.cancel_post(),
             Act::PostTitle => self.write_post(true),
             Act::ProfileTab(n) => {
                 if let Some(Popup::Profile(s)) = &mut self.popup {
                     (s.tab, s.scroll) = (n, 0.0);
                 }
             }
-            Act::Profile(user) | Act::FullProfile(user) => {
+            Act::Profile(user) | Act::FullProfile(user) | Act::Viewer(user) => {
                 let guild = self.guild_of(self.chan);
                 self.under = None;
-                let old = match self.popup.take() {
-                    Some(Popup::Profile(s)) if s.user == user => s.data,
-                    _ => None,
+                let (old, quick) = match self.popup.take() {
+                    Some(Popup::Profile(s)) if s.user == user => (s.data, s.quick),
+                    _ => (None, None),
                 };
                 let known = old.is_some();
-                self.popup = Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old }));
+                self.popup =
+                    Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old, quick }));
                 if known {
                     return self.all();
                 }
@@ -3881,6 +4400,18 @@ impl App {
                 }
                 self.net.side(move |h| Some(Ev::Profile { user, guild, res: h.get(&path).map(Box::new) }));
             }
+            Act::Activity(user, chan) => {
+                if !self.cfg.streamer
+                    && self.d.activity(user, self.guild_of(self.chan)).is_some_and(|v| v.channel_id == chan)
+                {
+                    self.open(chan);
+                } else {
+                    self.say("That call is no longer visible.");
+                }
+            }
+            Act::CardField => self.card_click(),
+            Act::CardSend => self.card_send(),
+            Act::Message(user) if !self.can_message(user) => self.say("Direct messaging is unavailable."),
             Act::Message(user) => {
                 (self.popup, self.under) = (None, None);
                 let dm = |c: &&Channel| c.kind == 1 && c.recipients.first().is_some_and(|u| u.id == user);
@@ -3901,6 +4432,7 @@ impl App {
             Act::Bottom => {
                 let log = self.log();
                 log.scroll = 0.0;
+                log.grew.clear();
                 self.heal();
                 let log = self.log();
                 if log.newer {
@@ -3918,6 +4450,7 @@ impl App {
                 }
                 let n = self.presses();
                 press_text(&mut self.ed, &mut self.fonts.fs, (x, y), n);
+                self.awaiting_names = false;
                 self.comp = None;
             }
         }
@@ -3928,14 +4461,24 @@ impl App {
     }
 
     pub fn first_channel(&self, g: Id) -> Option<Id> {
-        let all = crate::view::guild_rows(&self.d, g, &HashSet::new(), 0);
-        let first = |f: fn(&Channel) -> bool| all.iter().copied().find(|c| self.d.channels.get(c).is_some_and(f));
+        let call = self.voice.call.as_ref().map_or(0, |c| c.chan);
+        let all = self.d.sidebar_rows(g, &HashSet::new(), 0, call);
+        let first = |f: fn(&Channel) -> bool| {
+            all.iter().copied().find(|c| self.d.channels.get(c).is_some_and(f) && self.d.sees(*c))
+        };
         first(|c| c.has_text() && !c.is_voice()).or_else(|| first(|c| c.is_forum()))
     }
 
     fn close(&mut self) {
         if self.leave_maker() {
             return;
+        }
+        if matches!(self.popup, Some(Popup::Settings { page: me::Page::Apps | me::Page::Connections, .. })) {
+            self.grants = None;
+            self.connections = None;
+        }
+        if matches!(self.popup, Some(Popup::Settings { page: me::Page::ProfileBadges, .. })) {
+            self.profile_badges = None;
         }
         if let Some(Popup::Picker { .. }) = self.popup.take() {
             // The grids hold hundreds of glyphs and previews.
@@ -4026,9 +4569,17 @@ impl App {
         let mut items = Vec::new();
         let forwarded = m.message_snapshots.iter().flat_map(|s| &s.attachments);
         for a in m.attachments.iter().chain(forwarded).filter(|a| !a.media.url.is_empty()) {
+            if self.hide_downloads(m.channel_id)
+                && (a.media.content_type.starts_with("image/") || a.media.content_type.starts_with("video/"))
+            {
+                continue;
+            }
             let mut short: String = a.filename.chars().take(28).collect();
             if short.len() < a.filename.len() {
                 short.push_str("...");
+            }
+            if a.copyable(self.revealed.contains(&m.id)) {
+                items.push((format!("Copy picture {short}"), Act::CopyPicture(a.media.proxy_url.clone())));
             }
             if a.media.content_type.starts_with("video/") {
                 items.push(("Open in another app".into(), self.original(&a.media.url, &a.media.proxy_url, true)));
@@ -4038,20 +4589,45 @@ impl App {
         items
     }
 
+    /// Copies what a message says, as it is read and as it was written.
+    pub fn text_items(&self, m: &Message) -> Vec<(String, Act)> {
+        let mut items = Vec::new();
+        let guild = self.guild_of(m.channel_id);
+        let source = std::iter::once(m.displayed())
+            .chain(m.message_snapshots.iter().map(|s| s.content.as_str()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if crate::system::is(m.kind) && m.kind != crate::polls::RESULT {
+            let text = crate::system::line(m, &self.d, guild).into_iter().map(|r| r.text).collect();
+            items.push(("Copy text".into(), Act::CopyText(text)));
+        } else if !source.is_empty() {
+            let text = text::readable(&self.cfg.display, &self.veil(&source), self.revealed.contains(&m.id), &|s| {
+                self.d.mention(s, guild).0
+            });
+            let different = text != source;
+            items.push(("Copy text".into(), Act::CopyText(text)));
+            if different {
+                items.push(("Copy Markdown".into(), Act::CopyText(source)));
+            }
+        }
+        items
+    }
+
     fn msg_menu(&mut self, id: Id) {
         let chan = self.chan;
         let me = self.d.me.id;
         let Some(m) = self.log().msgs.iter().find(|m| m.id == id).cloned() else { return };
         let mut items = Vec::new();
-        let open = self.d.silenced(chan).is_none();
-        if open && !matches!(m.kind, 18 | 21) {
+        let open = !self.system_dm(chan) && self.d.silenced(chan).is_none();
+        if open && !matches!(m.kind, 18 | 21 | 99) {
             items.push(("Reply".into(), Act::Reply(id)));
         }
-        if matches!(m.kind, 0 | 19) {
+        if matches!(m.kind, 0 | 19) && !self.system_dm(chan) && m.poll.is_none() && !m.source_deleted() {
             items.push(("Forward".into(), Act::Forward(id)));
         }
         items.extend(self.start_items(&m));
-        if self.d.can_react(chan) {
+        if self.may_react(&m) {
             items.push(("Add reaction".into(), Act::Picker(Tab::Emoji, Some(id))));
         }
         items.push(crate::admin::gap());
@@ -4083,28 +4659,28 @@ impl App {
                 fav(&a.filename, Keep::file(chan, id, a.id, &a.media.url));
             }
         }
-        for (n, e) in m.embeds.iter().enumerate().filter(|_| !m.previews_hidden()) {
+        for (n, e) in m.embeds.iter().enumerate().filter(|_| !m.previews_hidden() && !m.source_deleted()) {
             if e.image.is_some() || e.video.is_some() || e.thumbnail.is_some() {
                 fav(if e.kind == "gifv" { "this GIF" } else { "this preview" }, Keep::embed(chan, id, n, e));
             }
         }
         items.extend(self.file_items(&m));
-        if !m.content.is_empty() {
-            items.push(("Copy text".into(), Act::CopyText(m.content.clone())));
-        }
+        items.extend(self.text_items(&m));
         items.push(("Mark as unread".into(), Act::MarkUnread(id)));
+        items.push(Ask::jump_to_date());
         items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(crate::admin::gap());
         items.extend(self.message_items(&m));
         items.extend(self.poll_items(&m));
         if m.author.id == me {
-            // A poll can't be edited.
-            if matches!(m.kind, 0 | 19) && open && m.poll.is_none() {
+            if open && m.editable() {
                 items.push(("Edit".into(), Act::Edit(id)));
             }
-            items.push(("Delete".into(), Act::AskDelete(id)));
-        } else {
+            if self.may_delete(&m) {
+                items.push(("Delete".into(), Act::AskDelete(id)));
+            }
+        } else if matches!(m.kind, 0 | 19) && !m.source_deleted() && !self.system_dm(chan) {
             let person = if m.webhook_id == 0 { m.author.id } else { 0 };
             items.push(crate::report::Target::Message(chan, id, person).item());
         }
@@ -4266,6 +4842,9 @@ impl App {
     pub fn down(&mut self) {
         self.keyboard_end();
         self.mod_point();
+        if self.movie_down() {
+            return;
+        }
         let (x, y) = self.mouse;
         if let Some(Act::Movie(c @ (crate::film::Control::Seek(_) | crate::film::Control::Volume(_)))) =
             self.hit(x, y).map(|h| h.act.clone())
@@ -4284,7 +4863,11 @@ impl App {
             self.grab(Some(g));
             return;
         }
-        if self.watch_down() || self.pick_up() || self.haul_pick() {
+        // A floating unread button can cover a draggable channel or server.
+        if matches!(self.hit(x, y).map(|h| &h.act), Some(Act::Reveal(..))) {
+            return self.click(false);
+        }
+        if self.tab_down() || self.watch_down() || self.pick_up() || self.haul_pick() {
             return;
         }
         if self.picking() && self.popup.is_none() && self.area_msgs.contains(x, y) {
@@ -4318,6 +4901,9 @@ impl App {
 
     /// The pointer moved with the left button down.
     pub fn pull(&mut self) {
+        if self.movie_pull() {
+            return;
+        }
         if let Some(c) = self.film.as_ref().and_then(|p| p.drag) {
             return self.control_film(c);
         }
@@ -4330,7 +4916,7 @@ impl App {
         if self.voice.carry.is_some() {
             return self.carry_on();
         }
-        if self.watch_pull() || self.haul_on() {
+        if self.tab_pull() || self.watch_pull() || self.haul_on() {
             return;
         }
         let Some((x, y)) = self.press else { return };
@@ -4371,6 +4957,9 @@ impl App {
         if std::mem::take(&mut self.marking) {
             self.all();
         }
+        if self.movie_up() {
+            return;
+        }
         if let Some(c) = self.film.as_mut().and_then(|p| p.drag.take()) {
             if matches!(c, crate::film::Control::Volume(_)) {
                 self.cfg.save();
@@ -4383,7 +4972,7 @@ impl App {
             }
             return self.cfg.save();
         }
-        if self.grab(None) || self.watch_up() || self.put_down() || self.haul_drop() {
+        if self.tab_up() || self.grab(None) || self.watch_up() || self.put_down() || self.haul_drop() {
             return;
         }
         let Some(at) = self.press.take() else { return };
@@ -4442,6 +5031,7 @@ impl App {
             Some(
                 Popup::Picker { scroll, .. }
                 | Popup::Profile(Sheet { scroll, .. })
+                | Popup::Zone(me::zone::Panel { scroll, .. })
                 | Popup::Settings { scroll, .. }
                 | Popup::Threads(Threads { scroll, .. })
                 | Popup::Friends { scroll, .. }
@@ -4487,6 +5077,7 @@ impl App {
                     None => return,
                 },
                 (None, Some(p)) => &mut p.scroll,
+                (None, None) if self.d.channels.get(&self.chan).is_some_and(|c| c.kind == 3) => &mut self.group_scroll,
                 _ => return,
             };
             *scroll = (*scroll - dy).max(0.0);
@@ -4505,7 +5096,8 @@ impl App {
             if l.loaded {
                 l.error = None;
             }
-            self.all();
+            self.dirty = self.dirty.union(&self.area_msgs);
+            self.hint_drop();
         } else if let Some(f) = self.forum.as_mut().filter(|f| f.id == self.chan && f.area.contains(x, y)) {
             f.scroll = (f.scroll - dy).max(0.0);
             self.all();
@@ -4519,6 +5111,9 @@ impl App {
     }
 
     pub fn key(&mut self, e: KeyIn) {
+        if matches!(self.popup, Some(Popup::Verify(_))) {
+            return self.verify_key(e);
+        }
         if !self.hot_key(&e) {
             self.plain_key(e);
         }
@@ -4533,14 +5128,14 @@ impl App {
         if self.screen != Screen::Main {
             return false;
         }
-        if e.k == K::Esc && self.haul_cancel() {
+        if e.k == K::Esc && (self.tab_interrupt() || self.haul_cancel()) {
             return true;
         }
         if e.k == K::Esc && self.voice.carry.take().is_some() {
             self.all();
             return true;
         }
-        let used = self.capture_key(e) || self.shortcut(e);
+        let used = self.capture_key(e) || self.shortcut(e) || self.tab_key(e);
         if used && self.popup.is_some() {
             self.keyboard_start();
         }
@@ -4554,7 +5149,10 @@ impl App {
             match (e.k, e.text.as_str()) {
                 (K::Left, _) => return self.control_film(Control::By(-5000)),
                 (K::Right, _) => return self.control_film(Control::By(5000)),
-                (K::Char, " ") => return self.control_film(Control::Toggle),
+                (K::Char, " " | "k" | "K") => return self.control_film(Control::Toggle),
+                (K::Char, "m" | "M") => return self.control_film(Control::Mute),
+                (K::Char, "f" | "F") => return self.control_film(Control::Large),
+                (K::Home, _) => return self.control_film(Control::By(-86_400_000)),
                 _ => {}
             }
         }
@@ -4592,14 +5190,18 @@ impl App {
                     self.offer();
                     return self.all();
                 }
-                K::Char if e.ctrl => {}
+                K::Char if ch == "v" => return self.paste(),
                 _ => return,
             }
         }
         if let Some(c) = &mut self.comp {
             let n = c.items.len();
             match e.k {
-                K::Up => {
+                K::PgUp | K::PgDn => {
+                    c.sel = if e.k == K::PgUp { 0 } else { n - 1 };
+                    return self.all();
+                }
+                K::Up | K::Tab if e.k == K::Up || e.shift => {
                     c.sel = (c.sel + n - 1) % n;
                     return self.all();
                 }
@@ -4612,6 +5214,7 @@ impl App {
                     return self.accept(s);
                 }
                 K::Esc => {
+                    self.awaiting_names = false;
                     self.comp = None;
                     return self.all();
                 }
@@ -4634,18 +5237,14 @@ impl App {
             (K::Enter, _) if !e.shift && !shut => self.send(),
             (K::Up, _) if self.ed_text.is_empty() && self.editing.is_none() => {
                 let me = self.d.me.id;
-                let last = self
-                    .log()
-                    .msgs
-                    .iter()
-                    .rev()
-                    .find(|m| m.author.id == me && matches!(m.kind, 0 | 19) && m.poll.is_none());
+                let last = self.log().msgs.iter().rev().find(|m| m.author.id == me && m.editable());
                 if let Some(id) = last.map(|m| m.id).filter(|_| !shut) {
                     self.act(Act::Edit(id));
                 }
             }
             (K::Esc, _) if self.watch_size(false) => {}
             (K::Esc, _) => {
+                self.awaiting_names = false;
                 if self.reply.is_some() || self.editing.is_some() {
                     self.act(Act::CancelCtx);
                 } else if !self.mod_escape() {
@@ -4669,9 +5268,12 @@ impl App {
             }
             _ if shut => {}
             (_, "v") => self.paste(),
-            _ => match edit_key(&mut self.ed, &mut self.fonts, &e, true) {
+            (_, "z") if !e.alt => self.undo_text(e.shift),
+            (_, "y") if !e.alt && !e.shift => self.undo_text(true),
+            _ => match self.composer_key(&e) {
                 Edited::No => {}
                 Edited::Moved => {
+                    self.awaiting_names = false;
                     self.comp = None;
                     self.all();
                 }
@@ -4681,17 +5283,24 @@ impl App {
                         self.copy(&t);
                     }
                     let (offered, empty) = (self.comp.is_some(), self.ed_text.is_empty());
+                    let count = self.ed_count;
                     self.edited();
-                    // A change in height moves the conversation. Suggestions also reach above the editor.
+                    // Once the box is full, more lines scroll inside it without moving the chat.
                     let same = self.ed.with_buffer(|b| {
-                        let lines = b.layout_runs().take(10).count().max(1) as i32;
-                        lines <= 9 && lines * b.metrics().line_height as i32 == self.area_ed.h
+                        let lines = b.layout_runs().take(9).count().max(1) as i32;
+                        let lh = b.metrics().line_height as i32;
+                        lines * lh == self.area_ed.h.min(9 * lh)
                     });
                     // The microphone button is only there beside an empty line.
                     let same = same && empty == self.ed_text.is_empty();
-                    let same = same && self.format_at.empty() && self.room_left() == self.room_shown;
+                    let same = same && self.format_at.empty();
                     if same && !self.area_ed.empty() && !offered && self.comp.is_none() {
-                        self.dirty = self.dirty.union(&self.area_ed);
+                        let area = if count.is_some() || self.ed_count.is_some() {
+                            self.lay.draft
+                        } else {
+                            self.area_ed.intersect(&self.lay.draft)
+                        };
+                        self.dirty = self.dirty.union(&area);
                     } else {
                         self.all();
                     }
@@ -4702,31 +5311,45 @@ impl App {
 
     pub fn paste(&self) {
         if !self.headless {
-            crate::paste(self.net.tx.clone());
+            crate::paste(self.input_tx());
         }
     }
 
     /// Text from the clipboard goes wherever typing goes.
     fn pasted(&mut self, t: &str) {
+        if self.cfg.streamer && self.popup.as_ref().is_some_and(Popup::private_form) {
+            return;
+        }
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
             Some(Popup::Ask(a)) => a.q += &line,
             Some(Popup::Note(f)) => f.paste(&t),
+            Some(Popup::Profile(_)) if self.cfg.streamer => return,
+            Some(Popup::Profile(Sheet { quick: Some(q), .. })) => q.paste(&t),
             Some(Popup::Case(_)) => return self.case_paste(&line),
             Some(Popup::Admin(a)) if a.page.searches() => {
                 a.q += &line;
                 return self.admin_typed();
             }
-            Some(Popup::Friends { q, scroll, .. }) => {
+            Some(
+                Popup::Settings { page: me::Page::Keys, q, scroll }
+                | Popup::Friends { q, scroll, .. }
+                | Popup::Group(crate::group::Pick { q, scroll, .. }),
+            ) => {
                 *q += &line;
                 *scroll = 0.0;
             }
             Some(Popup::Places(p)) => p.paste(&line),
-            Some(Popup::Switcher { q, sel }) => {
+            Some(Popup::Switcher { q, sel, .. }) => {
                 *q += &line;
                 *sel = 0;
+                let q = q.clone();
+                let found = self.switch_items(&q);
+                if let Some(Popup::Switcher { items, .. }) = &mut self.popup {
+                    *items = found;
+                }
             }
             Some(Popup::Forward(f)) => f.paste(&t),
             Some(Popup::Picker { q, .. }) => {
@@ -4755,13 +5378,13 @@ impl App {
     }
 
     /// Asks for files. Without a display it makes one up.
-    pub(crate) fn pick(&self, many: bool, to: fn(String, Vec<u8>) -> Ev) {
+    pub(crate) fn pick(&self, many: bool, to: impl Fn(String, Vec<u8>) -> Ev + Send + 'static) {
         if self.headless {
             let mut png = std::io::Cursor::new(Vec::new());
             let _ = image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png);
             return (self.net.tx)(to("picked.png".into(), png.into_inner()));
         }
-        crate::pick_files(self.net.tx.clone(), many, Some(to));
+        crate::pick_files(self.net.tx.clone(), many, Some(Box::new(to)));
     }
 
     pub fn typed(&mut self, s: &str) {
@@ -4769,21 +5392,26 @@ impl App {
     }
 
     fn popup_key(&mut self, e: KeyIn) {
+        if matches!(self.popup, Some(Popup::Zone(_))) {
+            return self.zone_keypress(&e);
+        }
         if matches!(self.popup, Some(Popup::Polls(_))) {
             return self.poll_key(e);
         }
         if e.k == K::Esc {
             return self.close();
         }
-        let hits = match &self.popup {
-            Some(Popup::Switcher { q, .. }) => self.switch_items(q),
-            _ => vec![],
-        };
+        if self.cfg.streamer && self.popup.as_ref().is_some_and(Popup::private_form) {
+            return;
+        }
         if e.ctrl && e.k == K::Char && e.text.eq_ignore_ascii_case("v") {
             return self.paste();
         }
         if matches!(self.popup, Some(Popup::Note(_))) {
             return self.note_key(&e);
+        }
+        if matches!(self.popup, Some(Popup::Profile(_))) {
+            return self.card_key(&e);
         }
         if self.form().is_some() {
             return self.form_key(e);
@@ -4808,11 +5436,19 @@ impl App {
         }
         let mut search = false;
         if self.zooming() {
+            if e.ctrl && e.text.eq_ignore_ascii_case("c") && !self.hide_downloads(self.chan) {
+                if let Some(Popup::Zoom(z)) = &self.popup {
+                    return self.copy_picture(z.proxy.clone());
+                }
+            }
+            let fitted = matches!(&self.popup, Some(Popup::Zoom(z)) if z.k <= 1.0);
             let step = self.px(80.0) as f32;
             let (dx, dy) = match (e.k, e.text.as_str()) {
                 (_, "+" | "=") => return self.act(Act::ZoomBy(1)),
                 (_, "-" | "_") => return self.act(Act::ZoomBy(-1)),
                 (_, "0") => return self.act(Act::ZoomBy(0)),
+                (K::Left, _) if fitted => return self.step_picture(-1),
+                (K::Right, _) if fitted => return self.step_picture(1),
                 (K::Left, _) => (step, 0.0),
                 (K::Right, _) => (-step, 0.0),
                 (K::Up, _) => (0.0, step),
@@ -4827,19 +5463,23 @@ impl App {
             return self.all();
         }
         match &mut self.popup {
-            Some(Popup::Switcher { q, sel }) => match e.k {
+            Some(Popup::Switcher { q, sel, items }) => match e.k {
                 K::Up => *sel = sel.saturating_sub(1),
-                K::Down => *sel = (*sel + 1).min(hits.len().saturating_sub(1)),
+                K::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),
                 K::Enter => {
-                    if let Some(c) = hits.get(*sel) {
-                        let c = *c;
-                        return self.open(c);
+                    if let Some(choice) = items.get(*sel).copied() {
+                        return self.act(choice.act());
                     }
                 }
-                _ => {
-                    edit_line(q, &e);
+                _ if edit_line(q, &e) => {
                     *sel = 0;
+                    let q = q.clone();
+                    let found = self.switch_items(&q);
+                    if let Some(Popup::Switcher { items, .. }) = &mut self.popup {
+                        *items = found;
+                    }
                 }
+                _ => {}
             },
             Some(Popup::Ask(a)) => {
                 if e.k == K::Enter {
@@ -4847,7 +5487,11 @@ impl App {
                 }
                 edit_line(&mut a.q, &e);
             }
-            Some(Popup::Friends { q, scroll, .. }) => {
+            Some(
+                Popup::Settings { page: me::Page::Keys, q, scroll }
+                | Popup::Friends { q, scroll, .. }
+                | Popup::Group(crate::group::Pick { q, scroll, .. }),
+            ) => {
                 if edit_line(q, &e) {
                     *scroll = 0.0;
                 }
@@ -4869,14 +5513,22 @@ impl App {
         self.all();
     }
 
-    /// Channels matching a switcher query, most recently active first.
-    pub fn switch_items(&self, q: &str) -> Vec<Id> {
+    /// What Ctrl+K lists. "draft:" looks through unfinished messages instead.
+    pub fn switch_items(&self, q: &str) -> Vec<crate::switcher::Choice> {
+        match q.trim_start().strip_prefix("draft:") {
+            Some(q) => self.drafts_like(q).into_iter().map(crate::switcher::Choice::Channel).collect(),
+            None => crate::switcher::choices(&self.d, self.trail.iter().map(|v| v.chan), self.chan, q),
+        }
+    }
+
+    /// Channels with an unfinished message, most recently active first.
+    pub fn drafts_like(&self, q: &str) -> Vec<Id> {
         let q = q.trim().trim_start_matches(['#', '@']).to_lowercase();
         let mut v: Vec<(bool, std::cmp::Reverse<Id>, Id)> = self
             .d
             .channels
             .values()
-            .filter(|c| c.has_text() || c.is_forum())
+            .filter(|c| (c.has_text() || c.is_forum()) && self.has_draft(c.id) && self.d.can_in(c.id, 10))
             .filter_map(|c| {
                 let n = self.d.chan_name(c.id).to_lowercase();
                 let g = self.d.guild(c.guild_id).map(|g| g.name.to_lowercase()).unwrap_or_default();
@@ -4885,7 +5537,7 @@ impl App {
             })
             .collect();
         v.sort_unstable();
-        v.into_iter().map(|t| t.2).take(12).collect()
+        v.into_iter().map(|t| t.2).collect()
     }
 
     // ---- time ----
@@ -4893,6 +5545,7 @@ impl App {
     /// When `tick` next has something to do, if ever.
     pub fn next_wake(&mut self) -> Option<Instant> {
         let mut v = [
+            self.confirmed.as_ref().map(|p| p.until),
             self.toast.as_ref().map(|t| t.1),
             self.flash.map(|f| f.1),
             self.ack_at,
@@ -4932,10 +5585,8 @@ impl App {
             v = Some(v.map_or(self.dot_at, |v| v.min(self.dot_at)));
         }
         if self.focused && !self.voice.hidden {
-            for (k, _) in &self.anims {
-                if let Some(a) = self.imgs.anim(*k) {
-                    v = Some(v.map_or(a.next, |v| v.min(a.next)));
-                }
+            if let Some((at, _)) = self.imgs.next_frame(&self.anims) {
+                v = Some(v.map_or(at, |v| v.min(at)));
             }
         }
         v
@@ -4947,6 +5598,9 @@ impl App {
 
     pub fn tick(&mut self) {
         let now = Instant::now();
+        if self.confirmed.as_ref().is_some_and(|p| p.until <= now) {
+            self.confirmed = None;
+        }
         if self.offline.is_none() {
             self.send_asks();
         }
@@ -5033,30 +5687,24 @@ impl App {
             self.all();
         }
         if self.focused && !self.voice.hidden {
-            let mut done: Vec<u64> = Vec::new();
-            for (k, r) in std::mem::take(&mut self.anims) {
-                let Some(a) = self.imgs.anim(k) else { continue };
-                if !done.contains(&k) && a.next <= now {
-                    self.imgs.step(k, now);
-                    done.push(k);
-                }
-                if done.contains(&k) {
-                    self.dirty = self.dirty.union(&r);
-                }
-                self.anims.push((k, r));
+            if let Some((_, key)) = self.imgs.next_frame(&self.anims).filter(|(at, _)| *at <= now) {
+                self.imgs.step(key, now, &self.net.tx);
             }
         }
     }
 
-    pub fn title(&self) -> String {
+    /// The window title and the matching count on the app icon.
+    pub fn title(&self) -> (String, u32) {
+        if self.cfg.streamer || self.screen != Screen::Main {
+            return ("nyxr".into(), 0);
+        }
         let d = &self.d;
-        let pings = d.reads.iter().filter(|(c, r)| r.1 > 0 && d.badge_allows(**c, r.1) && !d.muted(**c));
-        let n: u32 = pings.map(|(_, r)| r.1).sum();
+        let n = d.channels.values().fold(0u32, |sum, c| sum.saturating_add(d.attention(c)));
         let base = if self.chan == 0 { "nyxr".into() } else { format!("{} - nyxr", self.d.chan_name(self.chan)) };
         if n > 0 {
-            format!("({n}) {base}")
+            (format!("({n}) {base}"), if self.cfg.app_badge { n } else { 0 })
         } else {
-            base
+            (base, 0)
         }
     }
 }
@@ -5126,8 +5774,10 @@ pub fn edit_key(ed: &mut Editor<'static>, fonts: &mut Fonts, e: &KeyIn, many: bo
         (K::Right, false) => Motion::Right,
         (K::Left, true) => Motion::LeftWord,
         (K::Right, true) => Motion::RightWord,
-        (K::Home, _) => Motion::Home,
-        (K::End, _) => Motion::End,
+        (K::Home, true) => Motion::BufferStart,
+        (K::End, true) => Motion::BufferEnd,
+        (K::Home, false) => Motion::Home,
+        (K::End, false) => Motion::End,
         (K::Down, _) => Motion::Down,
         (K::Up, _) => Motion::Up,
         (K::Enter, _) if many => {

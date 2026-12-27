@@ -1,10 +1,13 @@
 //! The window: turns system events into `App` calls and copies what changed to
 //! the screen. It sleeps until something happens.
 
+mod placement;
+
 use crate::app::{App, Config, KeyIn, Sz, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
 use crate::net::{Ev, Net};
+use crate::os::tray::{Command, State, Tray};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -46,13 +49,27 @@ fn mac_key(mut e: KeyIn, cmd: bool) -> KeyIn {
 
 struct Win {
     app: App,
+    placement: placement::Placement,
+    notice: Option<crate::notify::Notice>,
+    replies: Vec<(crate::notify::Notice, String)>,
+    link: String,
     win: Option<(Rc<Window>, Surface)>,
+    #[cfg(target_os = "macos")]
+    menu: Option<crate::os::mac_menu::Menu>,
     mods: ModifiersState,
     /// Damage of the previous frame, for buffers that are two frames old.
     last: Rect,
     title: String,
+    badge: crate::os::Badge,
+    tray: Tray,
+    hidden: bool,
+    wait_tray: Option<Instant>,
     /// Whether the frame of the window was asked to be dark.
     dark: Option<bool>,
+    private_input: bool,
+    following: bool,
+    #[cfg(target_os = "linux")]
+    scheme: Option<crate::os::Wake>,
     cursor: CursorIcon,
     down: bool,
     /// The left button counts as the right one until it is let go: Ctrl+click on a Mac.
@@ -66,25 +83,50 @@ struct Win {
     dnd: Option<crate::dnd::Dnd>,
 }
 
-pub fn run() {
-    let cfg = Config::load();
+pub fn run(link: String, login: bool) {
     let Ok(el) = EventLoop::<Ev>::with_user_event().build() else {
         crate::os::complain("No display to open a window on.");
         std::process::exit(1);
     };
     let proxy = el.create_proxy();
-    let net = Net::opening(cfg.instance.clone(), Arc::new(move |e| drop(proxy.send_event(e))));
+    let tx: crate::net::Tx = Arc::new(move |e| drop(proxy.send_event(e)));
+    let _instance = match crate::os::instance::start(tx.clone(), &link) {
+        Ok(None) => return,
+        Ok(first) => first,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return crate::os::complain(&e.to_string()),
+        Err(_) => None,
+    };
+    let cfg = Config::load();
+    crate::os::startup::init(cfg.autostart);
+    let wait_tray = (login && cfg.autostart && cfg.tray && cfg.start_hidden)
+        .then(|| Instant::now() + std::time::Duration::from_secs(3));
+    let net = Net::opening(cfg.instance.clone(), tx);
     crate::net::spawn("prune", crate::images::prune_disk);
     crate::os::hear_clicks(net.tx.clone());
     let mut app = App::new(net, cfg, 1.0);
+    app.ask_motion();
     app.updates = crate::updates::Updates::start(app.cfg.auto_update);
     let mut w = Win {
         app,
+        placement: placement::Placement::load(),
+        notice: None,
+        replies: vec![],
+        link,
         win: None,
+        #[cfg(target_os = "macos")]
+        menu: None,
         mods: ModifiersState::empty(),
         last: Rect::default(),
         title: String::new(),
+        badge: crate::os::Badge::default(),
+        tray: Tray::default(),
+        hidden: false,
+        wait_tray,
         dark: None,
+        private_input: false,
+        following: false,
+        #[cfg(target_os = "linux")]
+        scheme: None,
         cursor: CursorIcon::Default,
         down: false,
         other: false,
@@ -108,6 +150,53 @@ fn listen_for_drops(el: &ActiveEventLoop, win: &Window, tx: crate::net::Tx) -> O
 }
 
 impl Win {
+    fn hide(&mut self) {
+        self.hidden = true;
+        self.app.close_verification();
+        self.app.focus(false);
+        self.app.video_hidden(true);
+        self.down = false;
+        self.mods = ModifiersState::empty();
+        let Some((win, _)) = &self.win else { return };
+        // Wayland cannot hide a mapped surface through winit. Drop it and
+        // its clipboard listener, keeping the account and call alive.
+        #[cfg(target_os = "linux")]
+        if self.app.motion.paced {
+            if let Some(d) = self.dnd.take() {
+                if let Some(data) = d.stop() {
+                    crate::net::spawn("clipboard", move || {
+                        if let Some(mut child) = crate::os::hand_over(&data) {
+                            let _ = child.wait();
+                        }
+                    });
+                }
+            }
+            let _ = self.placement.save(win);
+            self.placement = placement::Placement::load();
+            self.win = None;
+            self.title.clear();
+            self.dark = None;
+            self.last = Rect::default();
+            return;
+        }
+        win.set_visible(false);
+    }
+
+    fn show(&mut self, el: &ActiveEventLoop) {
+        if self.wait_tray.take().is_some() || self.hidden {
+            self.hidden = false;
+            self.app.video_hidden(false);
+            if let Some((win, _)) = &self.win {
+                win.set_visible(true);
+            } else {
+                self.resumed(el);
+            }
+        }
+        if let Some((win, _)) = &self.win {
+            crate::os::raise(win);
+        }
+    }
+
     fn draw(&mut self) {
         let Some((win, surf)) = &mut self.win else { return };
         let (w, h) = self.app.size;
@@ -124,10 +213,13 @@ impl Win {
             2 => dirty.union(&self.last),
             _ => full,
         };
+        let clip = self.app.motion.damage(clip).intersect(&full);
         if clip.empty() {
             return;
         }
         self.app.paint(&mut Canvas { buf: &mut buf, w, clip });
+        #[cfg(any(windows, target_os = "macos"))]
+        self.app.ime.position(win);
         self.last = dirty.union(&if buf.age() == 0 { full } else { Rect::default() });
         win.pre_present_notify();
         let r = softbuffer::Rect {
@@ -147,37 +239,87 @@ impl Win {
         if self.app.quit {
             return el.exit();
         }
+        let (t, count) = self.app.title();
+        let voice = &self.app.voice;
+        let state = self.app.cfg.tray.then(|| State {
+            call: voice.call.as_ref().map(|_| (voice.muted, voice.deaf)),
+            unread: count > 0,
+            color: self.app.theme.colors.danger,
+        });
+        self.tray.update(state, &self.app.net.tx);
+        if let Some(deadline) = self.wait_tray {
+            if self.tray.ready() {
+                self.wait_tray = None;
+                self.hide();
+            } else if Instant::now() >= deadline {
+                return self.show(el);
+            }
+        }
+        if self.hidden && !self.tray.ready() {
+            self.show(el);
+        }
         if let Some((win, _)) = &self.win {
             let m = &self.app.motion;
-            if !self.app.dirty.empty() || m.paced && m.at.is_some() {
+            if !self.hidden && (!self.app.dirty.empty() || m.paced && m.at.is_some()) {
                 win.request_redraw();
             }
+            let private = matches!(self.app.popup, Some(crate::app::Popup::Verify(_)));
+            if private != self.private_input {
+                use winit::window::ImePurpose;
+                win.set_ime_purpose(if private { ImePurpose::Password } else { ImePurpose::Normal });
+                self.private_input = private;
+            }
+            let follow = self.app.cfg.follow_system;
+            if follow != self.following {
+                self.following = follow;
+                #[cfg(target_os = "linux")]
+                {
+                    self.scheme = if follow { crate::os::watch_scheme(self.app.net.tx.clone()) } else { None };
+                }
+                if follow {
+                    self.dark = None;
+                    win.set_theme(None);
+                    if let Some(mode) = el.system_theme() {
+                        self.app.system_scheme(Some(mode == winit::window::Theme::Dark));
+                        win.request_redraw();
+                    }
+                }
+            }
             let dark = self.app.theme.dark();
-            if self.dark != Some(dark) {
+            if !follow && self.dark != Some(dark) {
                 win.set_theme(Some(if dark { winit::window::Theme::Dark } else { winit::window::Theme::Light }));
                 self.dark = Some(dark);
             }
-            let t = self.app.title();
+            self.badge.update(win, count, &self.app.theme.colors);
             if t != self.title {
                 win.set_title(&t);
                 self.title = t;
             }
         }
-        el.set_control_flow(self.app.next_wake().map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+        let wake = self.app.next_wake().into_iter().chain(self.wait_tray).min();
+        el.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
 impl ApplicationHandler<Ev> for Win {
     fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.win.is_some() {
+        if self.hidden || self.win.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
-            .with_title("nyxr")
-            .with_inner_size(winit::dpi::LogicalSize::new(1100.0, 740.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(380.0, 300.0));
-        let win = Rc::new(el.create_window(crate::os::dress(attrs)).expect("could not open a window"));
+        if self.wait_tray.is_some() {
+            return self.settle(el);
+        }
+        let attrs = self.placement.attributes(el);
+        #[cfg(windows)]
+        let attrs = crate::os::dress(attrs, self.app.theme.dark());
+        #[cfg(not(windows))]
+        let attrs = crate::os::dress(attrs);
+        let win = Rc::new(el.create_window(attrs).expect("could not open a window"));
         win.set_ime_allowed(true);
+        #[cfg(target_os = "macos")]
+        {
+            self.menu = crate::os::mac_menu::install(self.app.net.tx.clone());
+        }
         let ctx = softbuffer::Context::new(el.owned_display_handle()).expect("display");
         let surf = Surface::new(&ctx, win.clone()).expect("window surface");
         let s = win.inner_size();
@@ -191,13 +333,7 @@ impl ApplicationHandler<Ev> for Win {
         {
             self.app.motion.paced = matches!(win.window_handle().map(|h| h.as_raw()), Ok(RawWindowHandle::Wayland(_)));
         }
-        if let Some(hz) = win
-            .current_monitor()
-            .and_then(|m| m.refresh_rate_millihertz())
-            .filter(|hz| (30_000..=1_000_000).contains(hz))
-        {
-            self.app.motion.step = std::time::Duration::from_secs_f64(1000.0 / f64::from(hz));
-        }
+        self.app.motion.refresh(win.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
         self.win = Some((win, surf));
         self.settle(el);
     }
@@ -206,6 +342,9 @@ impl ApplicationHandler<Ev> for Win {
         #[cfg(windows)]
         crate::updates::exiting();
         self.app.save_drafts();
+        if let Some((win, _)) = &self.win {
+            let _ = self.placement.save(win);
+        }
         // It reads from the connection, which closes with the event loop.
         #[cfg(target_os = "linux")]
         if let Some(d) = self.dnd.take() {
@@ -223,34 +362,80 @@ impl ApplicationHandler<Ev> for Win {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, e: Ev) {
-        if let Ev::OpenChannel(c) = &e {
-            if let Some((w, _)) = &self.win {
-                crate::os::raise(w);
+    fn user_event(&mut self, el: &ActiveEventLoop, e: Ev) {
+        match &e {
+            Ev::Launch(_) | Ev::Tray(Command::Open) | Ev::Notice(crate::notify::Notice { read: false, .. }) => {
+                self.show(el)
             }
-            if self.app.d.channels.is_empty() {
-                // The click started us. Once connected we go where we last were, so
-                // make that the place.
-                self.app.cfg.last = *c;
-                return;
+            Ev::Tray(Command::Changed) if self.app.cfg.tray && !self.tray.ready() => {
+                if self.wait_tray.is_some() {
+                    self.show(el);
+                }
+                self.app.say("No tray is available. Closing the window will quit nyxr.");
+            }
+            _ => {}
+        }
+        // A notification or a launch from another program can precede READY.
+        if self.app.screen != crate::app::Screen::Main {
+            match e {
+                Ev::ReplyNotice(n, text) => {
+                    self.replies.push((n, text));
+                    return;
+                }
+                Ev::Notice(n) => {
+                    self.notice = Some(n);
+                    return;
+                }
+                Ev::Launch(link) => {
+                    if !link.is_empty() {
+                        self.link = link;
+                    }
+                    return;
+                }
+                _ => {}
             }
         }
+        let ready = matches!(e, Ev::Ready(_));
         self.app.on_ev(e);
+        if ready {
+            if !self.link.is_empty() {
+                self.app.on_ev(Ev::Launch(std::mem::take(&mut self.link)));
+            }
+            for (n, text) in self.replies.drain(..) {
+                self.app.on_ev(Ev::ReplyNotice(n, text));
+            }
+            if let Some(n) = self.notice.take() {
+                self.app.clicked_notice(n);
+            }
+        }
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         self.settle(el);
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, e: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if self.hidden || self.win.as_ref().is_none_or(|(w, _)| w.id() != id) {
+            return;
+        }
         let a = &mut self.app;
+        if !a.motion.paced
+            && matches!(e, WindowEvent::Moved(_) | WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Focused(true))
+        {
+            if let Some((win, _)) = &self.win {
+                a.motion.refresh(win.current_monitor().and_then(|m| m.refresh_rate_millihertz()));
+            }
+        }
         match e {
+            WindowEvent::CloseRequested if self.tray.can_hide(a.cfg.tray && a.cfg.close_to_tray) => self.hide(),
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::RedrawRequested => {
                 if a.motion.paced && a.motion.at.is_some() {
                     a.motion_step(Instant::now());
                     // Without a new picture the screen would not ask for the next one.
-                    a.dirty = a.dirty.union(&Rect::new(0, 0, 1, 1));
+                    if a.dirty.empty() {
+                        a.dirty = Rect::new(0, 0, 1, 1);
+                    }
                 }
                 if a.dirty.empty() {
                     a.all();
@@ -272,7 +457,16 @@ impl ApplicationHandler<Ev> for Win {
             WindowEvent::HoveredFile(_) => a.file_drag(Drag::Over),
             WindowEvent::HoveredFileCancelled => a.file_drag(Drag::Left),
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
-            WindowEvent::Focused(on) => a.focus(on),
+            WindowEvent::Focused(on) => {
+                #[cfg(any(windows, target_os = "macos"))]
+                if !on {
+                    a.compose_input(Ime::Disabled);
+                }
+                a.focus(on);
+            }
+            WindowEvent::ThemeChanged(mode) if a.cfg.follow_system => {
+                a.system_scheme(Some(mode == winit::window::Theme::Dark));
+            }
             WindowEvent::ModifiersChanged(m) => {
                 self.mods = m.state();
                 a.shift_to(self.mods.shift_key());
@@ -321,6 +515,7 @@ impl ApplicationHandler<Ev> for Win {
                     _ => {}
                 }
                 match (button, press) {
+                    (MouseButton::Left, true) if primary(self.mods) && a.tab_mouse(false) => {}
                     (MouseButton::Left, true) => a.down(),
                     (MouseButton::Left, false) => a.up(),
                     (MouseButton::Right, true) => a.click(true),
@@ -348,7 +543,10 @@ impl ApplicationHandler<Ev> for Win {
                     a.wheel(dy);
                 }
             }
-            WindowEvent::Ime(Ime::Commit(s)) => a.typed(&s),
+            #[cfg(any(windows, target_os = "macos"))]
+            WindowEvent::Ime(event) => a.compose_input(event),
+            #[cfg(not(any(windows, target_os = "macos")))]
+            WindowEvent::Ime(Ime::Commit(s)) => a.typed(&zeroize::Zeroizing::new(s)),
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if matches!(event.physical_key, PhysicalKey::Code(k)
                     if !event.repeat && a.hold_key(&format!("{k:?}"), event.state == ElementState::Pressed)) => {}
@@ -383,6 +581,9 @@ impl ApplicationHandler<Ev> for Win {
                 };
                 if k != K::Char || !text.is_empty() && !text.chars().all(char::is_control) {
                     let e = KeyIn { k, text, ctrl, shift, alt };
+                    if matches!(a.popup, Some(crate::app::Popup::Verify(_))) {
+                        return a.verify_key(e);
+                    }
                     #[cfg(target_os = "macos")]
                     {
                         use cosmic_text::Edit;

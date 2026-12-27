@@ -9,16 +9,49 @@ use crate::net::Ev;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+mod advanced;
+mod appearance;
+pub(crate) use appearance::Art;
+mod choices;
+pub(crate) use choices::Edit;
+mod info;
+
 /// The permission to add stickers, and to change one's own.
 pub const CREATE_EXPRESSIONS: u8 = 43;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Overview {
+    #[serde(deserialize_with = "nul")]
+    self_assignable_role_sections: Vec<choices::Section>,
+    #[serde(deserialize_with = "oid")]
+    content_warning_level: u64,
+    #[serde(deserialize_with = "nul")]
+    content_warning_text: String,
+    #[serde(deserialize_with = "nul")]
+    message_history_cutoff: String,
+    #[serde(deserialize_with = "oid")]
+    mfa_level: u64,
+    #[serde(skip)]
+    draft: Option<choices::Section>,
+    #[serde(skip)]
+    problem: String,
+    #[serde(deserialize_with = "nul")]
+    banner: String,
+    #[serde(deserialize_with = "nul")]
+    icon: String,
+    #[serde(deserialize_with = "nul")]
+    splash: String,
+    #[serde(deserialize_with = "nul")]
+    embed_splash: String,
+    #[serde(deserialize_with = "oid")]
+    splash_card_alignment: u64,
+    #[serde(deserialize_with = "oid")]
+    rules_channel_id: Id,
     #[serde(deserialize_with = "oid")]
     system_channel_id: Id,
     #[serde(deserialize_with = "nul")]
-    system_channel_flags: u64,
+    pub(crate) system_channel_flags: u64,
     #[serde(deserialize_with = "nul")]
     default_message_notifications: u8,
     #[serde(deserialize_with = "nul")]
@@ -64,11 +97,62 @@ const LEVELS: [&str; 4] = [
 
 const FILTERS: [&str; 3] = ["Scan nothing", "Scan what members without a role send", "Scan what everyone sends"];
 
+impl Sticker {
+    // Fluxer clears missing descriptions and tags, even on PATCH.
+    fn fields(&self) -> Value {
+        json!({"name":self.name, "description":(!self.description.is_empty()).then_some(&self.description),
+            "tags":self.tags})
+    }
+
+    fn changed(&self, before: &Value, field: &str, value: Value) -> Result<Value, String> {
+        let mut current = self.fields();
+        if current[field] != before[field] {
+            return Err("The sticker changed elsewhere. Check it and try again.".into());
+        }
+        current[field] = value;
+        Ok(current)
+    }
+}
+
+impl Overview {
+    fn feature_line(&self, g: Id, text: &str, feature: &'static str, enable: &str, disable: &str) -> Line {
+        let on = self.features.iter().any(|f| f == feature);
+        let question = if on { disable } else { enable };
+        let items = vec![(question.into(), Act::GuildFeature(g, feature, !on)), ("Cancel".into(), Act::Close)];
+        Line { text: text.into(), on: Some(on), main: Some(Act::More(items)), ..Default::default() }
+    }
+}
+
 impl App {
+    /// This endpoint replaces every feature. Read the current set on the
+    /// serial queue so two quick changes don't undo one another.
+    pub(crate) fn guild_feature(&self, g: Id, feature: &'static str, enabled: bool) {
+        if !self.d.can(g, GUILD) || feature == "SELF_ASSIGNABLE_ROLES_ENABLED" && !self.d.can(g, ROLES) {
+            return;
+        }
+        let page = self.admin_page();
+        self.net.job(move |h| {
+            let path = format!("/guilds/{g}");
+            let update = h.get::<Overview>(&path).and_then(|o| {
+                let mut features = o.features;
+                if features.iter().any(|f| f == feature) == enabled {
+                    return Ok("");
+                }
+                if enabled {
+                    features.push(feature.into());
+                } else {
+                    features.retain(|f| f != feature);
+                }
+                h.call("PATCH", &path, Some(json!({"features":features}))).map(|_| "")
+            });
+            Some(Ev::Done(page, update))
+        });
+    }
+
     pub fn fetch_overview(&self, guild: Id, page: Page) {
         self.net.side(move |h| {
             let rows = h.get::<Overview>(&format!("/guilds/{guild}")).and_then(|mut o| {
-                if o.features.iter().any(|f| f == "VANITY_URL") {
+                if page == Page::Overview && o.features.iter().any(|f| f == "VANITY_URL") {
                     o.vanity = h.get::<Vanity>(&format!("/guilds/{guild}/vanity-url"))?.code;
                 }
                 Ok(Rows::Overview(Box::new(o)))
@@ -109,7 +193,8 @@ impl App {
         });
         let joins = o.system_channel_flags & 1 == 0;
         let flags = o.system_channel_flags ^ 1;
-        v.push(switch("Say when someone joins", joins, Some(edit(json!({"system_channel_flags": flags})))));
+        let set = req("PATCH", format!("/guilds/{g}"), json!({"system_channel_flags": flags}), "");
+        v.push(switch("Say when someone joins", joins, Some(Act::Do(Box::new(set.changing(Change::Joins(joins)))))));
         v.push(head("Notify members of"));
         for (n, name) in [(0, "All messages"), (1, "Only mentions")] {
             let on = o.default_message_notifications == n;
@@ -124,8 +209,8 @@ impl App {
         }
         v.push(head("Explicit media"));
         for (n, name) in FILTERS.iter().enumerate() {
-            let on = usize::from(o.explicit_content_filter) == n;
-            v.push(switch(name, on, Some(edit(json!({"explicit_content_filter": n})))));
+            let on = if found { n == 2 } else { usize::from(o.explicit_content_filter) == n };
+            v.push(switch(name, on, (!found).then(|| edit(json!({"explicit_content_filter": n})))));
         }
         if o.features.iter().any(|f| f == "VANITY_URL") {
             v.push(head("The server's own invite link"));
@@ -145,11 +230,17 @@ impl App {
             }
             if !o.vanity.is_empty() {
                 let r = req("PATCH", path, json!({"code": null}), "Invite link removed.");
-                acts.push(("Remove", sure("Remove the invite link".into(), r)));
+                let name = self.d.guild(g).map_or("", |guild| guild.name.as_str());
+                acts.push(("Remove", sure(format!("Remove the invite link for {name}?"), r)));
             }
             v.push(Line { text, acts, ..Default::default() });
         }
-        (String::new(), vec![], v)
+        let mut top =
+            vec![("Appearance", Act::Admin(g, Page::Appearance)), ("Advanced", Act::Admin(g, Page::Advanced))];
+        if o.sections_allowed(&self.d, g) {
+            top.push(("Role sections", Act::Admin(g, Page::Sections)));
+        }
+        (String::new(), top, v)
     }
 
     /// Where joins can be announced.
@@ -164,6 +255,25 @@ impl App {
             Line { text: format!("{}{}", c.mark(), c.name), main, ..Default::default() }
         }));
         ("Where are new members announced?".into(), vec![("Back", Act::Admin(g, Page::Overview))], rows)
+    }
+
+    pub(crate) fn edit_sticker(&mut self, r: Req, field: &'static str, value: Value) {
+        self.popup = self.under.take().map(|p| *p);
+        self.all();
+        if r.body[field] == value {
+            return;
+        }
+        let page = self.admin_page();
+        self.net.job(move |h| {
+            let (path, id) = r.path.rsplit_once('/')?;
+            let id = id.parse::<Id>().ok()?;
+            let result = h.get::<Vec<Sticker>>(path).and_then(|list| {
+                let current = list.iter().find(|s| s.id == id).ok_or("This sticker was deleted.")?;
+                let body = current.changed(&r.body, field, value)?;
+                h.call("PATCH", &r.path, Some(body)).map(|_| "")
+            });
+            Some(Ev::Done(page, result))
+        });
     }
 
     pub fn sticker_lines(&self, a: &Admin) -> Listing {
@@ -181,16 +291,13 @@ impl App {
             .iter()
             .map(|s| {
                 let mine = s.user.id == self.d.me.id;
-                let may = self.d.can(g, if mine { CREATE_EXPRESSIONS } else { EXPRESSIONS });
+                let may = self.d.can(g, EXPRESSIONS) || mine && self.d.can(g, CREATE_EXPRESSIONS);
                 let mut acts = Vec::new();
                 if may {
                     let path = format!("/guilds/{g}/stickers/{}", s.id);
-                    // Fluxer takes all three, so what isn't asked for goes as it is.
-                    let now = json!({"name": s.name, "description": (!s.description.is_empty()).then_some(&s.description),
-                        "tags": s.tags});
-                    let edit = || req("PATCH", path.clone(), now.clone(), "");
+                    let edit = || req("PATCH", path.clone(), s.fields(), "");
                     let title = |what: &str| format!("{what} {}", s.name);
-                    acts.push(("Rename", ask(title("Rename"), &s.name, "Sticker name", "name", edit())));
+                    acts.push(("Rename", ask(title("Rename"), &s.name, "Sticker name", "sticker_name", edit())));
                     let about = ask(title("Describe"), &s.description, "Empty for none", "description", edit());
                     acts.push(("Describe", about));
                     let tags = ask(title("Tags of"), &s.tags.join(", "), "Words, with commas", "tags", edit());
@@ -207,23 +314,6 @@ impl App {
         let note = if rows.is_empty() { "There are no stickers.".into() } else { String::new() };
         (note, top, rows)
     }
-
-    pub fn add_sticker(&mut self, file: &str, data: &[u8]) {
-        let Some(Popup::Admin(Admin { guild, .. })) = &self.popup else { return };
-        let guild = *guild;
-        let stem = file.rsplit_once('.').map_or(file, |f| f.0);
-        let mut name: String = stem.chars().take(30).collect();
-        while name.chars().count() < 2 {
-            name.push('_');
-        }
-        match data_url(file, data) {
-            Ok(image) => {
-                let body = json!({"name": name, "tags": [], "image": image});
-                self.request(req("POST", format!("/guilds/{guild}/stickers"), body, "Sticker added."));
-            }
-            Err(e) => self.say(e),
-        }
-    }
 }
 
 /// Sticker tags as they are typed: at most ten words or phrases.
@@ -234,6 +324,20 @@ pub fn tags(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sticker_rename_keeps_new_tags_and_detects_a_concurrent_rename() {
+        use super::*;
+        let mut s = Sticker { name: "First".into(), ..Default::default() };
+        let before = s.fields();
+        s.tags.push("new".into());
+        assert_eq!(
+            s.changed(&before, "name", json!("Second")).unwrap(),
+            json!({"name":"Second", "description":null, "tags":["new"]})
+        );
+        s.name = "Third".into();
+        assert!(s.changed(&before, "name", json!("Second")).is_err());
+    }
+
     #[test]
     fn tags_are_split_and_cut() {
         assert_eq!(super::tags(" wave, ,hello there,"), ["wave", "hello there"]);

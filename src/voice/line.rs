@@ -32,6 +32,9 @@ pub struct Line {
     /// Decoded, not played yet: left and right in turn.
     pcm: Vec<f32>,
     pub volume: f32,
+    /// Manual gain at the end of the last block, shared by both channels.
+    last: f32,
+    boost: f32,
     /// How loud the last step was.
     pub level: f32,
 }
@@ -58,6 +61,8 @@ impl Line {
             spare: u64::MAX,
             pcm: vec![],
             volume,
+            last: 0.,
+            boost: 1.,
             level: 0.0,
         })
     }
@@ -100,7 +105,7 @@ impl Line {
     }
 
     /// Adds the next `out.len() / 2` samples to `out`. Says whether there was any sound.
-    pub fn play(&mut self, out: &mut [f32], now: Instant) -> bool {
+    pub fn play(&mut self, out: &mut [f32], now: Instant, output: f32, lift: bool) -> bool {
         while self.pcm.len() < out.len() {
             if !self.decode(now) {
                 break;
@@ -108,8 +113,33 @@ impl Line {
         }
         let n = out.len().min(self.pcm.len());
         self.level = (self.pcm[..n].iter().map(|x| x * x).sum::<f32>() / out.len() as f32).sqrt();
-        for (o, x) in out.iter_mut().zip(self.pcm.drain(..n)) {
-            *o += x * self.volume;
+        // Fade the controls independently of speech. A quiet block after
+        // speech must not inherit its boost, even for the first sample.
+        let gain = self.volume * output;
+        let from = std::mem::replace(&mut self.last, gain);
+        let (from, gain) = if lift && self.level >= 0.006 {
+            // A peak may come before a gradual gain reduction has time to work.
+            // Keep the extra gain below the mixer's soft knee on both channels.
+            let peak = self.pcm[..n].iter().fold(0.0f32, |p, x| p.max(x.abs()));
+            let limit = (0.8 / (peak * from.max(gain))).clamp(1., 3.);
+            let before = self.boost.min(limit);
+            let want = (0.09 / self.level).clamp(1., limit);
+            self.boost = before + (want - before) * if want > before { 0.015 } else { 0.25 };
+            (from * before, gain * self.boost)
+        } else {
+            // Not applied to the pause itself, but the next word starts from it.
+            self.boost = if lift { 1. + (self.boost - 1.) * 0.995 } else { 1. };
+            (from, gain)
+        };
+        if from == gain || n == 0 {
+            for (o, x) in out.iter_mut().zip(self.pcm.drain(..n)) {
+                *o += x * gain;
+            }
+        } else {
+            let step = (gain - from) / (n / 2) as f32;
+            for (i, (o, x)) in out.iter_mut().zip(self.pcm.drain(..n)).enumerate() {
+                *o += x * (from + step * (i / 2 + 1) as f32);
+            }
         }
         n > 0
     }
@@ -190,6 +220,90 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
+    #[test]
+    fn muting_fades_both_channels_without_a_backlog() {
+        let Ok(opus) = Opus::load() else { return };
+        let mut line = Line::new(opus, 1.).unwrap();
+        line.last = 1.;
+        line.pcm = vec![1.; 3 * 960];
+        let mut block = [0.; 960];
+        line.volume = 0.;
+        line.play(&mut block, Instant::now(), 1., false);
+        assert!(block[0] > 0.99 && block[959].abs() < 1e-6);
+        assert!(block.as_chunks::<2>().0.iter().all(|p| p[0] == p[1]));
+        assert!(block.windows(2).all(|p| (p[0] - p[1]).abs() < 0.003));
+        block.fill(0.);
+        line.play(&mut block, Instant::now(), 1., false);
+        assert_eq!(block, [0.; 960]);
+        line.volume = 1.5;
+        line.play(&mut block, Instant::now(), 1., false);
+        assert!(block[0] < 0.01 && (block[959] - 1.5).abs() < 1e-6);
+        assert!(line.pcm.is_empty());
+    }
+
+    #[test]
+    fn quiet_speech_never_lifts_the_following_noise_or_overloads_a_peak() {
+        let Ok(opus) = Opus::load() else { return };
+        for (sample, peak, ceiling) in [(0.002, 0.002, 0.002), (0.02, 0.75, 0.8 + f32::EPSILON)] {
+            let mut line = Line::new(opus, 1.).unwrap();
+            let mut block = [0.; 960];
+            for _ in 0..400 {
+                block.fill(0.);
+                line.pcm.resize(960, 0.02);
+                line.play(&mut block, Instant::now(), 1., true);
+            }
+            assert!(block[959] > 0.05);
+            block.fill(0.);
+            line.pcm.resize(960, sample);
+            line.pcm[0] = peak;
+            line.play(&mut block, Instant::now(), 1., true);
+            assert!(block.iter().all(|v| *v <= ceiling), "{}", block[0]);
+        }
+    }
+
+    #[test]
+    fn a_pause_between_words_keeps_the_lift_of_quiet_speech() {
+        let Ok(opus) = Opus::load() else { return };
+        let mut line = Line::new(opus, 1.).unwrap();
+        let mut say = |level: f32, times| {
+            let mut block = [0.; 960];
+            for _ in 0..times {
+                block.fill(0.);
+                line.pcm.resize(960, level);
+                line.play(&mut block, Instant::now(), 1., true);
+            }
+            block[959]
+        };
+        let before = say(0.02, 400);
+        assert_eq!(say(0.002, 30), 0.002);
+        assert!(say(0.02, 1) > before * 0.85);
+        // After a long silence it starts almost from nothing.
+        say(0.002, 1000);
+        assert!(say(0.02, 1) < 0.022);
+    }
+
+    #[test]
+    fn output_combines_with_personal_levels_and_only_lifts_quiet_speech() {
+        let Ok(opus) = Opus::load() else { return };
+        let mut line = Line::new(opus, 0.5).unwrap();
+        let mut play = |sample, output, lift| {
+            let mut block = [0.; 960];
+            line.pcm.resize(block.len(), sample);
+            line.play(&mut block, Instant::now(), output, lift);
+            block[959]
+        };
+        assert_eq!(play(0.1, 0., true), 0.);
+        for _ in 0..400 {
+            assert_eq!(play(0.002, 2., true), 0.002);
+        }
+        for _ in 0..400 {
+            play(0.02, 1., true);
+        }
+        assert!((0.029..=0.03).contains(&play(0.02, 1., true)));
+        assert!((play(0.02, 1., false) - 0.01).abs() < 1e-6);
+        assert_eq!(play(0.2, 0.5, true), 0.05);
+    }
+
     /// Sends five seconds of a tone through a line. `path` says for each packet how many
     /// ms it takes, or None if it is lost. Gives what comes out, and what was held back.
     fn call(path: impl Fn(u64) -> Option<u64>) -> Option<(Vec<f32>, u64)> {
@@ -226,7 +340,7 @@ mod tests {
                 line.push(i * 960, gap, data, start + Duration::from_millis(at));
             }
             let mut step = [0.0; 960];
-            line.play(&mut step, start + Duration::from_millis(ms));
+            line.play(&mut step, start + Duration::from_millis(ms), 1., false);
             out.extend(step.iter().step_by(2));
         }
         Some((out, line.hold))

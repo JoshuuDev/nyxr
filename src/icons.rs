@@ -23,6 +23,8 @@ pub enum Sign {
     Search,
     Threads,
     Pins,
+    PinnedChat,
+    Message,
     People,
     Mods,
     Friends,
@@ -34,12 +36,16 @@ pub enum Sign {
     Answer,
     Leave,
     Ignore,
+    Ring,
     Larger,
     Smaller,
     Float,
     Dock,
     Stop,
-    Volume,
+    CallSound,
+    MuteStream,
+    UnmuteStream,
+    MutedHere,
     Record,
     PlayAudio,
     Pause,
@@ -48,7 +54,9 @@ pub enum Sign {
     StopAudio,
     Camera,
     CameraOff,
+    VideoOn,
     Cameras,
+    CallGrid,
     ShareScreen,
     StopSharing,
     ScreenSound,
@@ -71,6 +79,7 @@ pub enum Sign {
     React,
     Delete,
     Reply,
+    CopyCode,
     More,
     Bold,
     Italic,
@@ -383,6 +392,8 @@ impl Sign {
             Sign::Search => ("search", "Search messages", Some(Cmd::Search), LENS),
             Sign::Threads => ("threads", "Threads", None, TREE),
             Sign::Pins => ("pins", "Pinned messages", None, PIN),
+            Sign::PinnedChat => ("pin", "Pinned chat", None, PIN),
+            Sign::Message => ("Message", "Send a direct message", None, BUBBLE),
             Sign::People => ("people", "Members", Some(Cmd::People), PEOPLE),
             Sign::Mods => ("mods", "Mod view", Some(Cmd::Mods), SHIELD),
             Sign::Friends => ("friends", "Friends", None, FRIEND),
@@ -393,13 +404,16 @@ impl Sign {
             Sign::JoinCall => ("join call", "Join the call", None, PHONE),
             Sign::Answer => ("answer", "Answer", None, PHONE),
             Sign::Leave => ("leave", "Leave the call", None, HANG_UP),
-            Sign::Ignore => ("ignore", "Ignore", None, CROSS),
+            Sign::Ignore => ("decline", "Decline call", None, CROSS),
+            Sign::Ring => ("ring", "Ring or stop ringing people", None, BELL),
             Sign::Larger => ("full", "Fill the window", None, OUTWARD),
             Sign::Smaller => ("small", "Smaller", None, INWARD),
             Sign::Float => ("float", "Let it float", None, FLOAT),
             Sign::Dock => ("dock", "Put it above the chat", None, DOCK),
             Sign::Camera => ("cam", "Turn on camera", None, CAMERA),
+            Sign::VideoOn => ("cam", "Camera on", None, CAMERA),
             Sign::CameraOff => ("off", "Turn off camera", None, OFF),
+            Sign::CallGrid => ("people", "Show everyone in the call", None, PEOPLE),
             Sign::Cameras => ("grid", "Watch cameras", None, GRID),
             Sign::ShareScreen => ("share", "Share screen", None, SHARE),
             Sign::ScreenSound => ("sound", "Stop sharing sound", None, SPEAKER),
@@ -421,7 +435,10 @@ impl Sign {
             Sign::StopAudio => {
                 ("stop", "Stop audio", None, &[Full(&[(5., 5.), (19., 5.), (19., 19.), (5., 19.), (5., 5.)])])
             }
-            Sign::Volume => ("volume", "Stream volume", None, SPEAKER),
+            Sign::CallSound => ("audio", "Call volume and devices", None, SPEAKER),
+            Sign::MuteStream => ("mute", "Mute stream", None, SPEAKER),
+            Sign::UnmuteStream => ("sound", "Unmute stream", None, Sign::Silent.row().3),
+            Sign::MutedHere => ("muted", "Muted for you", None, Sign::Silent.row().3),
             Sign::Stop => ("stop", "Stop watching", None, CROSS),
             Sign::Mute => ("mute", "Mute", Some(Cmd::Mute), MIC),
             Sign::Unmute => ("unmute", "Unmute", Some(Cmd::Mute), NO_MIC),
@@ -442,6 +459,15 @@ impl Sign {
             Sign::React => (":)", "React", None, SMILE),
             Sign::Delete => ("delete", "Delete without asking", None, BIN),
             Sign::Reply => ("reply", "Reply", None, REPLY),
+            Sign::CopyCode => (
+                "copy",
+                "Copy code",
+                None,
+                &[
+                    Line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]),
+                    Line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]),
+                ],
+            ),
             Sign::More => ("more", "More", None, DOTS),
             Sign::Bold => ("B", "Bold", Some(Cmd::Bold), HEAVY_B),
             Sign::Italic => (
@@ -530,36 +556,17 @@ fn draw(strokes: &[S], size: i32) -> Vec<u8> {
 
 /// What says more about itself when the pointer rests on it.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Named {
+pub enum Caption {
     Icon(Sign),
-    /// A changed message, and when that was last. 0 if that isn't known.
-    Edited(i64),
     /// A moment.
     Time(i64),
-}
-
-impl Named {
-    fn name(self) -> String {
-        match self {
-            Named::Icon(s) => s.row().1.into(),
-            Named::Edited(0) => "Edited".into(),
-            Named::Edited(at) => format!("Last edited {}", crate::full_time(at)),
-            Named::Time(at) => crate::exact_time(at),
-        }
-    }
-
-    /// A second line.
-    fn more(self) -> Option<String> {
-        match self {
-            Named::Time(at) => Some(crate::judge::away(at)),
-            _ => None,
-        }
-    }
+    /// A changed message, and when that was last.
+    Edited(i64),
 }
 
 /// What the pointer rests on, until its name shows and after.
 pub struct Hint {
-    sign: Named,
+    sign: Caption,
     r: Rect,
     /// When to show it. None once shown.
     pub at: Option<Instant>,
@@ -600,7 +607,7 @@ impl App {
         if !self.cfg.icons {
             return self.centre(cv, s.row().0, r, face, col);
         }
-        self.signs.push((r, Named::Icon(s)));
+        self.signs.push((r, Caption::Icon(s)));
         self.drawing(cv, s, r, self.icon_size(), col);
     }
 
@@ -643,6 +650,10 @@ impl App {
         self.button(cv, r, "", act, false);
         let c = self.theme.colors.clone();
         let col = if self.hot(&r) { c.bright } else { c.muted };
+        self.cross_mark(cv, r, col);
+    }
+
+    pub(crate) fn cross_mark(&mut self, cv: &mut Canvas, r: Rect, col: Color) {
         if !self.cfg.icons {
             return self.centre(cv, "x", r, Face::Ui, col);
         }
@@ -684,29 +695,43 @@ impl App {
         }
     }
 
+    /// What it says, and a second line that may be empty.
+    fn caption(&self, s: Caption) -> (String, String) {
+        let exact = |secs| self.cfg.display.exact_time(secs);
+        match s {
+            Caption::Icon(s) => (s.row().1.into(), String::new()),
+            Caption::Edited(at) => (format!("Last edited {}", exact(at)), crate::judge::away(at)),
+            Caption::Time(at) => (exact(at), crate::judge::away(at)),
+        }
+    }
+
     /// The name on show, for the tests.
     pub fn hint_words(&self) -> String {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return "nothing".into() };
-        [Some(h.sign.name()), h.sign.more()].into_iter().flatten().collect::<Vec<_>>().join(" / ")
+        let (name, more) = self.caption(h.sign);
+        if more.is_empty() {
+            name
+        } else {
+            format!("{name} / {more}")
+        }
     }
 
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
-        let (r, sign) = (h.r, h.sign);
-        let Some(&(_, sign)) = self.signs.iter().rev().find(|s| s.0 == r).filter(|s| s.1 == sign || s.0 == r) else {
+        let r = h.r;
+        let Some(&(_, sign)) = self.signs.iter().rev().find(|s| s.0 == r) else {
             return;
         };
         let t = self.theme.clone();
         let c = &t.colors;
-        let name = &sign.name();
-        let cmd = if let Named::Icon(s) = sign { s.row().2 } else { None };
+        let (name, more) = &self.caption(sign);
+        let cmd = if let Caption::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
         let nw = self.tw(name, Face::Small);
-        let more = sign.more().unwrap_or_default();
-        let (mw, line) = (self.tw(&more, Face::Small), self.px(18.0));
+        let (mw, line) = (self.tw(more, Face::Small), self.px(18.0));
         let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
         // Below the button, or above where that has no room.
@@ -716,7 +741,7 @@ impl App {
         if mw > 0 {
             let first = Rect::new(b.x, b.y + self.px(4.0), w, line);
             self.centre(cv, name, first, Face::Small, c.bright);
-            return self.centre(cv, &more, Rect { y: first.bottom(), ..first }, Face::Small, c.muted);
+            return self.centre(cv, more, Rect { y: first.bottom(), ..first }, Face::Small, c.muted);
         }
         self.txt(cv, name, b.x + p, b.y + h / 2, nw, Face::Small, c.text);
         self.txt(cv, &key, b.x + 2 * p + nw, b.y + h / 2, kw, Face::Small, c.muted);
@@ -727,7 +752,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 60] = [
+    const ALL: [Sign; 69] = [
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,
@@ -739,6 +764,8 @@ mod tests {
         Sign::Search,
         Sign::Threads,
         Sign::Pins,
+        Sign::PinnedChat,
+        Sign::Message,
         Sign::People,
         Sign::Mods,
         Sign::Friends,
@@ -750,12 +777,16 @@ mod tests {
         Sign::Answer,
         Sign::Leave,
         Sign::Ignore,
+        Sign::Ring,
         Sign::Larger,
         Sign::Smaller,
         Sign::Float,
         Sign::Dock,
         Sign::Stop,
-        Sign::Volume,
+        Sign::CallSound,
+        Sign::MuteStream,
+        Sign::UnmuteStream,
+        Sign::MutedHere,
         Sign::Record,
         Sign::PlayAudio,
         Sign::Pause,
@@ -764,7 +795,9 @@ mod tests {
         Sign::StopAudio,
         Sign::Camera,
         Sign::CameraOff,
+        Sign::VideoOn,
         Sign::Cameras,
+        Sign::CallGrid,
         Sign::ShareScreen,
         Sign::StopSharing,
         Sign::ScreenSound,
@@ -787,6 +820,7 @@ mod tests {
         Sign::React,
         Sign::Delete,
         Sign::Reply,
+        Sign::CopyCode,
         Sign::More,
     ];
 

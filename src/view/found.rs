@@ -169,10 +169,14 @@ impl App {
         };
         let h = self.px(20.0 * self.cfg.size(Sz::Text));
         let nw = self.tw(&name, Face::MsgName).min(inner / 2);
-        let col = col.map_or(c.bright, |r| t.readable(r));
+        let (col, dot) = self.role_ink(col, c.bright);
         let act = person.then_some(Act::Profile(m.author.id));
-        out.push(Part { r: Rect::new(x, y, nw + 1, h), k: Pk::Label(name, Face::MsgName, col), act });
-        let mut right = x + nw;
+        let mut nx = x;
+        if let Some(dot) = dot {
+            self.role_dot(&mut out, &mut nx, y + h / 2, dot);
+        }
+        out.push(Part { r: Rect::new(nx, y, nw + 1, h), k: Pk::Label(name, Face::MsgName, col), act });
+        let mut right = nx + nw;
         let tag = match (person, m.author.bot) {
             (false, _) => "WEBHOOK",
             (_, true) => "BOT",
@@ -183,14 +187,13 @@ impl App {
         }
         let at = unix_secs(m.id);
         let when = match crate::day_name(at).as_str() {
-            "today" => crate::clock(at),
-            day => format!("{day}, {}", crate::clock(at)),
+            "today" => self.cfg.display.clock(at),
+            day => format!("{day}, {}", self.cfg.display.clock(at)),
         };
         let r = Rect::new(right + gap, y, x + inner - right - gap, h);
         if r.w > 0 {
             let w = self.tw(&when, Face::MsgSmall).min(r.w);
-            out.push(Part { r, k: Pk::Label(when, Face::MsgSmall, c.muted), act: None });
-            out.push(Part { r: Rect { w, ..r }, k: Pk::Time(at), act: None });
+            out.push(Part { r: Rect { w, ..r }, k: Pk::Clock(when, at), act: None });
         }
         y += h + self.px(2.0);
 
@@ -210,7 +213,12 @@ impl App {
                 (own.content, own.poll, own.embeds) = (s, None, vec![]);
             }
             let from = out.len();
-            y = self.inside(&mut out, &own, x, y, inner, guild);
+            // A card has a button of its own for what is long.
+            let (id, folds) = (own.id, self.lay.expanded.insert(own.id));
+            y = self.inside(&mut out, &own, (x, x), y, inner, guild);
+            if folds {
+                self.lay.expanded.remove(&id);
+            }
             (if out.len() == from { plain("Nothing that nyxr can show.") } else { vec![] }, None)
         };
         if !runs.is_empty() {
@@ -243,14 +251,12 @@ impl App {
         let Some(m) = self.shown(id).cloned() else { return };
         let chan = m.channel_id;
         let mut items = vec![("Go to it".to_string(), Act::Goto(chan, id))];
-        if self.d.can_react(chan) {
+        if self.may_react(&m) {
             items.push(("Add reaction".into(), Act::Picker(Tab::Emoji, Some(id))));
         }
         items.push(gap());
         items.extend(self.file_items(&m));
-        if !m.content.is_empty() {
-            items.push(("Copy text".into(), Act::CopyText(m.content.clone())));
-        }
+        items.extend(self.text_items(&m));
         items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());

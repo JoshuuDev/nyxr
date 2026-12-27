@@ -1,5 +1,8 @@
-//! A private connection for one share. The portal sends replies directly to
-//! this connection. Closing it also cancels a picker left open on hangup.
+//! Each share and each settings subscription has a private bus. Closing it
+//! also cancels a picker left open on hangup.
+
+mod scheme;
+pub use scheme::watch_scheme;
 
 use super::{find, library, Ptr, Res};
 use std::ffi::{c_char, CStr, CString};
@@ -15,6 +18,7 @@ const FAILED: &str = "The desktop portal couldn't share a screen. Check xdg-desk
 
 pub struct Portal {
     bus: Ptr,
+    fd: unsafe extern "C" fn(Ptr) -> i32,
     close: unsafe extern "C" fn(Ptr) -> Ptr,
     call: unsafe extern "C" fn(Ptr, Text, Text, Text, Text, Ptr, *mut Ptr, Text, ...) -> i32,
     process: unsafe extern "C" fn(Ptr, *mut Ptr) -> i32,
@@ -57,9 +61,55 @@ fn check(n: i32) -> Res<()> {
     }
 }
 
+/// A Settings request uses its own short-lived bus, without starting a capture.
+pub fn reduced_motion() -> Option<bool> {
+    let p = Portal::open().ok()?;
+    for method in [c"ReadOne", c"Read"] {
+        if let Some(value) = p.setting(method, c"org.freedesktop.appearance", c"reduced-motion", c"u") {
+            return Some(value == 1);
+        }
+        if let Some(value) = p.setting(method, c"org.gnome.desktop.interface", c"enable-animations", c"b") {
+            return Some(value == 0);
+        }
+    }
+    None
+}
+
 impl Portal {
+    fn setting(&self, method: &CStr, group: &CStr, key: &CStr, kind: &CStr) -> Option<i32> {
+        let mut reply = Message(null_mut(), self.release);
+        // SAFETY: Settings.ReadOne takes two strings and returns a variant.
+        // Old Read wraps it in another variant. sd-bus stores both u and b in 32 bits.
+        unsafe {
+            check((self.call)(
+                self.bus,
+                DESKTOP,
+                PATH,
+                c"org.freedesktop.portal.Settings".as_ptr(),
+                method.as_ptr(),
+                null_mut(),
+                &mut reply.0,
+                c"ss".as_ptr(),
+                group.as_ptr(),
+                key.as_ptr(),
+            ))
+            .ok()?;
+            if method == c"Read" {
+                check((self.enter)(reply.0, b'v' as c_char, c"v".as_ptr())).ok()?;
+            }
+            let mut value = 0i32;
+            check((self.read)(reply.0, c"v".as_ptr(), kind.as_ptr(), &mut value)).ok()?;
+            Some(value)
+        }
+    }
+
     pub fn open() -> Res<Self> {
-        let l = library(&["libsystemd.so.0"], "libsystemd, for the desktop portal,")?;
+        // Rechecking settings on focus must not take another dlopen reference.
+        static LIB: std::sync::OnceLock<Res<usize>> = std::sync::OnceLock::new();
+        let addr = LIB.get_or_init(|| {
+            library(&["libsystemd.so.0"], "libsystemd, for the desktop portal,").map(|l| l.expose_provenance())
+        });
+        let l = std::ptr::with_exposed_provenance_mut(addr.clone()?);
         // SAFETY: signatures from sd-bus.h. No other thread uses this bus.
         unsafe {
             let open: unsafe extern "C" fn(*mut Ptr) -> i32 = find(l, "sd_bus_open_user")?;
@@ -67,6 +117,7 @@ impl Portal {
             let mut p = Self {
                 bus: null_mut(),
                 session: CString::default(),
+                fd: find(l, "sd_bus_get_fd")?,
                 close: find(l, "sd_bus_flush_close_unref")?,
                 call: find(l, "sd_bus_call_method")?,
                 process: find(l, "sd_bus_process")?,

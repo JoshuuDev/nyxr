@@ -4,9 +4,14 @@ press Login
 wait 3000
 press Group(Pick(0))
 wait 500
+type @mira
 press Group(Toggle(1001))
+key ctrl+back
+paste Teddy
 press Group(Toggle(1002))
 check picking
+shot group-filter.png
+key ctrl+back
 shot groups-pick.png
 press Group(Go)
 wait 900
@@ -34,14 +39,14 @@ press Group(Go)
 wait 700
 shot groups-added.png
 press-right Profile(1001)
-press Sure("Remove
+press Sure("Remove Mira from the group
 wait 200
 press Do(
 wait 700
 check removed
 press-right Open($chan)
 shot groups-menu.png
-press Sure("Leave
+press Group(Leave($chan, false, false))
 wait 200
 press Do(
 wait 700
@@ -51,3 +56,5 @@ theme dusk
 press Group(Pick(0))
 wait 500
 shot groups-dusk.png
+theme page
+shot groups-page.png

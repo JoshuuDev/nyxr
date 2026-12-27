@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/nyxr.svg" width="112" alt=""></p>
 <h1 align="center">nyxr</h1>
-<p align="center">A small native client for <a href="https://fluxer.com">Fluxer</a> on Linux, Windows and macOS.<br>One 22 MB program, with no browser inside.</p>
+<p align="center">A small native client for <a href="https://fluxer.com">Fluxer</a> on Linux, Windows and macOS.<br>One 23 MB program, with no browser inside.</p>
 <p align="center"><a href="https://github.com/Lumice/nyxr/releases/latest">Download</a> · <a href="docs/install.md">Install</a> · <a href="docs/keys.md">Keys</a> · <a href="docs/themes.md">Themes</a> · <a href="CHANGELOG.md">What's new</a></p>
 
 ![A channel in the Dusk theme](docs/dusk.png)
@@ -28,9 +28,6 @@ details, and how to build it yourself.
 - **Private:** your session stays on your computer and only goes to Fluxer. nyxr adds no
   tracking
 
-Not there yet: the sound of a shared screen on macOS, files over 100 MB in the first
-message of a forum post, and signing out your other devices.
-
 | | |
 | --- | --- |
 | ![The GIF picker](docs/gifs.png) | ![A profile](docs/profile.png) |
@@ -39,20 +36,21 @@ message of a forum post, and signing out your other devices.
 
 | | nyxr | Official desktop app |
 | --- | --- | --- |
-| Memory | 89 MB | 516 MB |
+| Memory | 50 MB | 516 MB |
 | Graphics memory | 0 | 217 MB |
-| Processor, window open | 0.9% | 8.3% |
+| Processor, window open | 1.2% | 8.3% |
 | Processes | 1 | 9 |
 
-A rough picture from one Linux desktop with a real account and nyxr 0.4.0, not a benchmark.
+A rough picture from one Linux desktop with a real account, not a benchmark. nyxr 0.5.1
+had been open for nine minutes, and it uses more as you open more pictures and channels.
 Memory is PSS, which splits shared memory between the programs using it. nyxr draws on
 the processor and sleeps when nothing happens.
 
 ## Themes
 
-![All eight themes](docs/themes.png)
+![All the themes](docs/themes.webp)
 
-Pick one with Ctrl+T, make your own from three colours, or
+There are 16. Pick one with Ctrl+T, make your own from three colours, or
 [write one by hand](docs/themes.md).
 
 ## Contributing

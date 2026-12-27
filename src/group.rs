@@ -2,14 +2,15 @@
 
 use crate::admin::{ask, req, sure, Line, Listing};
 use crate::app::{Act, App, Data, Popup};
-use crate::canvas::Canvas;
+use crate::canvas::{Canvas, Rect};
+use crate::friends::Circle;
 use crate::model::*;
 use crate::net::Ev;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 /// A group holds this many people, this account included.
-const MOST: usize = 100;
+pub const MOST: u64 = 100;
 
 #[derive(Clone, Debug)]
 pub enum Do {
@@ -18,6 +19,11 @@ pub enum Do {
     Toggle(Id),
     Go,
     Picture(Id),
+    Link(Id),
+    Invites(Id),
+    /// Group, omit the notice, remove my messages.
+    Leave(Id, bool, bool),
+    ConfirmLeave(Id, bool),
 }
 
 /// The friends to choose from.
@@ -25,6 +31,8 @@ pub enum Do {
 pub struct Pick {
     chan: Id,
     chosen: Vec<Id>,
+    pub q: String,
+    pub links: Option<Result<Vec<crate::admin::Invite>, String>>,
     pub scroll: f32,
 }
 
@@ -41,20 +49,46 @@ pub enum Reply {
     Joined(Box<Change>),
     Left(Box<Change>),
     Picture(String, Vec<u8>),
+    Invites(Id, Result<Vec<crate::admin::Invite>, String>),
 }
 
 impl App {
     pub fn group_act(&mut self, d: Do) {
         match d {
+            Do::Pick(_) | Do::Go | Do::Link(_) if self.d.dms_disabled => return,
             Do::Pick(chan) => self.over(Popup::Group(Pick { chan, ..Default::default() })),
             Do::Toggle(u) => {
                 let Some(Popup::Group(p)) = &mut self.popup else { return };
                 match p.chosen.iter().position(|c| *c == u) {
                     Some(i) => drop(p.chosen.remove(i)),
+                    None if p.chosen.len() >= self.d.group_room(p.chan) => {
+                        return self.say("No room left. Deselect someone first.");
+                    }
                     None => p.chosen.push(u),
                 }
             }
             Do::Go => return self.group_go(),
+            Do::Leave(chan, quiet, erase) => self.group_leave(chan, quiet, erase),
+            Do::ConfirmLeave(chan, quiet) => self.confirm_group_leave(chan, quiet),
+            Do::Link(chan) => {
+                if self.d.group_room(chan) == 0 || self.cfg.streamer {
+                    return;
+                }
+                self.net.side(move |h| {
+                    let result = h.invite_link(chan, json!({"max_age": 86400}));
+                    Some(result.map_or_else(Ev::Failed, Ev::Invited))
+                });
+            }
+            Do::Invites(chan) => {
+                if !self.d.owns_group(chan) {
+                    return;
+                }
+                self.over(Popup::Group(Pick { chan, links: Some(Err("Loading".into())), ..Default::default() }));
+                self.net.side(move |h| {
+                    let links = h.get(&format!("/channels/{chan}/invites"));
+                    Some(Ev::Groups(Reply::Invites(chan, links)))
+                });
+            }
             Do::Picture(chan) => {
                 self.picture_for = chan;
                 return self.pick(false, |n, d| Ev::Groups(Reply::Picture(n, d)));
@@ -68,6 +102,9 @@ impl App {
         let (chan, chosen) = (p.chan, p.chosen.clone());
         if chosen.is_empty() {
             return self.say("Choose someone first.");
+        }
+        if chosen.len() > self.d.group_room(chan) {
+            return self.say("There is less room now. Choose fewer people.");
         }
         self.popup = None;
         self.under = None;
@@ -102,6 +139,13 @@ impl App {
                     c.recipients.retain(|u| u.id != x.user.id);
                 }
             }
+            Reply::Invites(chan, links) => {
+                if let Some(Popup::Group(p)) = &mut self.popup {
+                    if p.chan == chan && p.links.is_some() {
+                        p.links = Some(links);
+                    }
+                }
+            }
             Reply::Picture(file, data) => {
                 let chan = self.picture_for;
                 match crate::admin::data_url(&file, &data) {
@@ -126,8 +170,14 @@ impl App {
         let path = format!("/channels/{chan}");
         let name = self.d.chan_name(chan);
         let mut v = Vec::new();
-        if c.recipients.len() + 1 < MOST {
+        if !self.d.dms_disabled && self.d.group_room(chan) > 0 {
             v.push(("Add people".into(), Act::Group(Do::Pick(chan))));
+            if !self.cfg.streamer {
+                v.push(("Copy one-day invite".into(), Act::Group(Do::Link(chan))));
+            }
+        }
+        if self.d.owns_group(chan) {
+            v.push(("Manage invites".into(), Act::Group(Do::Invites(chan))));
         }
         let rename = req("PATCH", path.clone(), json!({"type": 3}), "");
         let ask = ask(format!("Rename {name}"), &c.name, "Group name", "name", rename);
@@ -137,43 +187,103 @@ impl App {
             let r = req("PATCH", path.clone(), json!({"type": 3, "icon": null}), "");
             v.push(("Remove picture".into(), Act::Do(Box::new(r))));
         }
-        let leave = req("DELETE", path, Value::Null, "");
-        v.push(("Leave group".into(), sure(format!("Leave {name}"), leave)));
+        v.push(("Leave group".into(), Act::Group(Do::Leave(chan, false, false))));
         v
+    }
+
+    fn group_leave(&mut self, chan: Id, quiet: bool, erase: bool) {
+        if !self.d.channels.get(&chan).is_some_and(|c| c.kind == 3) {
+            return;
+        }
+        let confirm = if erase {
+            Act::Group(Do::ConfirmLeave(chan, quiet))
+        } else {
+            let query = if quiet { "?silent=true" } else { "" };
+            Act::Do(Box::new(req("DELETE", format!("/channels/{chan}{query}"), Value::Null, "")))
+        };
+        let state = |on| if on { "on" } else { "off" };
+        let items = vec![
+            (format!("Leave silently ({})", state(quiet)), Act::Group(Do::Leave(chan, !quiet, erase))),
+            (format!("Delete my messages ({})", state(erase)), Act::Group(Do::Leave(chan, quiet, !erase))),
+            crate::admin::gap(),
+            (format!("Leave {}", self.d.chan_name(chan)), confirm),
+            ("Cancel".into(), Act::Close),
+        ];
+        self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
 
     fn group_listing(&self, p: &Pick) -> Listing {
         let there = self.d.channels.get(&p.chan).map(|c| c.recipients.as_slice()).unwrap_or_default();
-        let mut friends: Vec<&User> = (self.d.friends.values())
-            .filter(|r| r.kind == 1 && !there.iter().any(|u| u.id == r.id))
+        let lines: Vec<Line> = self
+            .d
+            .in_circle(Circle::Friends, &p.q)
+            .into_iter()
+            .filter(|r| !there.iter().any(|u| u.id == r.id))
             .filter_map(|r| self.d.users.get(&r.id))
-            .collect();
-        friends.sort_by_cached_key(|u| (self.d.user_name(u.id, 0).to_lowercase(), u.id));
-        let lines: Vec<Line> = friends
-            .iter()
             .map(|u| Line {
                 text: self.d.user_name(u.id, 0),
-                sub: u.handle(),
+                sub: self.handle_of(u),
+                friend: Some(u.id),
                 on: Some(p.chosen.contains(&u.id)),
                 main: Some(Act::Group(Do::Toggle(u.id))),
                 ..Default::default()
             })
             .collect();
-        let note = if lines.is_empty() { "Only friends can be added, and there is nobody left." } else { "" };
+        let note = if lines.is_empty() && !p.q.trim().is_empty() {
+            "Nobody matches.".into()
+        } else if lines.is_empty() {
+            "No friends to add.".into()
+        } else {
+            let places = self.d.group_room(p.chan).saturating_sub(p.chosen.len());
+            let room = if places == 1 { "1 place left".into() } else { format!("{places} places left") };
+            format!("{} selected, {room}", p.chosen.len())
+        };
         let label = if p.chan == 0 { "Create group" } else { "Add" };
-        let top = if lines.is_empty() { vec![] } else { vec![(label, Act::Group(Do::Go))] };
-        (note.into(), top, lines)
+        let top = if p.chosen.is_empty() { vec![] } else { vec![(label, Act::Group(Do::Go))] };
+        (note, top, lines)
     }
 
     pub fn group_view(&mut self, cv: &mut Canvas, p: &mut Pick) {
+        if let Some(links) = &p.links {
+            let area = self.shell(cv, "Group invites", vec![]);
+            let (note, rows) = match links {
+                _ if !self.d.owns_group(p.chan) => ("Only the owner can manage invites.", vec![]),
+                Err(e) => (e.as_str(), vec![]),
+                Ok(v) if v.is_empty() => ("There are no invites.", vec![]),
+                Ok(v) => ("", v.iter().map(|i| self.invite_line(i)).collect()),
+            };
+            p.scroll = self.rows_view(cv, area, (note.into(), vec![], rows), p.scroll);
+            return;
+        }
         let title = if p.chan == 0 { "New group" } else { "Add people" };
         let area = self.shell(cv, title, vec![]);
+        let h = self.px(36.0);
+        self.field(cv, Rect::new(area.x, area.y, area.w, h), &p.q, "Name, nickname or ID");
+        let top = h + self.px(8.0);
+        let area = Rect::new(area.x, area.y + top, area.w, area.h - top);
+        let there = self.d.channels.get(&p.chan).map(|c| c.recipients.as_slice()).unwrap_or_default();
+        p.chosen.retain(|id| self.d.friends.get(id).is_some_and(|r| r.kind == 1) && !there.iter().any(|u| u.id == *id));
         let listing = self.group_listing(p);
         p.scroll = self.rows_view(cv, area, listing, p.scroll);
     }
 }
 
 impl Data {
+    fn owns_group(&self, chan: Id) -> bool {
+        self.channels.get(&chan).is_some_and(|c| c.kind == 3 && c.owner_id == self.me.id)
+    }
+
+    fn group_room(&self, chan: Id) -> usize {
+        let others = if chan == 0 {
+            0
+        } else if let Some(c) = self.channels.get(&chan).filter(|c| c.kind == 3) {
+            c.recipients.len()
+        } else {
+            return 0;
+        };
+        self.max_group.saturating_sub(others + 1)
+    }
+
     /// Owners may remove another member or hand the group to a person.
     pub fn group_person_items(&self, chan: Id, u: Id) -> Vec<(String, Act)> {
         let me = self.me.id;
@@ -197,6 +307,18 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_limit_includes_me_and_existing_members() {
+        let mut d = Data { max_group: 4, ..Default::default() };
+        assert_eq!(d.group_room(0), 3);
+        assert_eq!(d.group_room(9), 0);
+        let c = serde_json::from_value(json!({"id": 9, "type": 3, "recipients": [{"id": "2"}, {"id": "3"}]})).unwrap();
+        d.channels.insert(9, c);
+        assert_eq!(d.group_room(9), 1);
+        d.max_group = 2;
+        assert_eq!(d.group_room(9), 0);
+    }
 
     #[test]
     fn only_the_owner_can_hand_a_group_to_a_human_member() {

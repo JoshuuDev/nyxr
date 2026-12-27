@@ -23,6 +23,41 @@ const LARGE: u64 = 4 << 20;
 /// The flag of an attachment that stays covered until it is clicked.
 pub const SPOILER: u64 = 8;
 
+/// Where a paste, drop or file dialog started. Reading it can take a while.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Target {
+    account: u64,
+    channel: u64,
+    edit: Option<u64>,
+    popup: Option<std::mem::Discriminant<Popup>>,
+    profile: Option<u64>,
+    search: bool,
+    forum: Option<(bool, bool)>,
+}
+
+impl App {
+    pub(crate) fn input_target(&self) -> Target {
+        Target {
+            account: self.d.me.id,
+            channel: self.chan,
+            edit: self.editing,
+            popup: self.popup.as_ref().map(std::mem::discriminant),
+            profile: match &self.popup {
+                Some(Popup::Profile(s)) => Some(s.user),
+                _ => None,
+            },
+            search: self.search.as_ref().is_some_and(|s| s.focus),
+            forum: self.forum.as_ref().map(|f| (f.writing, f.in_title)),
+        }
+    }
+
+    pub(crate) fn input_tx(&self) -> Tx {
+        let target = self.input_target();
+        let tx = self.net.tx.clone();
+        Arc::new(move |ev| tx(Ev::Input(target, Box::new(ev))))
+    }
+}
+
 pub struct Waiting {
     pub id: u64,
     pub name: String,
@@ -132,18 +167,21 @@ pub fn uri_paths(list: &str) -> Vec<PathBuf> {
     list.lines().filter(|l| !l.starts_with('#')).filter_map(one).collect()
 }
 
-pub type Picked = fn(String, Vec<u8>) -> Ev;
+pub type Picked = Box<dyn Fn(String, Vec<u8>) -> Ev + Send>;
 
 /// Ordinary attachments may stream. Other pickers (icons, emoji) need the bytes.
-pub fn read_files(paths: &[PathBuf], tx: &Tx, to: Picked) {
+pub fn read_files(paths: &[PathBuf], tx: &Tx, to: fn(String, Vec<u8>) -> Ev) {
     read_paths(paths, tx, to, true);
 }
 
 pub fn read_picked(paths: &[PathBuf], tx: &Tx, to: Option<Picked>) {
-    read_paths(paths, tx, to.unwrap_or(attached), to.is_none());
+    match to {
+        Some(to) => read_paths(paths, tx, to, false),
+        None => read_paths(paths, tx, attached, true),
+    }
 }
 
-fn read_paths(paths: &[PathBuf], tx: &Tx, to: Picked, stream: bool) {
+fn read_paths(paths: &[PathBuf], tx: &Tx, to: impl Fn(String, Vec<u8>) -> Ev, stream: bool) {
     for path in paths {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match std::fs::metadata(path) {
@@ -224,9 +262,6 @@ impl App {
             Source::Disk(..) if !self.net.http.presigned => {
                 return self.say("This server has large uploads turned off.")
             }
-            Source::Disk(..) if self.in_forum() => {
-                return self.say("Send large files inside a post after creating it.")
-            }
             Source::Memory(bytes) if is_picture(bytes) => {
                 let (w, h) = (self.px(128.0), self.px(64.0));
                 decode(self.net.tx.clone(), id, bytes.clone(), w as u32, h as u32, false);
@@ -268,12 +303,49 @@ impl App {
         let f = &self.files[i];
         let spoiler = if f.spoiler { "Not a spoiler" } else { "Mark as spoiler" };
         let about = if f.about.is_empty() { "Add a description" } else { "Edit the description" };
-        let items = vec![
+        let mut items = vec![
             (spoiler.into(), Act::FileSpoiler(id)),
             (about.into(), Act::FileAbout(id)),
-            ("Remove".into(), Act::Unattach(i)),
+            ("Rename".into(), Act::FileRename(id)),
         ];
+        if i > 0 {
+            items.push(("Move earlier".into(), Act::FileMove(id, -1)));
+        }
+        if i + 1 < self.files.len() {
+            items.push(("Move later".into(), Act::FileMove(id, 1)));
+        }
+        items.push(("Remove".into(), Act::Unattach(i)));
         self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
+    }
+
+    pub fn file_move(&mut self, id: u64, by: isize) {
+        let Some(i) = self.files.iter().position(|f| f.id == id) else { return };
+        if let Some(j) = i.checked_add_signed(by).filter(|&j| j < self.files.len()) {
+            self.files.swap(i, j);
+        }
+    }
+
+    pub fn file_rename(&mut self, id: u64) {
+        let Some(f) = self.files.iter().find(|f| f.id == id) else { return };
+        let request = crate::admin::req("", id.to_string(), Value::Null, "");
+        self.act(crate::admin::ask("Rename attachment".into(), &f.name, "File name", "filename", request));
+    }
+
+    pub fn rename_file(&mut self, id: u64, name: String) {
+        if name.trim_matches(['.', ' ']).is_empty()
+            || name.contains(['/', '\\', '"', '<', '>', ':', '|', '?', '*'])
+            || name.contains(char::is_control)
+        {
+            return self.say("Use a file name without a path or special characters.");
+        }
+        if name.encode_utf16().count() > 255 {
+            return self.say("Use a file name of up to 255 characters.");
+        }
+        if let Some(f) = self.files.iter_mut().find(|f| f.id == id) {
+            f.name = name;
+        }
+        self.popup = None;
+        self.all();
     }
 
     pub fn file_spoiler(&mut self, id: u64) {
@@ -322,7 +394,7 @@ impl App {
             Drag::Elsewhere => self.say("Only files and pictures from this computer can be dropped here."),
             Drag::Data { name, data } => self.on_ev(attached(name, data)),
             Drag::Files(paths) => {
-                let tx = self.net.tx.clone();
+                let tx = self.input_tx();
                 crate::net::spawn("files", move || read_files(&paths, &tx, attached));
             }
         }
@@ -335,7 +407,7 @@ impl App {
             Some("Open a conversation first to attach files.".into())
         } else if self.forum.as_ref().is_some_and(|f| f.id == self.chan && !f.writing) {
             Some("Start a post first, then add files to it.".into())
-        } else if let Some(why) = self.d.silenced(self.chan) {
+        } else if let Some(why) = self.why_silenced(self.chan) {
             Some(why)
         } else if !self.d.can_attach(self.chan) {
             Some("You can't attach files in this channel.".into())

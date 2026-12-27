@@ -16,12 +16,20 @@ use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{protocol::WebSocketConfig, stream::MaybeTlsStream, Message as Ws, WebSocket};
 
 mod recovery;
+pub mod verify;
 
 pub type Tx = Arc<dyn Fn(Ev) + Send + Sync>;
 type Res<T> = Result<T, String>;
 
 pub enum Ev {
+    Input(crate::attach::Target, Box<Ev>),
+    Reduced(Option<bool>),
+    /// The desktop prefers dark, light, or has no preference.
+    Scheme(Option<bool>),
+    Gift(String, crate::gift::Reply),
     Film,
+    PictureCopied(Vec<u8>),
+    FileText(Id, Id, Option<crate::snippet::Preview>),
     LargeFile(String, crate::upload::Source),
     ReportFlow(Instant, Result<Value, String>),
     Reported(Instant, Result<(), (String, String)>),
@@ -32,6 +40,9 @@ pub enum Ev {
     /// Connection problem to show, or None when it is over.
     Offline(Option<String>),
     LoggedOut,
+    Verified(Instant, verify::Reply),
+    VerifyPaste(Instant, Option<zeroize::Zeroizing<String>>),
+    Zone(crate::me::zone::Saved),
     Incompatible,
     /// Whether signing out reached Fluxer, or why not.
     SignedOut(Res<()>),
@@ -111,6 +122,7 @@ pub enum Ev {
         props: GuildProps,
     },
     GuildDel(Id),
+    MemberLeft(Id, Id),
     RoleUp {
         guild: Id,
         role: Role,
@@ -177,6 +189,8 @@ pub enum Ev {
         append: bool,
         res: Res<(Vec<Favorite>, Option<String>)>,
     },
+    CardReply(crate::direct::send::Reply),
+    InviteReply(crate::direct::send::Reply),
     Profile {
         user: Id,
         guild: Id,
@@ -191,7 +205,7 @@ pub enum Ev {
         res: Res<Box<Found>>,
     },
     /// A change that was asked for went through, with something to say, or not.
-    Done(Res<&'static str>),
+    Done(Option<(Id, crate::admin::Page)>, Res<&'static str>),
     /// What is known about someone a moderator looks at.
     Case {
         guild: Id,
@@ -219,11 +233,16 @@ pub enum Ev {
         rows: Res<crate::admin::Rows>,
     },
     Invited(String),
-    NewEmoji(String, Vec<u8>),
+    Expression(u64, bool, bool, String, Vec<u8>),
+    ServerArt(u64, crate::server::Art, String, Vec<u8>),
+    HookPicture(u64, Id, String, Vec<u8>),
     /// A picture chosen for the profile: which one, and the file.
     NewPicture(&'static str, String, Vec<u8>),
     /// Where the account is signed in.
     SignedIn(Res<Vec<crate::devices::Device>>),
+    Apps(Res<Vec<crate::me::apps::Grant>>),
+    ProfileBadges(Res<crate::me::badges::List>),
+    Connections(Res<Vec<crate::me::connections::Link>>),
     /// The own profile in a server, and what to say about it.
     MineHere(Id, Res<Box<crate::here::Mine>>, &'static str),
     HereSaved(Id, Res<&'static str>),
@@ -233,6 +252,7 @@ pub enum Ev {
     Note(crate::notes::Note),
     /// A friend, a request or a block, or None when that is over.
     Bond(Id, Option<Relationship>),
+    PinnedDms(crate::direct::Pins),
     Here(Box<Here>),
     /// The active threads of a server, all of them at once.
     ThreadSync(Box<ThreadSync>),
@@ -255,11 +275,15 @@ pub enum Ev {
         forum: Id,
         res: Res<Vec<Message>>,
     },
+    PostProgress(Id, u8),
     Posted(Id, Res<Box<Channel>>),
     /// A direct message channel that was asked for by name.
     Direct(Box<Channel>),
     CommandDm(Id, Box<Channel>, String),
     Image(u64, Option<Decoded>),
+    #[cfg(target_os = "macos")]
+    MacEdit(&'static str),
+    Frame(images::Ready),
     Clipboard(Clip),
     /// Fluxer didn't take a new order, and how it was before.
     Misplaced(crate::haul::Old, String),
@@ -271,7 +295,11 @@ pub enum Ev {
         got: Option<(crate::canvas::Img, u32, u32)>,
         large: bool,
     },
-    OpenChannel(Id),
+    Notice(crate::notify::Notice),
+    MessageCue(crate::notify::Notice),
+    ReplyNotice(crate::notify::Notice, String),
+    Launch(String),
+    Tray(crate::os::tray::Command),
     Poll(crate::polls::News),
 }
 
@@ -282,6 +310,11 @@ pub enum At {
     Before(Id),
     After(Id),
     Around(Id),
+    /// Centred on the read boundary, targeting the message just after it.
+    Unread(Id),
+    Return(Id, i32),
+    /// From the first possible ID on this local day up to the next midnight.
+    Day(Id, Id),
 }
 
 pub enum Clip {
@@ -293,11 +326,13 @@ pub struct Http {
     pub(crate) agent: ureq::Agent,
     pub presigned: bool,
     pub dms_disabled: bool,
+    pub enforced: bool,
     pub api: String,
     pub media: String,
     pub gateway: String,
     pub web: String,
     pub invite: String,
+    pub gift: String,
     /// Where links into this instance can point.
     pub hosts: Vec<String>,
     /// The instance's rules on how much an account may do.
@@ -344,9 +379,10 @@ fn own_traits(ready: &str) -> Vec<String> {
     serde_json::from_str::<Only>(ready).map(|o| o.user.traits).unwrap_or_default()
 }
 
-/// Without these, Fluxer says that threads don't exist, and leaves the poll
-/// permissions of roles as they were.
-const KNOW: (&str, &str) = ("X-Fluxer-Features", "channel_threads,polls,stage_channels");
+/// Without these, Fluxer says that threads don't exist, and leaves some
+/// role and channel permissions as they were.
+const KNOW: (&str, &str) =
+    ("X-Fluxer-Features", "channel_threads,polls,stage_channels,view_channel_members_permission");
 
 impl Http {
     fn empty() -> Self {
@@ -357,10 +393,12 @@ impl Http {
             gateway: String::new(),
             web: String::new(),
             invite: String::new(),
+            gift: String::new(),
             hosts: vec![],
             limits: Value::Null,
             presigned: false,
             dms_disabled: false,
+            enforced: false,
             auth: Mutex::default(),
             expired: None,
             per_server: None,
@@ -391,9 +429,11 @@ impl Http {
             gateway: ep("gateway"),
             web: ep("webapp"),
             invite: ep("invite"),
+            gift: ep("gift"),
             per_server: crate::here::gate(&v["limits"]),
             hosts: crate::jump::hosts(&v, instance),
             limits: v["limits"].clone(),
+            enforced: v["features"]["interaction_tier"] == "enforced",
             dms_disabled: v["community"]["direct_messages_disabled"] == true,
             presigned: v["features"]["presigned_attachment_uploads"] == true,
             auth: Mutex::default(),
@@ -607,6 +647,19 @@ impl Http {
                 .timeout_per_read(Some(Duration::from_secs(10)))
                 .build();
         }
+        self.send_media(url, rq)
+    }
+
+    /// An inline text preview stays at the checked URL even if the server redirects.
+    pub fn text_request(&self, url: &str) -> Res<ureq::http::Response<ureq::Body>> {
+        self.send_media(url, self.agent.get(url).config().max_redirects(0).build())
+    }
+
+    fn send_media(
+        &self,
+        url: &str,
+        mut rq: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+    ) -> Res<ureq::http::Response<ureq::Body>> {
         // Some instances serve attachments from the API, which needs the token.
         // It must never go anywhere else.
         if url.starts_with(&format!("{}/", self.api)) {
@@ -1143,8 +1196,7 @@ fn run_gateway(
 }
 
 /// What moderators watch. The mod view is the only thing that shows it.
-const WATCHED: [&str; 5] =
-    ["GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE"];
+const WATCHED: [&str; 4] = ["GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_MEMBER_ADD", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE"];
 
 impl Session {
     /// What starts a new session, with what is wanted from it now.
@@ -1153,6 +1205,11 @@ impl Session {
         live.now.store(on, Relaxed);
         self.live = live.clone();
         identify(token, on)
+    }
+
+    /// Whether what moderators watch is told and wanted.
+    fn watched(&self) -> bool {
+        self.live.now.load(Relaxed) && self.live.wanted.load(Relaxed)
     }
 }
 
@@ -1244,21 +1301,19 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         icon: Option<String>,
         default_message_notifications: Option<i32>,
         nsfw: Option<bool>,
-        #[serde(deserialize_with = "nul")]
-        features: Vec<String>,
+        features: Option<Vec<String>>,
+        #[serde(deserialize_with = "oid")]
+        content_warning_level: u64,
     }
     let ev = match name {
         // Once the mod view is closed they still come until the session ends.
-        n if WATCHED.contains(&n) => {
-            let on = ses.live.now.load(Relaxed) && ses.live.wanted.load(Relaxed);
-            match if on { crate::modview::News::event(n, d.1) } else { Ok(None) } {
-                Ok(news) => news.map(Ev::Watched),
-                Err(e) => {
-                    eprintln!("{}", skipped(n, &e));
-                    None
-                }
+        n if WATCHED.contains(&n) => match if ses.watched() { crate::modview::News::event(n, d.1) } else { Ok(None) } {
+            Ok(news) => news.map(Ev::Watched),
+            Err(e) => {
+                eprintln!("{}", skipped(n, &e));
+                None
             }
-        }
+        },
         "READY" => p::<Ready>(d).filter(|r| r.user.id != 0 && !r.session_id.is_empty()).map(|mut r| {
             r.traits = own_traits(d.1);
             ses.id = r.session_id.clone();
@@ -1320,6 +1375,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         "RELATIONSHIP_REMOVE" => p::<Relationship>(d).map(|r| Ev::Bond(r.id, None)),
         "PRESENCE_UPDATE" => p(d).map(|h| Ev::Here(Box::new(h))),
         "USER_UPDATE" => p(d).map(|u| Ev::UserUp(Box::new(u))),
+        "USER_PINNED_DMS_UPDATE" => p(d).map(Ev::PinnedDms),
         "USER_NOTE_UPDATE" => p(d).map(Ev::Note),
         "USER_SETTINGS_UPDATE" => p(d).map(|s| Ev::Settings(Box::new(s))),
         "USER_GUILD_SETTINGS_UPDATE" => p(d).map(|s| Ev::GuildSettings(Box::new(s))),
@@ -1338,6 +1394,23 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                 item_ids: Vec<Id>,
             }
             p::<Gone>(d).map(|g| Ev::FavGone(g.item_ids))
+        }
+        "GUILD_MEMBER_REMOVE" => {
+            #[derive(serde::Deserialize)]
+            struct Left {
+                #[serde(deserialize_with = "id")]
+                guild_id: Id,
+                user: User,
+            }
+            p::<Left>(d).map(|x| {
+                if x.user.id == ses.me {
+                    return Ev::GuildDel(x.guild_id);
+                }
+                if ses.watched() {
+                    tx(Ev::Watched(crate::modview::News::Went(x.guild_id, x.user.id)));
+                }
+                Ev::MemberLeft(x.guild_id, x.user.id)
+            })
         }
         "GUILD_MEMBER_UPDATE" => {
             // Its roles are IDs, unlike the ones `Mix` expects.
@@ -1405,6 +1478,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                         owner_id: x.owner_id,
                         default_message_notifications: x.default_message_notifications,
                         nsfw: x.nsfw,
+                        content_warning_level: x.content_warning_level,
                         features: x.features,
                     }));
                     props.map(|props| Ev::GuildProps { id: x.id, props })
@@ -1449,7 +1523,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
 /// gateway comes out at the end.
 #[cfg(test)]
 pub fn fake(api: String) -> (Net, mpsc::Receiver<Ev>, mpsc::Receiver<Value>) {
-    let http = Http { api, ..Http::empty() };
+    let http = Http { api, invite: "https://fluxer.example".into(), ..Http::empty() };
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
     let mut net = Net::start(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
@@ -1537,6 +1611,19 @@ mod tests {
             let _ = ws.read();
         });
         assert_eq!(dial(&url).unwrap().read().unwrap().len(), 17 << 20);
+    }
+
+    #[test]
+    fn member_removals_distinguish_our_own_departure() {
+        let (send, events) = mpsc::channel();
+        let tx: Tx = Arc::new(move |e| send.send(e).unwrap());
+        let mut session = Session { me: 1, ..Default::default() };
+        for user in [2, 1] {
+            let payload = json!({"guild_id":"10","user":{"id":user.to_string()}});
+            dispatch("GUILD_MEMBER_REMOVE", &payload.to_string(), &tx, &mut session);
+        }
+        assert!(matches!(events.try_recv(), Ok(Ev::MemberLeft(10, 2))));
+        assert!(matches!(events.try_recv(), Ok(Ev::GuildDel(10))));
     }
 
     /// What is ignored never comes, so nothing may wait for it.

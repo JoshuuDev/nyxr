@@ -20,6 +20,7 @@ import mock_places
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=8471)
 ap.add_argument("--guilds", type=int, default=4)
+ap.add_argument("--devices", action="store_true")
 ap.add_argument("--uploads", action="store_true")
 ap.add_argument("--first", action="store_true", help="two failed codes and a new account")
 ap.add_argument("--faults", action="store_true", help="drop connections and interrupt requests")
@@ -59,10 +60,11 @@ USERS[4]["bot"] = True
 USERS[3]["avatar"] = "a_3"
 ME = USERS[0]
 ME["nsfw_allowed"] = True
-MINE = {"bio": "Night shift at the relay.", "pronouns": None, "accent_color": 0x9cbfae, "banner": None, "traits": ["premium"]}
+MINE = {"hidden_profile_badges": ["custom:99", "partner"], "bio": "Night shift at the relay.", "pronouns": None, "accent_color": 0x9cbfae, "banner": None, "traits": ["premium"]}
 # The own profile in single servers.
 THERE = {}
 GUILDS, DMS, MSGS, READ = [], [], {}, {}
+RINGING = {}
 THREADS, JOINED = [], {}
 
 
@@ -152,7 +154,9 @@ for g in range(opt.guilds):
     roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True},
              {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0"},
              {"id": gid, "name": "@everyone", "color": 0, "position": 0, "permissions": "70368745245760"}]
-    GUILDS.append({"id": gid, "properties": {"name": ["Night Relay", "Tiny Museum", "Kernel Garden", "Rain Club"][g % 4] + (f" {g}" if g > 3 else ""),
+    features = ["VANITY_URL", "CHANNEL_THREADS", "SELF_ASSIGNABLE_ROLES", "SELF_ASSIGNABLE_ROLES_ENABLED", "BANNER", "INVITE_SPLASH"]
+    GUILDS.append({"id": gid, "properties": {"features": features + (["MEMBER_DMS_DISABLED"] if g == 1 else []),
+                   "name": ["Night Relay", "Tiny Museum", "Kernel Garden", "Rain Club"][g % 4] + (f" {g}" if g > 3 else ""),
                    "icon": f"g{g}" if g % 2 == 0 else None, "owner_id": "1000" if g == 0 else "1002"}, "roles": roles, "channels": chans, "joined_at": "2025-03-04T10:00:00Z", "emojis": emo, "stickers": stk,
                    "members": [{"user": u, "nick": None, "avatar": "own" if i == 6 else None, "joined_at": "2025-03-04T10:00:00Z", "roles": [roles[i % 2]["id"]]} for i, u in enumerate(USERS)]})
 for i in (1, 2, 3):
@@ -266,6 +270,15 @@ in_voice(USERS[4], EVENING["id"], GUILDS[-1]["id"], suppress=False)
 GEN = next(c for c in G0["channels"] if c["name"] == "general")
 RELAY = next(c for c in G0["channels"] if c["name"] == "relay")
 E = G0["emojis"]
+
+
+TEXT_FILES = {
+    "sample.big.txt": b"a" * (128 * 1024 + 1),
+    "sample.hidden.txt": b"Spoiler",
+    "sample.redirect.txt": b"Redirect",
+    "sample.txt": b"Bring a map and compass.\nRemember the spare battery.",
+    "sample.rs": b'fn main() {\n    // First, check the weather.\n    let x = 42;\n    if x > 10 {\n        println!("hello");\n    }\n    let y = x + 3;\n    println!("{y}");\n}',
+}
 
 
 def rich(cid):
@@ -415,8 +428,12 @@ def pb(no, data):
 
 prefs = pb(20, b"".join(pb(2, s) for s in ["unicode:thumbsup", "unicode:heart", f"custom:{G0['id']}:{E[1]['id']}"])) + \
     pb(40, pb(1, pb(1, RELAY["id"]) + pb(2, G0["id"])) + pb(1, pb(1, DMS[0]["id"]) + pb(2, "@me")))
+LINKED_ACCOUNTS = [{"id": "test.example", "name": "test.example", "type": "domain", "verified": True, "visibility_flags": "1"},
+                   {"id": "did:sample", "name": "night.example", "type": "bsky", "verified": True, "visibility_flags": 2}]
+GRANTS = [{"application": {"id": "42", "name": "Orbit"}, "scopes": ["identify", "guilds", "email"], "authorized_at": "2026-03-19T13:00:00Z"},
+          {"application": {"id": 43, "name": "Night watch"}, "scopes": ["connections", "bot"], "authorized_at": None}]
 SETTINGS = {"status": "online", "custom_status": None, "profile_privacy": 0, "friend_source_flags": 4, "default_guilds_restricted": False,
-            "bot_default_guilds_restricted": False, "restricted_guilds": [], "guild_folders": [], "synced_preferences": base64.b64encode(prefs).decode()}
+            "bot_restricted_guilds": [], "group_dm_add_permission_flags": 8, "bot_default_guilds_restricted": False, "restricted_guilds": [], "guild_folders": [], "synced_preferences": base64.b64encode(prefs).decode()}
 
 
 def gif(i):
@@ -481,7 +498,8 @@ def search_members(g, b):
     if LISTING["how"] == "making":
         return {"guild_id": g["id"], "members": [], "total_result_count": 0, "page_result_count": 0, "indexing": True}, 200
     v = [x for x in g["members"] if (b.get("query") or "").lower() in (x["user"]["username"] + (x["nick"] or "")).lower() and (not young or x["user"] in RAID)]
-    v = sorted((one(i, x) for i, x in enumerate(v)), key=lambda m: -m["joined_at"])
+    v = [one(i, x) for i, x in enumerate(v) if set(b.get("role_ids", [])) <= set(x["roles"])]
+    v.sort(key=lambda m: m["joined_at"], reverse=b.get("sort_order") != "asc")
     if LISTING["how"] == "old":
         v = [m for m in v if m["joined_at"] < BEGAN - 86400]
     at = b.get("offset", 0)
@@ -720,7 +738,7 @@ class H(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         path = unquote(u.path)
         if path == "/.well-known/fluxer":
-            return self.out({"endpoints": {"api_public": f"{BASE}/api", "gateway": BASE.replace("http", "ws") + "/gw", "media": BASE, "webapp": BASE, "invite": "https://fluxer.example"}, "features": {"self_hosted": False, "presigned_attachment_uploads": opt.uploads}, "limits": {"version": 2, "rules": [{"id": "default", "overrides": {"max_attachment_file_size": (110 if opt.uploads else 2) << 20, "feature_global_expressions": 1}},
+            return self.out({"endpoints": {"api_public": f"{BASE}/api", "gateway": BASE.replace("http", "ws") + "/gw", "media": BASE, "webapp": BASE, "invite": "https://fluxer.example", "gift": "https://gifts.example"}, "features": {"self_hosted": False, "presigned_attachment_uploads": opt.uploads}, "limits": {"version": 2, "rules": [{"id": "default", "overrides": {"max_attachment_file_size": (110 if opt.uploads else 2) << 20, "feature_global_expressions": 1}},
                 {"id": "premium", "filters": {"traits": ["premium"]}, "overrides": {"feature_per_guild_profiles": 1}}]}})
         if not path.startswith("/api/v1"):
             if self.headers.get("Authorization"):
@@ -739,6 +757,22 @@ class H(BaseHTTPRequestHandler):
                 if path.endswith(".sha256"):
                     data = (hashlib.sha256(data).hexdigest() + "  " + path.split("/")[-1][:-7] + "\n").encode()
                 return self.out(data, kind="application/octet-stream")
+            if path == "/files/redirect-target":
+                LOG.append("text preview followed a redirect")
+                return self.out({})
+            if path == "/files/sample.redirect.txt":
+                LOG.append(["GET", path, {}])
+                self.send_response(302)
+                self.send_header("Location", "/files/redirect-target")
+                self.send_header("Content-Length", "0")
+                return self.end_headers()
+            if path == "/files/listing.txt":
+                return self.out(b"First file line\n" + b"More text\n" * 50 + b"Last file line", kind="text/plain")
+            if path.startswith("/files/sample."):
+                if path.endswith(".big.txt") or path.endswith(".hidden.txt"):
+                    LOG.append("unexpected text attachment download")
+                LOG.append(["GET", path, {}])
+                return self.out(TEXT_FILES[path.split("/")[-1]], kind="text/plain")
             if path == "/files/test.mp4" and "format" not in q:
                 from pathlib import Path
                 data = Path(__file__).with_name("film.mp4").read_bytes()
@@ -758,22 +792,35 @@ class H(BaseHTTPRequestHandler):
                 import mock_audio
                 LOG.append(["GET", path, {}])
                 return self.out(mock_audio.recording, kind="audio/ogg")
-            if path in ("/files/voice.wav", "/files/test.wav"):
+            if path in ("/files/voice.wav", "/files/test.wav", "/files/long.wav"):
                 import mock_audio
                 LOG.append(["GET", path, {}])
-                return self.out(mock_audio.file(), kind="audio/wav")
+                return self.out(mock_audio.file(90 if path.endswith("/long.wav") else 6), kind="audio/wav")
             if path == "/log":
                 return self.out(LOG)
             if "a0" in path or path == "/files/broken":
                 return self.out({"message": "no"}, 404)
             s = int(q.get("size", 0))
             w, h = int(q.get("w0", s or 128)), int(q.get("h0", s or 128))
-            if "width" in q:
+            # A media proxy may send the original GIF even when asked to shrink it.
+            if "width" in q and not (opt.speed and path.startswith("/files/speed-large-")):
                 h = max(1, h * int(q["width"]) // w); w = int(q["width"])
             return self.out(picture(path, w, h, q.get("animated") == "true"), kind="image/webp")
         path = path[7:]
-        if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels":
+        if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels,view_channel_members_permission":
             LOG.append("NO THREADS HEADER " + path)
+        if path in ("/auth/sessions/logout", "/users/@me/sudo/email-code") or opt.devices and path == "/auth/sessions":
+            import mock_devices
+            with lock:
+                return mock_devices.answer(self, path, b, LOG)
+        if method == "DELETE" and q.get("delete_messages") == "true" and path.startswith("/channels/"):
+            # Never include verification input in the mock's request log.
+            if not b:
+                LOG.append(["GROUP_CONFIRM", path, q])
+                return self.out({"code": "SUDO_MODE_REQUIRED", "methods": {"totp": True}}, 403)
+            if b != {"mfa_method": "totp", "mfa_code": "153682"}:
+                return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
+            b = {}
         if method != "GET":
             why = self.headers.get("X-Audit-Log-Reason")
             LOG.append([method, path, {**(b or {}), "!why": unquote(why)} if why else b])
@@ -790,6 +837,12 @@ class H(BaseHTTPRequestHandler):
             return self.out(*a)
         if a := mock_places.rest(method, path, q, b):
             return self.out(*a)
+        if m := re.fullmatch(r"/gifts/([a-z0-9-]+)", path):
+            LOG.append([method, path, q])
+            if m[1] == "missing":
+                return self.out({"code": "UNKNOWN_GIFT_CODE"}, 404)
+            return self.out({"code": m[1], "duration_type": "months", "duration_quantity": "3",
+                             "created_by": USERS[1], "rules": None, "expired": m[1] == "old", "redeemed": m[1] == "used"})
         if path == "/auth/handoff/initiate":
             return self.out({"code": "WXYZ-1234", "poll_secret": "s", "expires_at": ""})
         if path.startswith("/auth/handoff/"):
@@ -822,7 +875,12 @@ class H(BaseHTTPRequestHandler):
         if m := re.fullmatch(r"/channels/(\d+)/call/(ring|stop-ringing)", path):
             c = next(c for c in DMS if c["id"] == m[1])
             states = [v for v in VOICE.values() if v["channel_id"] == m[1]]
-            ringing = [u["id"] for u in c["recipients"]] if m[2] == "ring" else []
+            members = [u["id"] for u in c["recipients"]]
+            targets = b.get("recipients", members if m[2] == "ring" else [ME["id"]])
+            assert all(u in members or u == ME["id"] for u in targets)
+            pending = RINGING.setdefault(m[1], set())
+            (pending.update if m[2] == "ring" else pending.difference_update)(targets)
+            ringing = sorted(pending)
             emit("CALL_CREATE" if ringing else "CALL_UPDATE", {"channel_id": m[1], "message_id": snow(), "region": None, "ringing": ringing, "voice_states": states})
             return self.out(b"", 204)
         if m := re.fullmatch(r"/channels/(\d+)/messages", path):
@@ -830,6 +888,7 @@ class H(BaseHTTPRequestHandler):
             if method == "GET":
                 v = [x for x in msgs if int(x["id"]) < int(q.get("before", 1 << 63))]
                 if "around" in q:
+                    LOG.append([method, path, q])
                     i = next((i for i, x in enumerate(msgs) if x["id"] == q["around"]), 0)
                     v = msgs[max(0, i - 25):i + 25]
                 if "after" in q:
@@ -852,6 +911,16 @@ class H(BaseHTTPRequestHandler):
             if text == "!drop":
                 for s in list(SOCKS.values()):
                     s.close()
+            if text == "!missed":
+                chan = m[1]
+                who = next(c for c in DMS if c["id"] == chan)["recipients"][0]
+                msg = message(chan, who, "", type=3, call={"participants": [who["id"]], "ended_timestamp": None})
+                self.post(msg)
+                def end_call():
+                    msg["call"]["ended_timestamp"] = iso(0)
+                    emit("MESSAGE_UPDATE", {"id": msg["id"], "channel_id": chan, "call": msg["call"]})
+                    emit("CALL_DELETE", {"channel_id": chan})
+                threading.Timer(.5, end_call).start()
             if text == "!callme":
                 who = next(c for c in DMS if c["id"] == m[1])["recipients"][0]
                 call = {"channel_id": m[1], "message_id": snow(), "region": None, "ringing": [ME["id"]]}
@@ -861,6 +930,20 @@ class H(BaseHTTPRequestHandler):
                 c = next(c for g in GUILDS for c in g["channels"] if c["id"] == m[1])
                 c["rate_limit_per_user"] = 6
                 threading.Timer(.2, lambda: emit("CHANNEL_UPDATE", c)).start()
+            if text in ("!paragraph", "!listing"):
+                body = "Start of the notes\n" + "\n".join(f"{n}. {LINES[n % len(LINES)]}" for n in range(1, 41))
+                if text == "!listing":
+                    body = "```py\n# Start of the listing\n" + "\n".join(f"total += {n}" for n in range(1, 41)) + "\n```"
+                threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], body, 0))).start()
+            if text == "!gallery":
+                site = "https://example.org/hike"
+                card = {"type": "rich", "url": site, "title": "North ridge trail", "color": "5377640",
+                        "author": {"name": "Juniper", "url": site + "/guide"}, "provider": {"name": "Trail notes", "url": site + "/notes"},
+                        "fields": [{"name": k, "value": v, "inline": True} for k, v in [("Length", "14 km"), ("Ascent", "480 m"), ("Time", "4 h")]]
+                                  + [{"name": "Conditions", "value": "Snow **above** the tree line."}],
+                        "footer": {"text": "Field notes", "proxy_icon_url": BASE + "/files/owner"}, "timestamp": "2026-03-07T10:20:30Z"}
+                cards = [card] + [{"type": "image", "url": site + "/", "image": pic("ridge" + str(i), 600, 360)} for i in range(4)]
+                threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], "", 0, embeds=cards))).start()
             if text == "!code":
                 blocks = ['rust\n// count them\nfn main() { let n: u32 = 42; println!("{n} ships"); }',
                           "py\ndef add(a, b=1.5):\n    return a + b  # sum", 'json\n{"on": true, "left": 3}']
@@ -885,6 +968,10 @@ class H(BaseHTTPRequestHandler):
                     emit("VOICE_STATE_UPDATE", in_voice(u, m[1], live(m[1])["guild_id"]))
                 part(USERS[2], m[1], True, "2026-01-01T00:00:00Z")
                 part(USERS[3], m[1], False)
+            if text == "!watchme":
+                v = next(v for v in VOICE.values() if v["user_id"] == ME["id"] and v["self_stream"])
+                key = f"{v['guild_id'] or 'dm'}:{v['channel_id']}:{v['connection_id']}"
+                emit("VOICE_STATE_UPDATE", in_voice(USERS[1], v["channel_id"], v["guild_id"], viewer_stream_keys=[key]))
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
@@ -911,9 +998,25 @@ class H(BaseHTTPRequestHandler):
             if text == "!role":
                 role = next(x for g in GUILDS if any(c["id"] == m[1] for c in g["channels"]) for x in g["members"] if x["user"] is ME)["roles"][0]
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], f"<@&{role}> the relay is down again, and this message is long enough that it takes more than one line in a window of this size", mention_roles=[role]))).start()
+            if text == "!both":
+                url = f"{BASE}/files/listing.txt"
+                a = dict(id="45678901234567", filename="listing.txt", url=url, proxy_url=url, size=530, content_type="text/plain")
+                body = "```py\n# Start of code\n" + "pass\n" * 20 + "# End of code\n```"
+                self.post(message(m[1], USERS[1], body, attachments=[a]))
+            if text == "!text-files":
+                for name, data in TEXT_FILES.items():
+                    url = f"{BASE}/files/{name}"
+                    a = dict(id=snow(), filename=name, url=url, proxy_url=url, size=len(data),
+                             content_type="application/octet-stream", flags=8 if "hidden" in name else 0)
+                    self.post(message(m[1], USERS[1], "", attachments=[a]))
             if text == "!movie":
                 clip = dict(pic("test.mp4", 640, 360, "video/mp4"), id=snow(), filename="test.mp4", size=37865)
                 self.post(message(m[1], USERS[1], "Test card", attachments=[clip]))
+            if text == "!long-audio":
+                url = f"{BASE}/files/long.wav"
+                a = dict(id=snow(), filename="long.wav", url=url, proxy_url=url, size=1440044,
+                         content_type="audio/wav", duration="90")
+                self.post(message(m[1], USERS[1], "", attachments=[a]))
             if text == "!audio":
                 import mock_audio
                 for item in mock_audio.messages(BASE, snow, message, m[1], USERS):
@@ -997,19 +1100,35 @@ class H(BaseHTTPRequestHandler):
                 x["edited_timestamp"] = "2026-01-01T00:00:00Z"
                 emit("MESSAGE_UPDATE", x)
             return self.out(x)
-        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)", path):
-            LOG.append([method, path, q])
-            name, _, eid = m[3].partition(":")
-            x = next(x for x in MSGS[m[1]] if x["id"] == m[2])
-            r = next(r for r in x["reactions"] if (r["emoji"]["id"] or "") == eid and r["emoji"]["name"] == name)
-            who = ([ME] if r["me"] else []) + USERS[1:]
-            return self.out(who[:min(r["count"], int(q.get("limit", 25)))])
-        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)/@me", path):
+        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)(/@me)?", path):
             if not any(x["id"] == m[2] for x in MSGS.get(m[1], [])):
                 LOG.append(f"NOT IN THIS CHANNEL {method} {path}")
             name, _, eid = m[3].partition(":")
+            x = next((x for x in MSGS[m[1]] if x["id"] == m[2]), None)
+            if not x:
+                return self.out({"message": "Unknown message"}, 404)
             emoji = {"id": eid or None, "name": name}
-            emit("MESSAGE_REACTION_" + ("ADD" if method == "PUT" else "REMOVE"), {"channel_id": m[1], "message_id": m[2], "user_id": ME["id"], "emoji": emoji})
+            reactions = x["reactions"]
+            r = next((r for r in reactions if r["emoji"]["id"] == emoji["id"] and (eid or r["emoji"]["name"] == name)), None)
+            if not m[4]:
+                LOG.append([method, path, q])
+                # The last reaction can disappear while the tooltip is loading.
+                if r is None:
+                    return self.out([])
+                who = ([ME] if r["me"] else []) + USERS[1:]
+                LOG.append(["REACTORS", path, {"me": r["me"], "count": r["count"]}])
+                return self.out(who[:min(r["count"], int(q.get("limit", 25)))])
+            # Both the gateway and the next GET must see this change.
+            add = method == "PUT"
+            if add != bool(r and r["me"]):
+                if r is None:
+                    r = {"emoji": emoji, "me": False, "count": 0}
+                    reactions.append(r)
+                r["me"] = add
+                r["count"] += 1 if add else -1
+                if not r["count"]:
+                    reactions.remove(r)
+                emit("MESSAGE_REACTION_" + ("ADD" if add else "REMOVE"), {"channel_id": m[1], "message_id": m[2], "user_id": ME["id"], "emoji": emoji})
             return self.out(b"", 204)
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/ack", path):
             READ.setdefault(m[1], {"id": m[1]}).update(last_message_id=m[2], mention_count=0)
@@ -1089,7 +1208,7 @@ class H(BaseHTTPRequestHandler):
         if a := self.bonds(method, path, b):
             return self.out(*a)
         if m := re.fullmatch(r"/guilds/(\d+)/audit-logs", path):
-            LOG.append(["GET", path, q])
+            LOG.append([method, path, q])
             v = [e for e in AUDIT if q.get("action_type") in (None, str(e["action_type"])) and q.get("user_id") in (None, e["user_id"])]
             v = [e for e in v if int(e["id"]) < int(q.get("before", 1 << 63))][:int(q["limit"])]
             return self.out({"audit_log_entries": v, "users": USERS, "webhooks": []})
@@ -1101,6 +1220,27 @@ class H(BaseHTTPRequestHandler):
             else:
                 NOTES.pop(m[1], None)
             emit("USER_NOTE_UPDATE", {"id": m[1], "note": b["note"] or ""})
+            return self.out(b"", 204)
+        if method == "POST" and path == "/users/@me/profile-badges/preview":
+            badges = [("partner", "Partner"), ("custom:81", "Night watch"), ("bug_hunter", "Bug hunter")]
+            return self.out({"own_badges": [{"key": k, "label": label, "hidden": k in MINE["hidden_profile_badges"]} for k, label in badges]})
+        if method == "GET" and path == "/users/@me/connections":
+            LOG.append([method, path, {"remaining": len(LINKED_ACCOUNTS)}])
+            return self.out(LINKED_ACCOUNTS)
+        if path.startswith("/users/@me/connections/"):
+            for account in LINKED_ACCOUNTS:
+                if path == "/users/@me/connections/{type}/{id}".format(**account):
+                    if method == "PATCH":
+                        account.update(b)
+                    elif method == "DELETE":
+                        LINKED_ACCOUNTS.remove(account)
+                    return self.out(b"", 204)
+            return self.out({}, 404)
+        if method == "GET" and path == "/oauth2/@me/authorizations":
+            LOG.append([method, path, {"remaining": len(GRANTS)}])
+            return self.out(GRANTS)
+        if method == "POST" and path == "/oauth2/@me/authorizations/revoke":
+            GRANTS[:] = [g for g in GRANTS if str(g["application"]["id"]) not in b["application_ids"]]
             return self.out(b"", 204)
         if path == "/auth/sessions":
             def seen_on(browser, os, city, ip, days, current=False):
@@ -1119,7 +1259,7 @@ class H(BaseHTTPRequestHandler):
             ids = b.get("channel_ids") or [c["id"] for c in chans]
             v = [x for c in ids for x in MSGS.get(c, []) if b.get("content", "").lower() in x["content"].lower()
                  and ("author_id" not in b or x["author"]["id"] in b["author_id"]) and ("image" not in b.get("has", []) or x["attachments"])]
-            v.sort(key=lambda x: -int(x["id"]))
+            v.sort(key=lambda x: int(x["id"]), reverse=b.get("sort_order") != "asc")
             if opt.first:
                 LOG.append(["RESULT", path, len(v)])
             n = b["page"] * 25
@@ -1251,7 +1391,7 @@ class H(BaseHTTPRequestHandler):
             if meta["archived"] and b.get("archived") is not False:
                 return {"message": "This thread is archived"}, 400
             for k, v in b.items():
-                (meta if k in ("archived", "locked") else t)[k] = v
+                (meta if k in ("archived", "locked", "auto_archive_duration") else t)[k] = v
             meta["archive_timestamp"] = iso()
             emit("THREAD_UPDATE", t)
             return (seen(t),)
@@ -1259,16 +1399,31 @@ class H(BaseHTTPRequestHandler):
 
     def guild_setup(self, method, path, b):
         """A server's own settings and stickers."""
+        if m := re.fullmatch(r"/guilds/(\d+)/self-assignable-roles", path):
+            assert method == "PUT" and len(b["sections"]) <= 10
+            sections = [{**s, "id": s.get("id", str(3100 + i))} for i, s in enumerate(b["sections"])]
+            assert all(1 <= len(s["roles"]) <= 25 for s in sections)
+            SETUP.setdefault(m[1], {})["self_assignable_role_sections"] = sections
+            return (sections,)
         m = re.fullmatch(r"/guilds/(\d+)(/vanity-url|/stickers(?:/(\d+))?)?", path)
         if not m or (method != "GET" and not m[2]):
             if m and method == "PATCH":
-                SETUP.setdefault(m[1], {}).update({k: v for k, v in b.items() if k != "name"})
+                for k, v in b.items():
+                    if k in ("icon", "banner", "splash", "embed_splash") and v:
+                        assert v.startswith("data:image/png;base64,")
+                        v = "picture"
+                    if k != "name":
+                        SETUP.setdefault(m[1], {})[k] = v
             return None
         g = next(g for g in GUILDS if g["id"] == m[1])
         if not m[2]:
             general = next(c["id"] for c in g["channels"] if c["name"] == "general")
-            return ({"id": g["id"], **g["properties"], "system_channel_id": general, "system_channel_flags": 0, "default_message_notifications": 0,
-                     "verification_level": 1, "explicit_content_filter": 0, "features": ["VANITY_URL", "CHANNEL_THREADS"], **SETUP.get(g["id"], {})},)
+            roles = [{"id": "3000", "content": "**News**", "max_roles": None, "required_role_ids": [],
+                      "roles": [{"id": g["roles"][1]["id"], "description": "Hear about station events"}]}] if len(g["roles"]) > 1 else []
+            rules = next((c["id"] for c in g["channels"] if c["name"] == "welcome"), None)
+            return ({"id": g["id"], **g["properties"], "rules_channel_id": rules, "banner": "relay", "system_channel_id": general, "system_channel_flags": 0, "default_message_notifications": 0,
+                     "verification_level": 1, "explicit_content_filter": 0,
+                     "self_assignable_role_sections": roles, **SETUP.get(g["id"], {})},)
         if m[2] == "/vanity-url":
             if method == "PATCH":
                 VANITY[g["id"]] = b["code"]
@@ -1293,6 +1448,14 @@ class H(BaseHTTPRequestHandler):
                  "type": 1, "token": f"s3cr3t-{len(WEBHOOKS)}", "user": ME}
             WEBHOOKS.append(w)
             return w
+        if m := re.fullmatch(r"/channels/(\d+)/followers", path):
+            assert method == "POST"
+            target = b["webhook_channel_id"]
+            assert any(c["id"] == target and c["type"] == 0 for c in G0["channels"])
+            assert any(c["id"] == m[1] and c["type"] == 5 for c in G0["channels"])
+            w = made(target, "Night Relay news")
+            w.update(type=2, token=None)
+            return ({"channel_id": m[1], "webhook_id": w["id"]},)
         if not WEBHOOKS and GUILDS:
             made(next(c["id"] for c in GUILDS[0]["channels"] if c["name"] == "general"), "Trail reports")
         if m := re.fullmatch(r"/(guilds|channels)/(\d+)/webhooks", path):
@@ -1333,6 +1496,8 @@ class H(BaseHTTPRequestHandler):
             c = next((c for g in GUILDS for c in g["channels"] if c["id"] == m[1]), None)
             if not c:
                 return {"message": "Unknown channel"}, 404
+            if method == "GET":
+                return (c,)
             if method == "DELETE":
                 next(g for g in GUILDS if g["id"] == c["guild_id"])["channels"].remove(c)
                 emit("CHANNEL_DELETE", c)
@@ -1393,7 +1558,7 @@ class H(BaseHTTPRequestHandler):
         g = next(g for g in GUILDS if g["id"] == m[1])
         kind, i, rid = m[2], m[3], m[4]
         if not kind:
-            g["properties"].update(b)
+            g["properties"].update({k: SETUP.get(g["id"], {}).get(k, v) for k, v in b.items()})
             emit("GUILD_UPDATE", {"id": g["id"], **g["properties"]})
         elif kind == "invites":
             return (INVITES,)
@@ -1419,6 +1584,8 @@ class H(BaseHTTPRequestHandler):
             MSGS[c["id"]] = []
             emit("CHANNEL_CREATE", c)
         elif kind == "roles":
+            if method == "GET":
+                return (g["roles"],)
             r = next((r for r in g["roles"] if r["id"] == i), None)
             if method == "DELETE":
                 g["roles"].remove(r)
@@ -1430,8 +1597,15 @@ class H(BaseHTTPRequestHandler):
             r.update(b)
             emit("GUILD_ROLE_UPDATE", {"guild_id": g["id"], "role": r})
         elif kind == "emojis":
-            e = next(e for e in g["emojis"] if e["id"] == i)
-            g["emojis"].remove(e) if method == "DELETE" else e.update(b)
+            if method == "GET":
+                return ([{**e, "user": ME} for e in g["emojis"]],)
+            if method == "POST":
+                assert b["image"].startswith("data:image/png;base64,")
+                e = {"id": snow(), "name": b["name"], "animated": False}
+                g["emojis"].append(e)
+            else:
+                e = next(e for e in g["emojis"] if e["id"] == i)
+                g["emojis"].remove(e) if method == "DELETE" else e.update(b)
             emit("GUILD_EMOJIS_UPDATE", {"guild_id": g["id"], "emojis": g["emojis"]})
         elif kind == "members":
             x = next((x for x in g["members"] if x["user"]["id"] == (ME["id"] if i == "@me" else i)), None)
@@ -1566,7 +1740,7 @@ class H(BaseHTTPRequestHandler):
                 if not f["d"].get("flags", 0) & 4:
                     LOG.append("NO THREADS FLAG")
                 self.ignored = f["d"].get("ignored_events", ())
-                heard = [t for t in ("GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD", "GUILD_MEMBER_REMOVE") if t not in self.ignored]
+                heard = [t for t in ("GUILD_AUDIT_LOG_ENTRY_CREATE", "GUILD_BAN_ADD", "GUILD_BAN_REMOVE", "GUILD_MEMBER_ADD") if t not in self.ignored]
                 LOG.append(["HEARS", "/gateway", heard])
                 if not f["d"].get("flags", 0) & 16:
                     LOG.append("NO STAGES FLAG")

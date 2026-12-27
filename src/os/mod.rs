@@ -1,6 +1,21 @@
 //! Everything that depends on the system. Each one offers the same names, so the
 //! rest of nyxr doesn't ask where it runs.
 
+/// Native notification sounds follow Focus and the system volume on macOS.
+pub const SYSTEM_SOUND: bool = cfg!(target_os = "macos");
+
+mod badge;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod bus;
+#[cfg(all(unix, not(target_os = "macos")))]
+mod inline;
+pub mod instance;
+#[cfg(windows)]
+mod registry;
+pub mod startup;
+pub mod tray;
+pub use badge::Badge;
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -20,6 +35,8 @@ mod mac;
 #[cfg(target_os = "macos")]
 mod mac_h264;
 #[cfg(target_os = "macos")]
+pub mod mac_menu;
+#[cfg(target_os = "macos")]
 pub use mac_h264::H264;
 #[cfg(any(target_os = "macos", test))]
 mod rate;
@@ -28,6 +45,9 @@ pub use {
     coreaudio::{devices, Sound},
     mac::*,
 };
+
+#[cfg(any(windows, target_os = "macos", test))]
+pub mod ime;
 
 #[cfg(windows)]
 mod clip;
@@ -43,8 +63,8 @@ mod wasapi;
 mod windows;
 #[cfg(windows)]
 pub use {
-    clip::{copy, paste},
-    com::pick,
+    clip::{copy, copy_picture, paste, private_text},
+    com::{pick, save_as},
     h264::{has_h264, H264},
     screencast::{capture, Picker},
     wasapi::{can_share_sound, devices, screen_sound, Sound},
@@ -85,15 +105,19 @@ pub fn cameras() -> Result<Vec<(String, String)>, String> {
     Err(NO_CAMERA.into())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 mod loopback;
+#[cfg(target_os = "macos")]
+mod mac_sound;
+#[cfg(target_os = "macos")]
+pub use mac_sound::{can_share_sound, ScreenAudio};
 #[cfg(target_os = "linux")]
 mod screen_sound;
 #[cfg(target_os = "linux")]
 pub use screen_sound::screen_sound;
 
 /// Sends 20 ms at a time, 48 kHz interleaved stereo, excluding this process.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn screen_sound(
     _: &std::sync::atomic::AtomicBool,
     _: impl FnMut(&[f32; 1920]) -> Result<(), String>,
@@ -104,7 +128,11 @@ pub fn screen_sound(
 #[cfg(target_os = "linux")]
 mod capture;
 #[cfg(target_os = "linux")]
-pub use capture::capture;
+pub use capture::{capture, reduced_motion, watch_scheme};
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+pub fn reduced_motion() -> Option<bool> {
+    None
+}
 
 /// SAFETY: `T` must be the function pointer type of `name` in the library.
 pub unsafe fn find<T: Copy>(lib: *mut std::ffi::c_void, name: &str) -> Result<T, String> {
@@ -130,6 +158,7 @@ pub use mac_screen::capture;
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn capture(
     _: &std::sync::atomic::AtomicBool,
+    _: &std::sync::Mutex<crate::voice::Quality>,
     _: impl FnMut(Option<Desktop>) -> Result<(), String>,
 ) -> Result<(), String> {
     Err("nyxr can't share a screen on this system yet.".into())
