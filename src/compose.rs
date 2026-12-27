@@ -136,14 +136,17 @@ fn units(s: &str) -> i64 {
     s.encode_utf16().count() as i64
 }
 
-/// From the usual colour through amber to that of danger, as less and less fits.
-fn warmth(left: i64, calm: Color, danger: Color) -> Color {
+/// Themes have a soft colour for danger, which is hard to tell from amber.
+const RED: Color = 0xfff0_4438;
+
+/// From the usual colour through amber to red, as less and less fits.
+fn warmth(left: i64, calm: Color) -> Color {
     const AMBER: Color = 0xffe8_a33d;
     let used = 1.0 - left.clamp(0, NEAR) as f32 / NEAR as f32;
     if used < 0.5 {
         crate::tint::mix(calm, AMBER, used * 2.0)
     } else {
-        crate::tint::mix(AMBER, danger, used * 2.0 - 1.0)
+        crate::tint::mix(AMBER, RED, used * 2.0 - 1.0)
     }
 }
 
@@ -285,8 +288,7 @@ impl App {
         let Some(left) = self.room_shown else { return right };
         let s = left.to_string();
         let w = self.tw(&s, Face::Small);
-        let c = &self.theme.colors;
-        let col = self.theme.readable(warmth(left, c.muted, c.danger));
+        let col = self.theme.readable(warmth(left, self.theme.colors.muted));
         self.txt(cv, &s, right - w, foot.y + foot.h / 2, w + 1, Face::Small, col);
         right - w - self.px(10.0)
     }
@@ -573,7 +575,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{receipt, wait_text, warmth, NEAR};
+    use super::{receipt, wait_text, warmth, NEAR, RED};
 
     #[test]
     fn a_success_status_alone_does_not_confirm_a_send() {
@@ -584,17 +586,17 @@ mod tests {
 
     #[test]
     fn the_count_warms_up_as_less_fits() {
-        let (calm, danger) = (0xff80_80a0, 0xffe0_4050);
-        assert_eq!(warmth(NEAR, calm, danger), calm);
-        assert_eq!((warmth(0, calm, danger), warmth(-293, calm, danger)), (danger, danger));
+        let calm = 0xff80_80a0;
+        assert_eq!(warmth(NEAR, calm), calm);
+        assert_eq!((warmth(0, calm), warmth(-293, calm)), (RED, RED));
         // Always a little redder than bluer than before, without a jump.
         let warm = |left| {
-            let c = warmth(left, calm, danger);
+            let c = warmth(left, calm);
             (c >> 16 & 255) as i32 - (c & 255) as i32
         };
         assert!(warm(400) > warm(500) && warm(300) > warm(400) && warm(250) > warm(300));
         assert!((0..NEAR).all(|n| {
-            let (a, b) = (warmth(n, calm, danger), warmth(n + 1, calm, danger));
+            let (a, b) = (warmth(n, calm), warmth(n + 1, calm));
             [16, 8, 0].iter().all(|s| (a >> s & 255).abs_diff(b >> s & 255) <= 2)
         }));
     }
