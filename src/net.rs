@@ -560,6 +560,7 @@ impl Http {
 
     /// Writes what is at `url` into `to`, without holding it in memory.
     pub fn download(&self, url: &str, to: &mut dyn std::io::Write) -> Res<()> {
+        let url = &escaped(url);
         let rq = self.agent.get(url).config().timeout_global(None);
         let rq = rq.timeout_recv_response(Some(Duration::from_secs(60)));
         let mut rq = rq.timeout_recv_body(Some(Duration::from_secs(3600))).build();
@@ -593,6 +594,7 @@ impl Http {
     }
 
     pub fn media_request(&self, url: &str, range: Option<(usize, usize)>) -> Res<ureq::http::Response<ureq::Body>> {
+        let url = &escaped(url);
         let mut rq = self.agent.get(url);
         if let Some((lo, hi)) = range {
             rq = rq
@@ -653,6 +655,20 @@ fn retry_in(header: Option<&str>, body: &[u8]) -> Option<Duration> {
     let seconds = body.as_ref().and_then(|v| v["retry_after"].as_f64()).filter(|s| *s >= 0.0);
     let secs = seconds.or_else(|| header?.parse().ok()).filter(|s| !s.is_nan()).unwrap_or(2.0);
     (secs <= 30.0).then(|| Duration::from_secs_f64(secs.max(0.2)))
+}
+
+/// An address as it may be sent. Fluxer puts the names of files into theirs as they are,
+/// and then refuses letters such as é or Ж there. What is escaped already stays so.
+fn escaped(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for b in url.bytes() {
+        match b {
+            b'"' | b'<' | b'>' | b'`' | b'{' | b'}' => out += &format!("%{b:02X}"),
+            b'!'..=b'~' => out.push(b as char),
+            _ => out += &format!("%{b:02X}"),
+        }
+    }
+    out
 }
 
 pub fn enc(s: &str) -> String {
@@ -1468,6 +1484,46 @@ mod tests {
     fn reasons_fit_into_a_header() {
         assert_eq!(encoded(" Spam, again: 100% \n"), "Spam, again: 100%25");
         assert_eq!(encoded("a\r\nb é"), "a%0D%0Ab %C3%A9");
+    }
+
+    #[test]
+    fn files_with_any_name_can_be_fetched() {
+        use std::io::{Read, Write};
+        assert_eq!(escaped("https://m/a/Ж é.png?ex=1&hm=a%2Fb"), "https://m/a/%D0%96%20%C3%A9.png?ex=1&hm=a%2Fb");
+        assert_eq!(escaped("https://m/a/\u{1f600}\"<`{}>\r\n"), "https://m/a/%F0%9F%98%80%22%3C%60%7B%7D%3E%0D%0A");
+        let plain = "https://m/a/b_(1)~[2]|'+,;@!$*.png?ex=1&format=webp&width=420";
+        assert_eq!(escaped(plain), plain);
+
+        // Like Fluxer, this only answers to addresses of plain characters.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = buf[..n].split(|b| *b == b'\r').next().unwrap_or_default().to_vec();
+                let status = if line.is_ascii() { "200 OK" } else { "400 Bad Request" };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                let request = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+                let _ = tx.send((String::from_utf8_lossy(&line).into_owned(), request.contains("authorization:")));
+            }
+        });
+        let http = Http { api: format!("{host}/api"), ..Http::empty() };
+        http.set_token("secret");
+        let sent = "/a/%D0%A1%D0%BD%D0%B8%D0%BC%D0%BE%D0%BA.png?ex=1 HTTP/1.1";
+        let mut file = vec![];
+        // The session still goes to the API and nowhere else.
+        for (at, own) in [("", false), ("/api", true)] {
+            let url = format!("{host}{at}/a/Снимок.png?ex=1");
+            assert_eq!(http.media_bytes(&url).as_deref(), Ok(&b"ok"[..]));
+            assert_eq!(http.media_request(&url, Some((0, 1))).map(|r| r.status().as_u16()), Ok(200));
+            http.download(&url, &mut file).unwrap();
+            for _ in 0..3 {
+                assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok((format!("GET {at}{sent}"), own)));
+            }
+        }
+        assert_eq!(file, b"okok");
     }
 
     /// Longer than the 16 MB the library takes by default.
