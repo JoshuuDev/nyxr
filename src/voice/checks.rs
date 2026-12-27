@@ -168,7 +168,8 @@ fn dropping_a_call_releases_its_audio_workers_and_buffers() {
         call.ports(ports);
         drop(call);
     }
-    let until = Instant::now() + Duration::from_secs(2);
+    // Without a device a worker waits for three seconds before it looks again.
+    let until = Instant::now() + Duration::from_secs(8);
     while weak.strong_count() > 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }

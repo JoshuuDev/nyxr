@@ -32,11 +32,11 @@ pub struct Forward {
 }
 
 impl Forward {
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, line: &mut crate::line::Line, text: &str) {
         if self.writing {
             self.comment.insert_string(text, None);
         } else {
-            self.q += &text.replace('\n', " ");
+            line.put(&mut self.q, &text.replace('\n', " "));
             self.sel = 0;
         }
     }
@@ -171,7 +171,7 @@ impl App {
                 }
             }
             _ => {
-                if crate::app::edit_line(&mut f.q, &e) {
+                if self.line.edit(&mut f.q, &e) {
                     f.sel = 0;
                 }
             }

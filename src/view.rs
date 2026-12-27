@@ -480,6 +480,7 @@ impl App {
             self.ime.caret = None;
         }
         self.stop_trying();
+        self.line_anew();
         self.hits.clear();
         self.signs.clear();
         self.haul.spots.clear();
@@ -3109,7 +3110,7 @@ impl App {
     /// Whether the pointer is where text can be selected.
     pub fn over_text(&self) -> bool {
         let (x, y) = self.mouse;
-        self.selecting() || self.on_text() || {
+        self.selecting() || self.on_text() || self.line.r.contains(x, y) || {
             let plain = self.hit(x, y).is_some_and(|h| matches!(h.act, Act::Row));
             plain
                 && self.popup.is_none()
@@ -3433,7 +3434,10 @@ impl App {
     fn popup_view(&mut self, cv: &mut Canvas) {
         let Some(p) = self.popup.take() else { return };
         if let Some(u) = self.under.take() {
+            // Keys go to the window on top.
+            let line = std::mem::take(&mut self.line);
             self.under = Some(Box::new(self.draw_popup(cv, *u)));
+            self.line = line;
         }
         // Everything below stops reacting while a popup is open.
         self.hits.clear();
@@ -4025,31 +4029,6 @@ impl App {
             let top = self.menu_scroll as i32 * (view.h - thumb) / (total - view.h);
             cv.fill(Rect::new(view.right(), view.y + top, self.px(2.0), thumb), c.muted);
         }
-    }
-
-    pub fn field(&mut self, cv: &mut Canvas, r: Rect, q: &str, hint: &str) {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), c.accent, c.input);
-        let x = r.x + self.px(10.0);
-        // Beside the cursor, not under it.
-        let gap = if q.is_empty() { self.px(4.0) } else { 0 };
-        let w = self.txt(
-            cv,
-            if q.is_empty() { hint } else { q },
-            x + gap,
-            r.y + r.h / 2,
-            r.w - self.px(24.0),
-            Face::Ui,
-            if q.is_empty() { c.faint } else { c.bright },
-        );
-        let cx = if q.is_empty() { x } else { x + w + 1 };
-        let cursor = Rect::new(cx, r.y + r.h / 4, self.px(2.0), r.h / 2);
-        #[cfg(any(windows, target_os = "macos", test))]
-        if self.popup.is_some() || self.ime.caret.is_none() {
-            self.ime.caret = Some(cursor);
-        }
-        cv.fill(cursor, c.accent);
     }
 
     /// Keep the selection and any buttons below the results in the window.

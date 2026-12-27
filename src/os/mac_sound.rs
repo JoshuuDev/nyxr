@@ -158,7 +158,10 @@ mod tests {
     #[test]
     fn core_media_stereo_reaches_opus_in_left_right_order() {
         use objc2_core_foundation::CFRetained;
-        use objc2_core_media::CMAudioFormatDescriptionCreate;
+        use objc2_core_media::{
+            kCMBlockBufferAssureMemoryNowFlag, CMAudioFormatDescriptionCreate,
+            CMAudioSampleBufferCreateReadyWithPacketDescriptions, CMBlockBuffer, CMTime,
+        };
         use std::ptr::{null, null_mut};
 
         for planar in [false, true] {
@@ -176,15 +179,7 @@ mod tests {
                 mBitsPerChannel: 32,
                 mReserved: 0,
             };
-            let mut data = if planar { [1f32, 2., -1., -2.] } else { [1f32, -1., 2., -2.] };
-            let mut list = Stereo {
-                count: if planar { 2 } else { 1 },
-                buffers: [0, 2].map(|i| AudioBuffer {
-                    mNumberChannels: if planar { 1 } else { 2 },
-                    mDataByteSize: 2 * bytes,
-                    mData: data[i..].as_mut_ptr().cast(),
-                }),
-            };
+            let data = if planar { [1f32, 2., -1., -2.] } else { [1f32, -1., 2., -2.] };
             // SAFETY: two frames in the declared format, copied before data goes away.
             unsafe {
                 let mut desc = null();
@@ -203,29 +198,32 @@ mod tests {
                 );
                 let desc = CFRetained::from_raw(NonNull::new(desc.cast_mut()).unwrap());
                 let mut raw = null_mut();
-                assert_eq!(
-                    CMSampleBuffer::create(
-                        None,
-                        None,
-                        false,
-                        None,
-                        null_mut(),
-                        Some(&desc),
-                        2,
-                        0,
-                        null(),
-                        0,
-                        null(),
-                        NonNull::from(&mut raw)
-                    ),
-                    0
+                let made = CMBlockBuffer::create_with_memory_block(
+                    None,
+                    null_mut(),
+                    16,
+                    None,
+                    null(),
+                    0,
+                    16,
+                    kCMBlockBufferAssureMemoryNowFlag,
+                    NonNull::from(&mut raw),
                 );
+                assert_eq!(made, 0);
+                let block = CFRetained::from_raw(NonNull::new(raw).unwrap());
+                assert_eq!(CMBlockBuffer::replace_data_bytes(NonNull::from(&data).cast(), &block, 0, 16), 0);
+                let mut raw = null_mut();
+                let made = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+                    None,
+                    &block,
+                    &desc,
+                    2,
+                    CMTime::new(0, 48000),
+                    null(),
+                    NonNull::from(&mut raw),
+                );
+                assert_eq!(made, 0);
                 let sample = CFRetained::from_raw(NonNull::new(raw).unwrap());
-                assert_eq!(
-                    sample.set_data_buffer_from_audio_buffer_list(None, None, 0, NonNull::from(&mut list).cast()),
-                    0
-                );
-                assert_eq!(sample.set_data_ready(), 0);
                 let mut packets = Packets::default();
                 copy(&sample, &mut packets).unwrap();
                 assert_eq!(packets.block()[..6], [1., -1., 2., -2., 0., 0.]);

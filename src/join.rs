@@ -79,8 +79,8 @@ impl Panel {
         }
     }
 
-    pub fn paste(&mut self, s: &str) {
-        self.field().push_str(s);
+    pub fn paste(&mut self, line: &mut crate::line::Line, s: &str) {
+        line.put(self.field(), s);
     }
 }
 
@@ -304,7 +304,13 @@ impl App {
     }
 
     pub fn join_key(&mut self, e: &KeyIn) {
-        let Some(p) = self.panel_mut() else { return };
+        let line = &mut self.line;
+        let Some(p) = (match (&mut self.popup, self.under.as_deref_mut()) {
+            (Some(Popup::Places(p)), _) | (_, Some(Popup::Places(p))) => Some(p),
+            _ => None,
+        }) else {
+            return;
+        };
         if e.k == K::Enter {
             return match p.tab {
                 Tab::Join => self.preview_invite(),
@@ -312,7 +318,7 @@ impl App {
                 Tab::Discover => self.browse(false),
             };
         }
-        if crate::app::edit_line(p.field(), e) {
+        if line.edit(p.field(), e) {
             p.error = None;
             self.all();
         }

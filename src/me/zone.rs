@@ -159,7 +159,7 @@ impl App {
                 if let Some(name) = matches(q).next() {
                     self.edit_zone(Action::Pick(name));
                 }
-            } else if edit_line(q, e) {
+            } else if self.line.edit(q, e) {
                 p.scroll = 0.0;
             }
             self.all();

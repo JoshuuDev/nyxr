@@ -306,13 +306,10 @@ impl App {
                 req("PUT", format!("/channels/{}/permissions/{g}", c.id), b, done).overwrite(c, g)
             };
             v.push(if deny & 1 << admin::SEND != 0 {
-                (
-                    "Let everyone write again".into(),
-                    Act::Do(Box::new(put(allow, deny & !shut, "Everyone can write again."))),
-                )
+                ("Unlock channel".into(), Act::Do(Box::new(put(allow, deny & !shut, "Everyone can write again."))))
             } else {
                 let r = put(allow & !shut, deny | shut, "Only roles that are allowed to can write now.");
-                ("Stop everyone from writing".into(), sure(format!("Close {}{} for writing", c.mark(), c.name), r))
+                ("Lock channel".into(), sure(format!("Lock {}{}, so members can only read", c.mark(), c.name), r))
             });
         }
         v
@@ -454,8 +451,8 @@ impl App {
                 c.deed = c.can[(i + if e.shift { n - 1 } else { 1 }) % n];
             }
             _ => {
-                edit_line(&mut c.why, e);
-                self.case_paste("");
+                self.line.edit(&mut c.why, e);
+                c.why = c.why.chars().take(LONGEST).collect();
             }
         }
         self.all();
@@ -463,7 +460,8 @@ impl App {
 
     pub fn case_paste(&mut self, s: &str) {
         if let Some(Popup::Case(c)) = &mut self.popup {
-            c.why = (c.why.clone() + s).chars().take(LONGEST).collect();
+            self.line.put(&mut c.why, s);
+            c.why = c.why.chars().take(LONGEST).collect();
         }
     }
 
@@ -1038,7 +1036,7 @@ impl App {
     /// Something was typed into the search field of a settings page.
     pub fn admin_key(&mut self, e: &KeyIn) {
         let Some(Popup::Admin(a)) = &mut self.popup else { return };
-        if !a.page.searches() || !edit_line(&mut a.q, e) {
+        if !a.page.searches() || !self.line.edit(&mut a.q, e) {
             return;
         }
         self.admin_typed();

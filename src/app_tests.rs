@@ -2687,3 +2687,77 @@ fn inline_reply_uses_the_notified_message_and_leaves_the_composer_alone() {
     assert_eq!(d.a.chan, GENERAL);
     assert_eq!(d.a.ed_string(), "Draft in general");
 }
+
+#[test]
+fn the_picker_field_selects_like_a_text_box_and_leaves_the_arrows_to_the_grid() {
+    let mut d = desk();
+    d.a.popup = Some(Popup::Picker { tab: Tab::Emoji, q: String::new(), react: None, scroll: 0.0 });
+    d.paint();
+    d.a.typed("cat memes");
+    d.paint();
+    let ctrl = |t: &str| KeyIn { k: K::Char, text: t.into(), ctrl: true, shift: false, alt: false };
+    let q = |d: &Desk| match &d.a.popup {
+        Some(Popup::Picker { q, .. }) => q.clone(),
+        _ => panic!("the picker is gone"),
+    };
+    let r = d.a.line.r;
+    let mid = r.y + r.h / 2;
+    // Two presses take a word, three all of it.
+    d.a.mouse = (r.x + d.a.px(16.0), mid);
+    for said in ["selected \"\"", "selected \"cat\"", "selected \"cat memes\""] {
+        d.a.down();
+        d.a.up();
+        d.paint();
+        assert!(d.a.line_words().ends_with(said), "{}", d.a.line_words());
+    }
+    d.a.typed("dog");
+    d.paint();
+    assert_eq!(q(&d), "dog");
+    // By dragging from one end to beyond the other.
+    d.a.mouse = (r.x + d.a.px(10.0), mid);
+    d.a.clicked = None;
+    d.a.down();
+    d.a.mouse = (r.right() + 50, mid + 90);
+    d.a.pull();
+    d.a.up();
+    d.paint();
+    assert_eq!(d.a.line_words(), "\"dog\" at 3, selected \"dog\"");
+    d.press_key(K::Left, false);
+    d.a.typed("a ");
+    d.paint();
+    assert_eq!(q(&d), "a dog");
+    d.a.key(ctrl("a"));
+    d.a.pasted("one\ntwo");
+    d.paint();
+    assert_eq!((q(&d), d.a.line_words()), ("one two".into(), "\"one two\" at 7, selected \"\"".into()));
+    d.a.key(ctrl("a"));
+    d.a.key(ctrl("x"));
+    d.paint();
+    assert_eq!(q(&d), "");
+    // With nothing to its right, the arrow goes on to the results.
+    d.a.typed("a");
+    d.paint();
+    assert!(!d.a.line_key(&KeyIn { k: K::Right, text: String::new(), ctrl: false, shift: false, alt: false }));
+}
+
+#[test]
+fn a_long_search_scrolls_with_its_cursor_and_a_window_on_top_has_its_own() {
+    let mut d = desk();
+    d.a.popup = Some(Popup::Picker { tab: Tab::Emoji, q: "many words ".repeat(20), react: None, scroll: 0.0 });
+    d.paint();
+    let whole = d.px.clone();
+    d.press_key(K::Home, false);
+    assert!(d.a.line_words().contains("at 0,") && d.px != whole);
+    d.press_key(K::End, false);
+    assert!(d.a.line_words().contains("at 220,") && d.px == whole);
+    // A place the pointer is over, not one that was there before it scrolled.
+    d.a.mouse = (d.a.line.r.x + d.a.px(12.0), d.a.line.r.y + 5);
+    d.a.down();
+    d.a.up();
+    d.paint();
+    let at: usize = d.a.line_words().split(" at ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    assert!((100..220).contains(&at), "{at}");
+    d.a.over(Popup::Menu { x: 9, y: 9, items: vec![("Copy".into(), Act::Close)] });
+    d.paint();
+    assert_eq!(d.a.line_words(), "no field");
+}
