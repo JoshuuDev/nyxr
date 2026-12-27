@@ -27,6 +27,7 @@ mod blocks;
 pub mod display;
 mod edges;
 mod embeds;
+pub mod found;
 mod long;
 mod menu;
 mod sidebar;
@@ -118,9 +119,11 @@ pub struct Cache {
     pub expanded: HashSet<Id>,
     /// A message to centre, or place at a remembered height.
     pub jump: Option<(Id, Option<i32>)>,
-    /// Search results, laid out for this width, and pinned messages.
-    found: (Vec<TextBlock>, i32),
-    pinned: (Vec<TextBlock>, i32),
+    /// Messages that were found, laid out for a width, and how tall those out of sight are.
+    cards: HashMap<(Id, i32), found::Card>,
+    tall: HashMap<(Id, i32), i32>,
+    /// Long ones that are shown whole.
+    whole: HashSet<Id>,
     day: i64,
     /// Only messages containing relative times need another layout on a timer.
     changes: HashMap<Id, i64>,
@@ -131,11 +134,14 @@ impl Cache {
         self.lays.clear();
         self.changes.clear();
         self.heights.clear();
-        self.forget_found();
+        self.cards.clear();
+        self.tall.clear();
     }
+    /// Other messages are looked for, or none.
     pub fn forget_found(&mut self) {
-        self.found.0.clear();
-        self.pinned.0.clear();
+        self.cards.clear();
+        self.tall.clear();
+        self.whole.clear();
     }
     /// "today" is part of what is laid out. Says whether it is another day.
     pub fn turn(&mut self, day: i64) -> bool {
@@ -149,6 +155,13 @@ impl Cache {
         self.lays.remove(&id);
         self.changes.remove(&id);
         self.heights.remove(&id);
+        self.forget_card(id);
+    }
+
+    /// The same, only for where it is listed as something that was found.
+    fn forget_card(&mut self, id: Id) {
+        self.cards.retain(|k, _| k.0 != id);
+        self.tall.retain(|k, _| k.0 != id);
     }
 }
 
@@ -564,6 +577,7 @@ impl App {
         self.imgs.evict();
         let frame = self.imgs.frame;
         self.lay.lays.retain(|_, l| l.2 + 1 >= frame);
+        self.lay.cards.retain(|_, l| l.used + 1 >= frame);
     }
 
     fn toast_view(&mut self, cv: &mut Canvas) {
@@ -1984,10 +1998,17 @@ impl App {
         }
     }
 
+    /// What a right click on something in a message opens. `msg` is 0 outside of messages.
+    pub fn menu_of(&self, msg: Id) -> Option<Act> {
+        self.listed.clone().or((msg != 0).then_some(Act::MsgMenu(msg)))
+    }
+
     /// Draws laid out parts at an offset. `msg` is 0 outside of messages.
     fn parts_view(&mut self, cv: &mut Canvas, parts: &[Part], at: (i32, i32), area: Rect, msg: Id, guild: Id) {
         let c = self.theme.colors.clone();
-        let alt = (msg != 0).then_some(Act::MsgMenu(msg));
+        let alt = self.menu_of(msg);
+        // In a list of what was found nothing is selected.
+        let text = msg != 0 && self.listed.is_none();
         for (n, p) in parts.iter().enumerate() {
             let pr = Rect::new(at.0 + p.r.x, at.1 + p.r.y, p.r.w, p.r.h);
             match &p.k {
@@ -2051,7 +2072,7 @@ impl App {
                 Pk::Gift(code) => self.gift_card(cv, pr, code, area),
                 Pk::Text(b, col) | Pk::Cell(b, col, _) => {
                     let mut sel = Vec::new();
-                    if msg != 0 {
+                    if text {
                         self.texts.push((pr, msg, n));
                         sel = self.selected_boxes(b, msg, n);
                     }
@@ -2134,7 +2155,7 @@ impl App {
             if let Some(a) = act {
                 let alt = match a {
                     Act::Profile(u) => Some(Act::PersonMenu(u)),
-                    _ => (msg != 0).then_some(Act::MsgMenu(msg)),
+                    _ => self.menu_of(msg),
                 };
                 self.hits.push(Hit { r: sr.intersect(&area), act: a, alt });
             }
@@ -2343,7 +2364,7 @@ impl App {
             _ => c.muted,
         };
         self.sign(cv, if saved { Sign::Unsave } else { Sign::Save }, r, Face::Ui, col);
-        let alt = (msg != 0).then_some(Act::MsgMenu(msg));
+        let alt = self.menu_of(msg);
         self.hits.push(Hit { r: r.intersect(&area), act: Act::Star(Box::new(k.clone())), alt });
     }
 
@@ -2877,6 +2898,24 @@ impl App {
                 y += h;
             }
         }
+        y = self.inside(&mut out, m, (x, body_x), y, w, guild);
+        Lay { h: y.max(least), parts: out }
+    }
+
+    /// Lays out all that is in a message, below who wrote it. Its text begins at `first`,
+    /// everything else at `x`. Gives the y below it.
+    #[allow(clippy::too_many_arguments)]
+    fn inside(
+        &mut self,
+        out: &mut Vec<Part>,
+        m: &Message,
+        (x, first): (i32, i32),
+        mut y: i32,
+        w: i32,
+        guild: Id,
+    ) -> i32 {
+        let t = self.theme.clone();
+        let c = &t.colors;
         let tail = m.edited_timestamp.as_deref().map(|s| Run {
             text: " (edited)".into(),
             st: 0,
@@ -2889,8 +2928,8 @@ impl App {
             attachments: m.attachments.clone(),
             stickers: m.stickers.clone(),
         };
-        y = self.body(&mut out, &own, m.id, body_x, y, w - (body_x - x), guild, tail, Some((m.channel_id, m.id)));
-        y = self.poll_parts(&mut out, m, x, y, w);
+        y = self.body(out, &own, m.id, first, y, w - (first - x), guild, tail, Some((m.channel_id, m.id)));
+        y = self.poll_parts(out, m, x, y, w);
         for code in self.invite_codes(m) {
             let r = Rect::new(x, y + self.px(2.0), w.min(self.px(420.0)), self.invite_height());
             out.push(Part { r, k: Pk::Invite(code), act: None });
@@ -2920,7 +2959,7 @@ impl App {
             out.push(Part { r, k: Pk::Label(label, Face::Small, c.muted), act });
             let start = r.bottom();
             let dx = self.px(12.0);
-            y = self.body(&mut out, s, m.id, x + dx, start, w - dx, guild, None, None);
+            y = self.body(out, s, m.id, x + dx, start, w - dx, guild, None, None);
             out.push(Part {
                 r: Rect::new(x, start, self.px(3.0), y - start),
                 k: Pk::Box(c.border, c.border, 0),
@@ -2984,7 +3023,7 @@ impl App {
             out.push(Part { r: sr, k: Pk::Label(sub, Face::Small, c.muted), act: None });
             y += h + self.px(4.0);
         }
-        Lay { h: y.max(least), parts: out }
+        y
     }
 
     // ---- popups ----
@@ -3304,8 +3343,9 @@ impl App {
         let col = if s.error.is_some() { c.danger } else { c.muted };
         self.txt(cv, note, view.x + pad, view.y + self.px(22.0), view.w - 2 * pad, Face::Small, col);
         if !s.hits.is_empty() {
-            let hs = self.lay_hits(&s, view.w);
-            self.hits_view(cv, &mut s, view, &hs);
+            let style = self.found_style(false);
+            let hs = self.cards(&s.hits, view.w - 2 * pad, style);
+            self.hits_view(cv, &mut s, view, &hs, style);
         }
         self.search = Some(s);
         Rect { h: top - f.y, ..f }
@@ -3320,8 +3360,8 @@ impl App {
         let w = self.px(400.0).min(right - 2 * gap);
         let top = self.px(48.0) + edge + gap;
         let head = self.px(40.0);
-        std::mem::swap(&mut self.lay.found, &mut self.lay.pinned);
-        let hs = self.lay_hits(s, w - 2 * edge);
+        let style = self.found_style(true);
+        let hs = self.cards(&s.hits, w - 2 * edge - 2 * self.px(12.0), style);
         let all = if hs.is_empty() && !s.has_more() { self.px(34.0) } else { self.hits_height(s, &hs) + gap };
         let h = (head + all + edge).min(self.size.1 * 7 / 10);
         let r = Rect::new(right - gap - w, top, w, h);
@@ -3337,62 +3377,27 @@ impl App {
             };
             self.txt(cv, note, x, view.y + self.px(12.0), tw, Face::Small, col);
         } else {
-            self.hits_view(cv, s, view, &hs);
+            self.hits_view(cv, s, view, &hs, style);
         }
-        std::mem::swap(&mut self.lay.found, &mut self.lay.pinned);
     }
 
-    /// Lays out messages that were found for a list `width` wide. Gives their heights.
-    fn lay_hits(&mut self, s: &Search, width: i32) -> Vec<i32> {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let pad = self.px(12.0);
-        let w = width - 2 * pad;
-        let guild = self.guild_of(self.chan);
-        if self.lay.found.1 != w {
-            self.lay.found = (vec![], w);
-        }
-        let size = t.fonts.size * self.scale * self.cfg.size(Sz::Text);
-        for m in &s.hits[self.lay.found.0.len().min(s.hits.len())..] {
-            let said = crate::polls::brief(m)
-                .unwrap_or_else(|| text::plain(&self.cfg.display, m.displayed(), &|s| self.d.mention(s, guild).0));
-            let mut body = self.veil(&said).into_owned();
-            if body.trim().is_empty() {
-                body = match (m.attachments.first(), m.embeds.first()) {
-                    (Some(a), _) => a.filename.clone(),
-                    (_, Some(e)) if !e.title.is_empty() => e.title.clone(),
-                    _ if !m.stickers.is_empty() => "Sticker".into(),
-                    _ => "Preview".into(),
-                };
-            }
-            let body: String = body.chars().take(300).collect();
-            let runs = [Run { text: body, st: 0, span: None }];
-            let b = self.rich(&runs, size, c.text, w - 2 * pad, guild, false);
-            self.lay.found.0.push(b);
-        }
-        let head = self.px(26.0);
-        let most = (size * 1.5 * 4.0) as i32;
-        let gap = self.px(8.0);
-        self.lay.found.0.iter().map(|b| head + b.h.min(most) + 2 * gap).collect()
+    /// How they are listed. All pins are from one channel, and so is a private conversation.
+    fn found_style(&self, pins: bool) -> found::Style {
+        found::Style { places: !pins && self.guild_of(self.chan) != 0, hides: true }
     }
 
-    fn hits_height(&self, s: &Search, hs: &[i32]) -> i32 {
-        let more = s.has_more();
-        let line = self.px(30.0);
-        line + hs.iter().sum::<i32>() + self.px(8.0) * hs.len() as i32 + if more { self.px(44.0) } else { 0 }
+    fn hits_height(&self, s: &Search, hs: &[(i32, i32)]) -> i32 {
+        self.px(30.0) + self.cards_high(hs) + if s.has_more() { self.px(44.0) } else { 0 }
     }
 
-    /// Draws them, `hs` being how tall they are.
-    fn hits_view(&mut self, cv: &mut Canvas, s: &mut Search, view: Rect, hs: &[i32]) {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let (pad, head, gap, line) = (self.px(12.0), self.px(26.0), self.px(8.0), self.px(30.0));
+    /// Draws a list of messages below how many there are. `hs` is what `cards` gave.
+    fn hits_view(&mut self, cv: &mut Canvas, s: &mut Search, view: Rect, hs: &[(i32, i32)], style: found::Style) {
+        let c = self.theme.colors.clone();
+        let (pad, line) = (self.px(12.0), self.px(30.0));
         let (x, w) = (view.x + pad, view.w - 2 * pad);
-        let guild = self.guild_of(self.chan);
-        let more = s.has_more();
         let all = self.hits_height(s, hs);
         s.scroll = s.scroll.min((all - view.h).max(0) as f32);
-        let mut y = view.y - s.scroll as i32;
+        let y = view.y - s.scroll as i32;
         let old = cv.push_clip(view);
         let count = if s.before.is_some() {
             format!("{} loaded", s.hits.len())
@@ -3402,36 +3407,9 @@ impl App {
             format!("{} messages", s.total.max(s.hits.len() as u32))
         };
         self.txt(cv, &count, x, y + line / 2, w, Face::Small, c.muted);
-        y += line;
-        let blocks = std::mem::take(&mut self.lay.found.0);
-        for ((m, b), h) in s.hits.iter().zip(&blocks).zip(hs) {
-            let r = Rect::new(x, y, w, *h);
-            y += h + gap;
-            let seen = r.intersect(&view);
-            if seen.empty() {
-                continue;
-            }
-            let hot = self.hot(&seen);
-            let edge = if hot { c.accent } else { c.border };
-            cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), edge, c.raised);
-            let cy = r.y + gap + self.px(8.0);
-            let col =
-                self.d.guild(guild).and_then(|g| g.color_of(m.author.id)).map(|r| t.readable(r)).unwrap_or(c.bright);
-            let name = if m.webhook_id == 0 { self.d.user_name(m.author.id, guild) } else { m.author.display().into() };
-            let nw = self.txt(cv, &name, r.x + pad, cy, w / 2, Face::Name, col);
-            let when = self.cfg.display.when(unix_secs(m.id));
-            let place = if guild == 0 { when } else { format!("#{}  {when}", self.d.chan_name(m.channel_id)) };
-            let px = r.x + pad + nw + gap;
-            self.txt(cv, &place, px, cy, r.right() - px - gap, Face::Small, c.muted);
-            let body = Rect::new(r.x + pad, r.y + head + gap, w - 2 * pad, h - head - 2 * gap);
-            let inner = cv.push_clip(body);
-            self.fonts.draw(cv, &b.buf, body.x, body.y, c.text, &|_| true);
-            cv.clip = inner;
-            self.on(seen, Act::Goto(m.channel_id, m.id));
-        }
-        self.lay.found.0 = blocks;
-        if more {
-            let r = Rect::new(x, y + self.px(4.0), w, self.px(34.0));
+        self.cards_view(cv, &s.hits, hs, Rect::new(x, y + line, w, 0), view, style);
+        if s.has_more() {
+            let r = Rect::new(x, y + line + self.cards_high(hs) + self.px(4.0), w, self.px(34.0));
             if s.busy {
                 self.centre(cv, "Loading", r, Face::Ui, c.muted);
             } else if !r.intersect(&view).empty() {

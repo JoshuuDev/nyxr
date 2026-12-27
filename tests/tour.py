@@ -182,6 +182,9 @@ EXPECT = {
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
                   r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
+    # What was found works where it stands: a reaction goes to its own channel, which isn't open.
+    "found": [r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "http://\S+/channels/\d+/\d+/\d+"',
+              r'log where still: general', r'log where next: (?!general)', r'log audio plays: \d+ / 6', r'DELETE /channels/\d+/messages/\d+ '],
     "finding": [r'log down: 2\d\d messages, scroll 0, ', r'POST /search/messages .*"author_id": \["1001"\].*"content": "the"', r'"page": 2',
                 r'WS 14 .*"member_list_channels": \{"\d+": \[\[0, 99\], \[100, 199\]\]', r'WS 14 .*"member_list_channels": \{"\d+": \[\]\}'],
     "composing": [r'log where draft: general', r'log composer draft: "unfinished"',

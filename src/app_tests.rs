@@ -1231,6 +1231,99 @@ fn found_messages_follow_edits_and_deletions() {
 }
 
 #[test]
+fn a_reaction_counts_wherever_the_message_is_on_show() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    // One is from the open channel, the other isn't.
+    let hits = vec![msg(990, GENERAL, MIRA), msg(700, RANDOM, MIRA)];
+    d.a.search = Some(Search { hits, total: 2, ..Default::default() });
+    d.a.popup = Some(Popup::Pins(Search { hits: vec![msg(990, GENERAL, MIRA)], total: 1, ..Default::default() }));
+    // The pins are still there below a picture.
+    d.a.act(Act::Zoom(Default::default()));
+    assert!(matches!(d.a.under.as_deref(), Some(Popup::Pins(_))));
+    let thumb = || Emoji { name: "👍".into(), ..Default::default() };
+    let count = |m: &Message| m.reactions.iter().map(|r| r.count).sum::<u32>();
+    let all = |d: &Desk| {
+        let Some(Popup::Pins(p)) = d.a.under.as_deref() else { panic!("the pins went away") };
+        let s = d.a.search.as_ref().unwrap();
+        let log = d.a.logs[&GENERAL].msgs.iter().find(|m| m.id == 990).unwrap();
+        [count(log), count(&s.hits[0]), count(&p.hits[0]), count(&s.hits[1])]
+    };
+    d.a.act(Act::React(990, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 0]);
+    d.a.act(Act::React(700, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 1]);
+    assert_eq!(d.a.shown(700).map(|m| m.channel_id), Some(RANDOM));
+    // Again takes it back.
+    d.a.act(Act::React(700, thumb()));
+    assert_eq!(all(&d), [1, 1, 1, 0]);
+    d.on(Ev::ReactionsCleared { channel: GENERAL, message: 990, emoji: None });
+    assert_eq!(all(&d), [0; 4]);
+}
+
+#[test]
+fn what_was_found_stands_below_its_channel_and_works() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let with = |mut m: Message, text: &str| {
+        m.content = text.into();
+        m
+    };
+    let long = vec!["line"; 60].join("\n");
+    let hits = vec![
+        with(msg(995, GENERAL, MIRA), "see <#101> and https://example.org/a"),
+        msg(994, GENERAL, MIRA),
+        with(msg(700, RANDOM, MIRA), &long),
+        msg(993, GENERAL, MIRA),
+    ];
+    d.a.search = Some(Search { hits, total: 4, done: Some("x".into()), ..Default::default() });
+    d.a.resize(1100, 1400, 1.0);
+    d.paint();
+    let right = d.a.area_right;
+    let there = |d: &Desk, f: fn(&Act) -> bool| -> Vec<Rect> {
+        let mut v: Vec<Rect> =
+            d.a.hits.iter().filter(|h| right.contains(h.r.x, h.r.y) && f(&h.act)).map(|h| h.r).collect();
+        v.sort_by_key(|r| r.y);
+        v
+    };
+    // Three channels: the second message goes on in the first one.
+    let names = there(&d, |a| matches!(a, Act::Open(GENERAL | RANDOM)));
+    let cards = there(&d, |a| matches!(a, Act::Goto(..)));
+    assert_eq!(cards.len(), 4);
+    let inside = |r: &Rect| cards.iter().any(|c| c.contains(r.x, r.y));
+    assert_eq!(names.iter().filter(|r| !inside(r)).count(), 3);
+    // What is in a message does its own thing, and lies on top of the way to it.
+    assert_eq!(names.iter().filter(|r| inside(r)).count(), 1);
+    let link = there(&d, |a| matches!(a, Act::Url(u) if u == "https://example.org/a"))[0];
+    assert!(matches!(d.a.hit(link.x + 2, link.y + 2).unwrap().act, Act::Url(_)));
+    assert!(d.a.hits.iter().filter(|h| inside(&h.r)).all(|h| !matches!(h.alt, Some(Act::MsgMenu(_)))));
+    // A long one is cut off until it is asked for.
+    let more = there(&d, |a| matches!(a, Act::Found(_)));
+    assert_eq!(more.len(), 1);
+    assert!(cards[2].h < 500);
+    d.a.act(Act::Found(crate::view::found::Do::Whole(700)));
+    d.paint();
+    assert!(there(&d, |a| matches!(a, Act::Found(_))).is_empty());
+    assert!(there(&d, |a| matches!(a, Act::Goto(..)))[2].h > 700);
+}
+
+#[test]
+fn what_blocked_people_wrote_is_found_but_hidden() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": "2", "type": 2})))));
+    d.a.search =
+        Some(Search { hits: vec![msg(995, RANDOM, MIRA)], total: 1, done: Some("x".into()), ..Default::default() });
+    d.paint();
+    let right = d.a.area_right;
+    let hides = |d: &Desk| d.a.hits.iter().any(|h| right.contains(h.r.x, h.r.y) && matches!(h.act, Act::Spoiler(995)));
+    assert!(hides(&d));
+    d.a.act(Act::Spoiler(995));
+    d.paint();
+    assert!(!hides(&d));
+}
+
+#[test]
 fn an_edit_brings_along_who_it_names() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);

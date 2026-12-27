@@ -1022,6 +1022,8 @@ class H(BaseHTTPRequestHandler):
                 emit("MESSAGE_UPDATE", x)
             return self.out(x)
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)(/@me)?", path):
+            if not any(x["id"] == m[2] for x in MSGS.get(m[1], [])):
+                LOG.append(f"NOT IN THIS CHANNEL {method} {path}")
             name, _, eid = m[3].partition(":")
             x = next((x for x in MSGS[m[1]] if x["id"] == m[2]), None)
             if not x:

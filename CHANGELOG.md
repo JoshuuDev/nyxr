@@ -4,6 +4,12 @@
 
 **New**
 
+- Search results and pinned messages show all that is in them: pictures, videos, sound,
+  files, link previews and reactions. Links, names, channels and reactions in them can be
+  clicked as in the chat, and a click anywhere else still goes to the message. Results
+  stand below the name of their channel, which is only said again when it changes.
+  Right-click one to react to it, copy it or delete it without leaving the list. Long
+  ones open up on a click.
 - Voice channels have a speaker before their name in the channel list.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
