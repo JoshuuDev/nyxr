@@ -14,7 +14,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 EXPECT = {
     "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
                 r'log composer second: "" reply false edit false files 0', r'log composer first: "First draft"',
-                r'log where restored: general', r'log composer restart: "First draft"'],
+                r'log where away: off-topic', r'log where restored: general', r'log composer restart: "First draft"'],
     "gifts": [r"GET /gifts/free ", r"GET /gifts/used ", r"GET /gifts/old ", r"GET /gifts/missing ",
               r"opened https://gifts.example/free"],
     "copying": [r'copied "def add\(a, b\):\\n    return a \+ b"', r'copied "Remember this\\ndef add',

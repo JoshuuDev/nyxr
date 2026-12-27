@@ -3,6 +3,7 @@
 use crate::app::{Act, App, Config, KeyIn, Screen, K};
 use crate::net::{Http, Net, Tx};
 use ring::digest::{digest, SHA256};
+use std::io;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
@@ -123,7 +124,7 @@ pub fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut file = crate::os::private_file(&tmp)?;
     let saved = (|| {
         file.write_all(data)?;
-        if path.file_name().is_some_and(|s| s == "session") {
+        if path.file_name().is_some_and(|s| s == "session" || s == "places.toml") {
             file.sync_all()?;
         }
         drop(file);
@@ -175,7 +176,7 @@ impl Http {
 /// A hand-edited installation may once have put a different server's token
 /// in the old file. Keep that file, but don't try it against either server.
 fn set_aside(root: &Path) -> std::io::Result<()> {
-    use std::{fs, io};
+    use std::fs;
     let path = root.join("session");
     let text = match fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -195,6 +196,128 @@ fn set_aside(root: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// These settings refer to IDs or moderation history on one instance.
+fn take_places(t: &mut toml::Table) -> toml::Table {
+    [
+        "follow_zone",
+        "last_channel",
+        "been",
+        "collapsed",
+        "mod_hidden",
+        "volumes",
+        "local_mutes",
+        "reasons",
+        "folders",
+        "tab_account",
+        "channel_tabs",
+    ]
+    .into_iter()
+    .filter_map(|k| Some((k.to_owned(), t.remove(k)?)))
+    .collect()
+}
+
+fn settings(path: &Path) -> io::Result<Option<toml::Table>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => text.parse().map(Some).map_err(|_| io::ErrorKind::InvalidData.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn places(root: &Path, server: &str) -> PathBuf {
+    dir(root.to_owned(), server).join("places.toml")
+}
+
+fn read_places(root: &Path, server: &str) -> io::Result<Option<toml::Table>> {
+    let Some(mut t) = settings(&places(root, server))? else { return Ok(None) };
+    if t.get("state_for").and_then(|v| v.as_str()) != Some(server) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    // A server's preferences can never change the selected instance or HTTP consent.
+    Ok(Some(take_places(&mut t)))
+}
+
+fn save_places(root: &Path, server: &str, mut t: toml::Table) -> io::Result<()> {
+    t.insert("state_for".into(), server.into());
+    write(&places(root, server), t.to_string().as_bytes())
+}
+
+impl Config {
+    pub fn load() -> Self {
+        Self::load_in(&crate::config_dir())
+    }
+
+    fn load_in(root: &Path) -> Self {
+        let file = settings(&root.join("config.toml"));
+        let mut failed = file.is_err();
+        let mut t = file.ok().flatten().unwrap_or_default();
+        let legacy = take_places(&mut t);
+        let owner = t.get("state_for").and_then(|v| v.as_str()).unwrap_or(HOME);
+        let raw = t.get("instance").and_then(|v| v.as_str()).unwrap_or(HOME);
+        let server = origin(raw).unwrap_or_else(|_| raw.into());
+        // A hand-edited instance may differ from the owner of the old settings.
+        // Preserve those before any future save replaces the shared file.
+        if owner != server && !legacy.is_empty() {
+            failed |= match read_places(root, owner) {
+                Ok(None) => save_places(root, owner, legacy.clone()).is_err(),
+                Ok(Some(_)) => false,
+                Err(_) => true,
+            };
+        }
+        let local = match read_places(root, &server) {
+            Ok(Some(saved)) => saved,
+            Ok(None) if owner == server => legacy,
+            Ok(None) => toml::Table::new(),
+            Err(_) => {
+                failed = true;
+                toml::Table::new()
+            }
+        };
+        t.extend(local);
+        let mut cfg = Self::from_table(t);
+        cfg.settings_unreadable = failed;
+        cfg
+    }
+
+    /// Keep the previous config intact until its local settings are safe.
+    fn split_settings(&self, root: &Path) -> io::Result<toml::Table> {
+        if self.settings_unreadable {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut t = self.table();
+        save_places(root, &self.instance, take_places(&mut t))?;
+        Ok(t)
+    }
+
+    fn save_in(&self, root: &Path) -> io::Result<()> {
+        let t = self.split_settings(root)?;
+        write(&root.join("config.toml"), t.to_string().as_bytes())
+    }
+
+    pub fn save(&self) {
+        let _ = self.save_in(&crate::config_dir());
+    }
+
+    fn select(&mut self, root: &Path, server: &str) -> io::Result<()> {
+        let plain = server.starts_with("http://");
+        if self.instance == server && self.allow_http == plain {
+            return Ok(());
+        }
+        let mut t = self.split_settings(root)?;
+        let local = read_places(root, server)?.unwrap_or_default();
+        t.insert("instance".into(), server.into());
+        if plain {
+            t.insert("allow_http".into(), server.into());
+        } else {
+            t.remove("allow_http");
+        }
+        write(&root.join("config.toml"), t.to_string().as_bytes())?;
+        t.extend(local);
+        *self = Self::from_table(t);
+        Ok(())
+    }
 }
 
 impl App {
@@ -296,12 +419,10 @@ impl App {
                     self.screen = Screen::Server { address, error, warn: false, busy: false };
                     return self.all();
                 }
-                let plain = address.starts_with("http://");
-                if self.cfg.instance != address || self.cfg.allow_http != plain {
-                    self.cfg.clear_places();
-                    self.cfg.instance = address;
-                    self.cfg.allow_http = plain;
-                    self.cfg.save();
+                if self.cfg.select(&crate::config_dir(), &address).is_err() {
+                    let error = Some("Couldn't save or load server settings.".into());
+                    self.screen = Screen::Server { address, error, warn: false, busy: false };
+                    return self.all();
                 }
                 self.net.discovered(*http);
                 self.net.want_live(self.cfg.mod_view);
@@ -373,6 +494,62 @@ mod tests {
             assert_eq!(at(a), at(&origin("Chat.example.org:443/").unwrap()));
         }
         assert_ne!(pictures(a), pictures(b));
+    }
+
+    #[test]
+    fn places_survive_an_upgrade_a_restart_elsewhere_and_failed_writes() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("nyxr-places-{}", std::process::id()));
+        crate::os::own_dir(&root).unwrap();
+        let global = root.join("config.toml");
+        let other = "https://other.example";
+        let legacy = br#"
+            instance = "https://fluxer.com"
+            last_channel = "20"
+            been = {"1" = "20"}
+            collapsed = ["3"]
+            volumes = {"5" = 85}
+            local_mutes = ["6"]
+            mod_hidden = {"1" = ["7"]}
+            folders = [-1]
+            reasons = ["my reason"]
+            tab_account = "8"
+            channel_tabs = ["20", "21"]
+            follow_zone = "home zone"
+        "#;
+        write(&global, legacy).unwrap();
+        let mut cfg = Config::load_in(&root);
+        let expected = take_places(&mut cfg.table());
+        assert_eq!(cfg.last, 20);
+        assert_eq!(cfg.volumes.get(&5), Some(&85));
+        assert_eq!(expected.len(), 11);
+        // Block the temporary file first for the private copy and then for
+        // the shared settings. Neither failure should commit the switch.
+        for path in [places(&root, HOME), global.clone()] {
+            let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+            fs::create_dir(&tmp).unwrap();
+            assert!(cfg.select(&root, other).is_err());
+            assert_eq!(cfg.instance, HOME);
+            assert_eq!(fs::read(&global).unwrap(), legacy);
+            assert_eq!(take_places(&mut Config::load_in(&root).table()), expected);
+            fs::remove_dir(tmp).unwrap();
+        }
+        cfg.select(&root, other).unwrap();
+        assert_eq!(cfg.last, 0);
+        assert!(cfg.volumes.is_empty() && cfg.tabs.is_none() && cfg.reasons.is_empty());
+        cfg.last = 42;
+        cfg.volumes.insert(5, 120);
+        cfg.save_in(&root).unwrap();
+        assert!(take_places(&mut settings(&global).unwrap().unwrap()).is_empty());
+        let mut restored = Config::load_in(&root);
+        assert_eq!(restored.instance, other);
+        assert_eq!(restored.last, 42);
+        restored.select(&root, HOME).unwrap();
+        assert_eq!(take_places(&mut restored.table()), expected);
+        assert_eq!(take_places(&mut Config::load_in(&root).table()), expected);
+        restored.select(&root, other).unwrap();
+        assert_eq!(restored.volumes.get(&5), Some(&120));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

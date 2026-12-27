@@ -786,6 +786,7 @@ pub struct Config {
     pub themes: [String; 2],
     pub instance: String,
     pub allow_http: bool,
+    pub(crate) settings_unreadable: bool,
     pub follow_zone: String,
     pub last: Id,
     /// The channel last open in each server.
@@ -857,13 +858,7 @@ impl Config {
         self.sizes[s as usize] as f32 / 100.0
     }
 
-    fn path() -> std::path::PathBuf {
-        crate::config_dir().join("config.toml")
-    }
-
-    pub fn load() -> Config {
-        let t: toml::Table =
-            std::fs::read_to_string(Self::path()).ok().and_then(|s| s.parse().ok()).unwrap_or_default();
+    pub(crate) fn from_table(t: toml::Table) -> Config {
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let ids = t.get("collapsed").and_then(|v| v.as_array());
         let been = t.get("been").and_then(|v| v.as_table()).into_iter().flatten();
@@ -880,7 +875,8 @@ impl Config {
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
         let raw = s("instance").unwrap_or_else(|| crate::instance::HOME.into());
         let instance = crate::instance::origin(&raw).unwrap_or(raw);
-        let mut cfg = Config {
+        Config {
+            settings_unreadable: false,
             allow_http: s("allow_http").as_ref() == Some(&instance),
             display: crate::view::display::Display::load(&t),
             follow_zone: s("follow_zone").unwrap_or_default(),
@@ -952,27 +948,10 @@ impl Config {
             last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
             been: been.filter_map(|(g, c)| Some((g.parse().ok()?, c.as_str()?.parse().ok()?))).collect(),
             collapsed: ids.into_iter().flatten().filter_map(|v| v.as_str()?.parse().ok()).collect(),
-        };
-        if s("state_for").as_deref().unwrap_or(crate::instance::HOME) != cfg.instance {
-            cfg.clear_places();
         }
-        cfg
     }
 
-    pub fn clear_places(&mut self) {
-        self.follow_zone.clear();
-        self.last = 0;
-        self.been.clear();
-        self.collapsed.clear();
-        self.mod_hidden.clear();
-        self.volumes.clear();
-        self.local_mutes.clear();
-        self.reasons.clear();
-        self.folders.clear();
-        self.tabs = None;
-    }
-
-    pub fn save(&self) {
+    pub(crate) fn table(&self) -> toml::Table {
         let mut t = toml::Table::new();
         self.display.save(&mut t);
         if !self.follow_zone.is_empty() {
@@ -983,7 +962,6 @@ impl Config {
         t.insert("theme_light".into(), self.themes[0].clone().into());
         t.insert("theme_dark".into(), self.themes[1].clone().into());
         t.insert("instance".into(), self.instance.clone().into());
-        t.insert("state_for".into(), self.instance.clone().into());
         if self.allow_http {
             t.insert("allow_http".into(), self.instance.clone().into());
         }
@@ -1052,11 +1030,7 @@ impl Config {
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
-        let _ = crate::os::own_dir(&crate::config_dir());
-        let tmp = Self::path().with_extension("tmp");
-        if std::fs::write(&tmp, t.to_string()).is_ok() {
-            let _ = std::fs::rename(tmp, Self::path());
-        }
+        t
     }
 }
 

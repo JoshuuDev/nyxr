@@ -31,8 +31,10 @@ Any old drafts and searches without a known server get the same suffix.
 
 Other servers keep their session, drafts and recent searches under
 `servers/<hash>` in the settings folder. Pictures use the same subfolder in the
-cache. Switching resets open tabs and channel-specific preferences. **Sign out**
-ends and deletes the current session only.
+cache. Each server keeps its own tabs, last channels, folders, local mutes,
+volumes and moderation preferences in a private `places.toml` beside its drafts.
+nyxr copies these settings out of your old configuration before switching.
+**Sign out** ends and deletes the current session only.
 
 ## Linux
 
