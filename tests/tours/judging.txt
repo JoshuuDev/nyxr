@@ -150,7 +150,7 @@ press Do(*rate_limit_per_user": Number(30
 wait 400
 right 150 151
 wait 100
-press Sure("Close
+press Sure("Lock
 wait 100
 press Do(*PUT
 wait 500

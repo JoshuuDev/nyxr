@@ -503,8 +503,11 @@ fn conn_of(identity: &str) -> &str {
     identity.strip_prefix("user_").and_then(|s| s.split_once('_')).map_or("", |s| s.1)
 }
 
-/// Which person's track each part of an offer carries.
-fn tracks_in(sdp: &str) -> HashMap<Mid, (String, String)> {
+/// A person, their track, and the number its packets carry.
+type Part = (String, String, String);
+
+/// What each part of an offer carries.
+fn tracks_in(sdp: &str) -> HashMap<Mid, Part> {
     let mut found = HashMap::new();
     for part in sdp.split("\nm=").skip(1) {
         let line = |name: &str| part.lines().find_map(|l| l.trim_end().strip_prefix(name));
@@ -512,7 +515,8 @@ fn tracks_in(sdp: &str) -> HashMap<Mid, (String, String)> {
         let Some((stream, track)) = msid.split_once(' ') else { continue };
         if line("a=inactive").is_none() {
             let who = stream.split('|').next().unwrap_or(stream);
-            found.insert(Mid::from(mid), (who.to_string(), track.to_string()));
+            let number = line("a=ssrc:").and_then(|l| l.split(' ').next()).unwrap_or_default();
+            found.insert(Mid::from(mid), (who.into(), track.into(), number.into()));
         }
     }
     found
@@ -879,7 +883,12 @@ impl Run {
                 }
             }
             Signal::Offer(sdp, id) => {
-                s.mids = tracks_in(&sdp);
+                let old = std::mem::replace(&mut s.mids, tracks_in(&sdp));
+                // A part that carries something else now counts its packets anew. str0m would
+                // wait for the old count to go on, and drop what comes until then.
+                for mid in old.keys().chain(s.mids.keys()).filter(|m| old.get(m) != s.mids.get(m)) {
+                    s.down.rtc.direct_api().remove_media(*mid);
+                }
                 let offer = SdpOffer::from_sdp_string(&sdp).map_err(|e| text(&e))?;
                 let answer = s.down.rtc.sdp_api().accept_offer(offer).map_err(|e| text(&e))?;
                 s.out.push(wire::description(false, &answer.to_sdp_string(), id));
@@ -1113,7 +1122,7 @@ impl Run {
                         }
                     }
                     Event::MediaData(d) if leg.side == Side::Down => {
-                        let Some((who, track)) = s.mids.get(&d.mid) else { continue };
+                        let Some((who, track, _)) = s.mids.get(&d.mid) else { continue };
                         // What the server puts in itself, while someone is muted, is silence.
                         if !s.trailer.is_empty() && d.data.ends_with(&s.trailer) {
                             continue;
@@ -1218,7 +1227,7 @@ struct Session {
     sent: String,
     /// Everyone, by the server's name for them.
     people: HashMap<String, Someone>,
-    mids: HashMap<Mid, (String, String)>,
+    mids: HashMap<Mid, Part>,
     trailer: Vec<u8>,
     live: bool,
     out: Vec<Vec<u8>>,
@@ -1497,11 +1506,11 @@ mod tests {
     #[test]
     fn an_offer_says_whose_sound_is_where() {
         let sdp =
-            "v=0\r\nm=application 9 x\r\na=mid:0\r\nm=audio 9 x\r\na=mid:1\r\na=msid:PA_a|s TR_b\r\na=sendonly\r\n\
+            "v=0\r\nm=application 9 x\r\na=mid:0\r\nm=audio 9 x\r\na=mid:1\r\na=msid:PA_a|s TR_b\r\na=ssrc:71 cname:x\r\na=sendonly\r\n\
                    m=audio 9 x\r\na=mid:2\r\na=msid:PA_c TR_d\r\na=inactive\r\n";
         let t = tracks_in(sdp);
         assert_eq!(t.len(), 1);
-        assert_eq!(t[&Mid::from("1")], ("PA_a".to_string(), "TR_b".to_string()));
+        assert_eq!(t[&Mid::from("1")], ("PA_a".into(), "TR_b".into(), "71".into()));
         assert_eq!(user_of("user_123_abc"), 123);
         assert_eq!(user_of("m:123"), 123);
         assert_eq!(user_of("someone"), 0);

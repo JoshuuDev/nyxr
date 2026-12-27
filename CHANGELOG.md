@@ -152,6 +152,7 @@ open an issue if something is wrong.
 
 **Fixes**
 
+- A shared screen or camera that you leave and open again no longer stays at “Waiting for the picture”. The same fault could keep its sound away.
 - Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
   newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
 - The members in the server settings no longer stay away until you search for someone.

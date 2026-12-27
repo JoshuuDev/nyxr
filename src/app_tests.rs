@@ -2185,7 +2185,7 @@ fn long_text_scrolls_in_the_message_box() {
     // A click goes to the line that is seen there, and typing brings the cursor back.
     d.a.wheel(1e6);
     d.paint();
-    d.a.pointer(d.a.area_ed.x + 2, shown.y + 2 * lh + 3);
+    d.a.pointer(d.a.area_ed.x, shown.y + 2 * lh + 3);
     d.a.click(false);
     assert_eq!(cosmic_text::Edit::cursor(&d.a.ed).line, 2);
     d.a.wheel(-1e6);

@@ -128,9 +128,9 @@ pub fn local(secs: i64) -> (i64, i32, i32, i32, usize, i32) {
 // ---- files ----
 
 fn app_data(var: &str, fallback: &str) -> PathBuf {
-    // Tests can't get at anyone's own files, not even by mistake. No folder can be in NUL.
+    // Tests can't get at anyone's own files, not even by mistake. No name can have a "<" in it.
     if cfg!(test) {
-        return PathBuf::from(r"\\.\NUL\nyxr");
+        return PathBuf::from("<nowhere>");
     }
     let base = std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
     let home = || PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("AppData").join(fallback);
