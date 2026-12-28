@@ -539,6 +539,6 @@ mod tests {
             }
         });
         centre.getDeliveredNotificationsWithCompletionHandler(&list);
-        assert_eq!(rx.recv_timeout(wait), Ok(("42".into(), "Which trail <is> this?".into())));
+        assert_eq!(rx.recv_timeout(wait), Ok(("0/42".into(), "Which trail <is> this?".into())));
     }
 }
