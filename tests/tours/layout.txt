@@ -118,3 +118,61 @@ size 470 600
 wait 300
 check nyxr-wired-narrow
 shot nyxr-wired-narrow.png
+size 1360 840 100
+theme familiar-dark
+key ctrl+k
+type off-topic night
+key enter
+wait 1000
+where private text
+press-right Voice(
+press Tab(Add(
+wait 900
+where private voice
+key ctrl+tab
+move -1 -1
+wait 350
+check nyxr private
+shot nyxr-private-100.png
+size 1700 1050 125
+wait 350
+check nyxr fractional
+shot nyxr-private-125.png
+key ctrl+t
+press Layout(Fluxer)
+key esc
+wait 400
+check fluxer fractional
+shot fluxer-private-125.png
+size 1360 840 100
+wait 350
+check fluxer private
+shot fluxer-private-100.png
+press Picker(Emoji, Some(
+wait 250
+check inline picker
+shot fluxer-reaction-picker.png
+key esc
+key ctrl+k
+type news night
+key enter
+wait 900
+where announcement
+move -1 -1
+shot fluxer-announcement.png
+key ctrl+k
+type news kernel
+key enter
+wait 900
+where read only
+check disabled composer
+shot fluxer-read-only.png
+key ctrl+k
+type general night
+key enter
+wait 900
+type !listing
+key enter
+wait 1000
+check long post
+shot fluxer-long-post.png
