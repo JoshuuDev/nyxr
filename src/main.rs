@@ -83,6 +83,8 @@ mod theme;
 mod threads;
 mod tint;
 mod tips;
+mod trace;
+mod trouble;
 mod updates;
 mod upload;
 mod view;
@@ -160,6 +162,7 @@ pub fn pick_files(tx: Tx, many: bool, to: Option<attach::Picked>) {
 
 fn main() {
     os::start();
+    trace::crashes();
     // ring needs far less memory than the default provider.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

@@ -326,6 +326,27 @@ fn streamer_shortcut_repaints_and_removes_cached_confirmation_labels() {
 }
 
 #[test]
+fn the_report_button_is_only_there_when_asked_for() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    assert!(!d.a.cfg.debug_log && !d.a.cfg.trouble);
+    let there = |d: &Desk| d.a.hits.iter().any(|h| matches!(h.act, Act::Trouble(_)));
+    d.a.all();
+    d.paint();
+    assert!(!there(&d));
+    d.a.flip(me::Flip::Trouble);
+    d.paint();
+    assert!(there(&d));
+    let words = d.a.state_words();
+    assert!(words.contains("channel: 100\n") && words.contains("call: none"), "{words}");
+    // Neither names nor what people wrote.
+    assert!(!words.contains("general") && !words.contains("Tea") && !words.contains("words 99"), "{words}");
+    d.a.flip(me::Flip::Trouble);
+    d.paint();
+    assert!(!there(&d));
+}
+
+#[test]
 fn streamer_mode_keeps_friend_aliases_and_activity_private_across_ready() {
     let mut d = desk();
     d.a.act(Act::Flip(me::Flip::Streamer));

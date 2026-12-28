@@ -276,6 +276,8 @@ EXPECT = {
                  r'PATCH /webhooks/\d+ .*"avatar": "data:image/png', r'PATCH /webhooks/\d+ .*"avatar": null', r'PATCH /webhooks/\d+ .*"channel_id": "\d+"',
                  r'DELETE /webhooks/\d+ ', r'copied "http://127.0.0.1:\d+/api/webhooks/\d+/\*\*\*"'],
     "notes": [r'PUT /users/@me/notes/1001 .*"Met at the relay meet-up\.\\nLikes soldering\.\\nThird line"', r'PUT /users/@me/notes/1001 .*"Likes soldering and tea"', r'PUT /users/@me/notes/1001 \{"note": null\}', r'PUT /users/@me/notes/1003 .*"Owes me a coffee"'],
+    "trouble": [r'opened folder 20\d\d-\d\d-\d\d \d\d-\d\d-\d\d', r'log toast saved: Report saved', r'log toast erased: Report deleted',
+                r'log toast menu: Report saved', r'log toast off: Turn on'],
     "keys": [r'log composer .*: "gen"', r'log where by new keys: off-topic', r'log where by old keys: general'],
     "here": [r'PATCH /guilds/\d+/members/@me .*"nick": "Nyx on watch"', r'PATCH /guilds/\d+/members/@me .*"bio": "Keeps the night log.', r'PATCH /guilds/\d+/members/@me .*"avatar": "data:image/png',
              r'PATCH /guilds/\d+/members/@me .*"banner": "data:image/png', r'PATCH /guilds/\d+/members/@me \{"banner": null\}'],
@@ -414,6 +416,33 @@ def movie_libraries():
     return False
 
 
+def trouble_kept(where, session):
+    """What is wrong with the reports and the debug log of the tour about them."""
+    bad = []
+    reports = sorted((where / "trouble").glob("*"))
+    if len(reports) != 3 or not (where / "debug.log").exists():
+        return [f"expected a debug log and 3 reports: {reports}"]
+    for r in reports:
+        if not (r / "screen.png").read_bytes().startswith(b"\x89PNG"):
+            bad.append("a report has no picture")
+    if [(r / "note.txt").read_text() for r in reports if (r / "note.txt").exists()] != ["The list went blank"]:
+        bad.append("the note is missing")
+    if "open on top: a menu" not in (reports[1] / "state.txt").read_text():
+        bad.append("the menu was closed before the report")
+    texts = {"debug.log": (where / "debug.log").read_text(), "events.txt": (reports[0] / "events.txt").read_text()}
+    for name, text in texts.items():
+        for line in (r"POST /channels/\d+/messages 200 ", r"POST /channels/\d+/messages 403 ", r"gateway: connection lost after", r"gateway: (resumed|ready)"):
+            if not re.search(line, text):
+                bad.append(f"no line like {line} in {name}: {text[-400:]!r}")
+    texts.update((str(p), p.read_text()) for r in reports for p in r.glob("*.txt"))
+    for name, text in texts.items():
+        if session in text or "hush" in text:
+            bad.append(f"something private is in {name}")
+    if os.name == "posix":
+        bad += [f"others can read {p.name}" for p in [where / "debug.log", *where.glob("trouble/**/*")] if p.stat().st_mode & 0o77]
+    return bad
+
+
 def run(tour, binary, out, verbose=False, server_args=()):
     t0 = time.monotonic()
     port, bad = free_port(), []
@@ -459,6 +488,12 @@ def run(tour, binary, out, verbose=False, server_args=()):
             server.wait()
             if server.stdout:
                 server.stdout.close()
+        # Switched off, nothing about what went on is kept.
+        kept = pathlib.Path(d, "cache/nyxr")
+        if tour.stem == "trouble":
+            bad += trouble_kept(kept, (conf / "session").read_text().strip())
+        elif (kept / "trouble").exists() or (kept / "debug.log").exists():
+            bad.append("a debug log or report was made without being asked for")
         if tour.stem == "devices":
             import mock_devices
             bad += mock_devices.check(log, p.stdout + p.stderr, conf)

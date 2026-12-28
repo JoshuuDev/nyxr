@@ -80,6 +80,8 @@ pub enum Flip {
     CallSounds,
     MessageSounds,
     AutoUpdate,
+    DebugLog,
+    Trouble,
 }
 
 const STATUS: [(&str, &str); 4] =
@@ -461,6 +463,18 @@ impl App {
             Flip::Push => self.set_push(),
             Flip::CallSounds => self.cfg.call_sounds = !self.cfg.call_sounds,
             Flip::MessageSounds => self.cfg.message_sounds = !self.cfg.message_sounds,
+            Flip::DebugLog => {
+                self.cfg.debug_log = !self.cfg.debug_log;
+                if let Err(e) = crate::trace::set(self.cfg.debug_log, self.cfg.trouble) {
+                    self.cfg.debug_log = false;
+                    self.say(format!("Couldn't write the debug log: {e}"));
+                }
+            }
+            Flip::Trouble => {
+                self.cfg.trouble = !self.cfg.trouble;
+                let _ = crate::trace::set(self.cfg.debug_log, self.cfg.trouble);
+                self.all();
+            }
         }
         self.cfg.save();
     }
@@ -757,6 +771,17 @@ impl App {
                         line.acts.push(("Check now", Act::CheckUpdates));
                     }
                     v.push(line);
+                }
+                v.push(head("When something goes wrong"));
+                v.push(switch("Keep a debug log", self.cfg.debug_log, Act::Flip(Flip::DebugLog)));
+                let text = "Show the \"Something's wrong\" button";
+                v.push(switch(text, self.cfg.trouble, Act::Flip(Flip::Trouble)));
+                if self.cfg.debug_log || self.cfg.trouble {
+                    v.push(Line {
+                        text: "Kept on this computer only".into(),
+                        acts: vec![("Open folder", Act::Trouble(crate::trouble::Do::Folder))],
+                        ..Default::default()
+                    });
                 }
             }
             Page::Apps => return self.apps_listing(),

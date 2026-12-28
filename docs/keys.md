@@ -51,7 +51,8 @@ In an open picture or video:
 | F | Fill the window |
 
 Camera controls are on the call bar and in its menu. Esc leaves full-window video.
-Streamer mode has no key until you give it one.
+Streamer mode has no key until you give it one. Neither has saving a report when
+something is wrong, which also needs its button turned on in Settings, under About.
 
 Changed keys are kept in `~/.config/nyxr/config.toml`, where they can also be
 written by hand. An empty value takes a key away:

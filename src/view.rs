@@ -1203,7 +1203,15 @@ impl App {
         let sw = self.sign_w(Sign::Settings);
         let sr = Rect::new(area.right() - sw - self.px(9.0), cy - self.px(14.0), sw, self.px(28.0));
         let x = av.right() + self.px(8.0);
-        let w = sr.x - x - self.px(4.0);
+        let mut w = sr.x - x - self.px(4.0);
+        if self.cfg.trouble {
+            let tw = self.sign_w(Sign::Trouble);
+            let r = Rect { x: sr.x - tw, w: tw, ..sr };
+            w -= tw;
+            self.sign_button(cv, r, Sign::Trouble, Act::Trouble(crate::trouble::Do::Report));
+        }
+        // With words instead of icons, a narrow list has no room for a name.
+        let w = w.max(0);
         let doing = self.my_status();
         let emoji = self.d.set.custom_status.symbol().filter(|_| !self.cfg.streamer);
         let up = if doing.is_empty() && emoji.is_none() { 0 } else { self.px(8.0) };

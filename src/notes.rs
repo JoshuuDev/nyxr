@@ -9,6 +9,7 @@ use crate::view::Face;
 use cosmic_text::{Action, Attrs, Buffer, Edit, Editor, Family, Metrics, Motion, Shaping, Wrap};
 use serde::Deserialize;
 use serde_json::json;
+use std::path::{Path, PathBuf};
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -34,14 +35,23 @@ impl App {
         if self.cfg.streamer {
             return;
         }
-        let text = self.d.notes.get(&user).map_or("", String::as_str);
+        let text = self.d.notes.get(&user).cloned().unwrap_or_default();
+        self.write_note(About::Person(user), &text);
+    }
+
+    /// Asks what went wrong. The report is saved already.
+    pub fn describe_trouble(&mut self, report: PathBuf) {
+        self.write_note(About::Trouble(report), "");
+    }
+
+    fn write_note(&mut self, about: About, text: &str) {
         let mut b = Buffer::new(&mut self.fonts.fs, Metrics::new(14.0, 20.0));
         b.set_wrap(Wrap::WordOrGlyph);
         let attrs = Attrs::new().family(Family::Name(&self.theme.fonts.ui));
         b.set_text(text, &attrs, Shaping::Advanced, None);
         let mut ed = Editor::new(b);
         ed.action(&mut self.fonts.fs, Action::Motion(Motion::BufferEnd));
-        self.over(Popup::Note(Box::new(Form { user, ed, at: (0, 0) })));
+        self.over(Popup::Note(Box::new(Form { about, ed, at: (0, 0) })));
     }
 
     pub fn note_key(&mut self, e: &KeyIn) {
@@ -59,8 +69,19 @@ impl App {
     pub fn save_note(&mut self) {
         let Some(Popup::Note(f)) = &self.popup else { return };
         let text = f.ed.with_buffer(|b| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"));
+        let user = match &f.about {
+            About::Person(user) => *user,
+            About::Trouble(report) => {
+                let done = if text.trim().is_empty() { Ok(()) } else { crate::trouble::describe(report, &text) };
+                if let Err(e) = done {
+                    return self.say(format!("Couldn't save the note: {e}"));
+                }
+                self.act(Act::Close);
+                return self.say("Report saved.");
+            }
+        };
         let body = json!({"note": (!text.trim().is_empty()).then_some(text)});
-        self.request(req("PUT", format!("/users/@me/notes/{}", f.user), body, ""));
+        self.request(req("PUT", format!("/users/@me/notes/{user}"), body, ""));
     }
 
     pub fn note_click(&mut self) {
@@ -80,9 +101,17 @@ impl App {
         let h = self.px(268.0).min(sh - 2 * p);
         let r = Rect::new((sw - w) / 2, (sh - h) / 2, w, h);
         self.panel(cv, r);
-        let title = format!("Note about {}", self.d.user_name(f.user, 0));
+        let title = match &f.about {
+            About::Person(user) => format!("Note about {}", self.d.user_name(*user, 0)),
+            About::Trouble(_) => "Report saved. What went wrong?".into(),
+        };
         self.txt(cv, &title, r.x + p, r.y + p * 3 / 2, w - 2 * p, Face::Name, c.bright);
-        let field = Rect::new(r.x + p, r.y + 3 * p, w - 2 * p, h - 7 * p);
+        let mut field = Rect::new(r.x + p, r.y + 3 * p, w - 2 * p, h - 7 * p);
+        if f.report().is_some() {
+            let text = "Only on this computer. The picture shows your messages.";
+            self.txt(cv, text, field.x, field.y, field.w, Face::Small, c.muted);
+            (field.y, field.h) = (field.y + p, field.h - p);
+        }
         cv.boxed(field, self.px(t.shape.radius as f32), self.px(1.0), c.accent, c.input);
         let text = field.inset(self.px(9.0));
         let size = t.fonts.size * self.scale;
@@ -97,6 +126,22 @@ impl App {
         cv.clip = old;
         self.on(field, Act::NoteClick);
         let y = field.bottom() + p;
+        if f.report().is_some() {
+            use crate::trouble::Do;
+            let bw = self.px(110.0).min((field.w - 2 * p) / 3);
+            for (i, (text, act)) in [
+                ("Save note", Act::SaveNote),
+                ("Open folder", Act::Trouble(Do::Folder)),
+                ("Delete", Act::Trouble(Do::Erase)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let x = field.right() - bw - i as i32 * (bw + p);
+                self.button(cv, Rect::new(x, y, bw, 2 * p), text, act, i == 0);
+            }
+            return;
+        }
         let bw = self.px(80.0);
         self.button(cv, Rect::new(field.right() - bw, y, bw, 2 * p), "Save", Act::SaveNote, true);
         self.button(cv, Rect::new(field.right() - 2 * bw - p, y, bw, 2 * p), "Cancel", Act::Close, false);
@@ -104,13 +149,28 @@ impl App {
     }
 }
 
+/// What a note is about.
+enum About {
+    Person(Id),
+    /// A report about something wrong, in this folder.
+    Trouble(PathBuf),
+}
+
 pub struct Form {
-    user: Id,
+    about: About,
     ed: Editor<'static>,
     at: (i32, i32),
 }
 
 impl Form {
+    /// The report this is about, if it isn't about a person.
+    pub fn report(&self) -> Option<&Path> {
+        match &self.about {
+            About::Trouble(p) => Some(p),
+            About::Person(_) => None,
+        }
+    }
+
     pub fn paste(&mut self, text: &str) {
         self.ed.insert_string(text, None);
     }

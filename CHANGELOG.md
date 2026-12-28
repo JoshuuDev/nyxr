@@ -45,6 +45,15 @@
   Ctrl+A, Ctrl+C and Ctrl+X work there.
 - "Stop everyone from writing" in the menu of a channel is now called "Lock channel".
 
+**Finding out what is wrong**
+
+- Settings, About has two new switches, both off. One keeps a debug log: requests, errors
+  and lost connections, without your session or what anyone wrote. The other puts a
+  "Something's wrong" button beside the settings button. It saves a picture of the window,
+  what nyxr was doing and the last five minutes in a folder, and asks what went wrong. The
+  picture shows the messages that were in the window. Nothing is sent. The ten newest
+  reports are kept. You can give it a key in Settings, Keys.
+
 **Fixes**
 
 - Unlocking a channel you locked brings back exactly what was allowed before, not only

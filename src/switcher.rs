@@ -44,7 +44,7 @@ fn keywords(page: Page) -> &'static str {
         Page::Account => "devices sessions sign out logout",
         Page::Apps => "authorized apps access",
         Page::Connections => "connections linked accounts",
-        Page::About => "version updates",
+        Page::About => "version updates debug log something's wrong report problem bug",
     }
 }
 

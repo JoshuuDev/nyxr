@@ -298,6 +298,7 @@ pub enum Act {
     EditNote(Id),
     NoteClick,
     SaveNote,
+    Trouble(crate::trouble::Do),
     Judge(crate::judge::Do),
     Mod(crate::modview::Do),
     Report(crate::report::Do),
@@ -458,7 +459,7 @@ pub enum Popup {
 }
 impl Popup {
     pub(crate) fn private_form(&self) -> bool {
-        matches!(self, Popup::Note(_)) || matches!(self, Popup::Ask(a) if a.private())
+        matches!(self, Popup::Note(f) if f.report().is_none()) || matches!(self, Popup::Ask(a) if a.private())
     }
 
     /// Whether it is still there after a menu or question on top of it.
@@ -849,6 +850,10 @@ pub struct Config {
     pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
+    /// Whether what goes on is written to a file, to find out what is wrong.
+    pub debug_log: bool,
+    /// Whether there is a button that saves a report about the last minutes.
+    pub trouble: bool,
 }
 
 impl Config {
@@ -944,6 +949,8 @@ impl Config {
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
+            debug_log: t.get("debug_log").and_then(|v| v.as_bool()).unwrap_or(false),
+            trouble: t.get("trouble_button").and_then(|v| v.as_bool()).unwrap_or(false),
             follow_system: t.get("follow_system").and_then(|v| v.as_bool()).unwrap_or(false),
             themes: [
                 s("theme_light").unwrap_or_else(|| "page".into()),
@@ -1006,6 +1013,8 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        t.insert("debug_log".into(), self.debug_log.into());
+        t.insert("trouble_button".into(), self.trouble.into());
         t.insert("app_badge".into(), self.app_badge.into());
         t.insert("tray".into(), self.tray.into());
         t.insert("close_to_tray".into(), self.close_to_tray.into());
@@ -1347,6 +1356,8 @@ impl People {
 impl App {
     pub fn new(net: Net, cfg: Config, scale: f32) -> App {
         net.want_live(cfg.mod_view);
+        // Without its file, a report still has the last minutes.
+        let _ = crate::trace::set(cfg.debug_log, cfg.trouble);
         let (theme, err) = match theme::load(&cfg.theme) {
             Ok(t) => (t, None),
             Err(e) => (theme::load("dusk").expect("built-in theme"), Some(format!("Theme problem: {e}"))),
@@ -4188,6 +4199,7 @@ impl App {
             Act::EditNote(user) => self.edit_note(user),
             Act::NoteClick => self.note_click(),
             Act::SaveNote => self.save_note(),
+            Act::Trouble(d) => self.trouble(d),
             Act::Admin(g, p) => self.admin(g, p),
             Act::Judge(d) => self.judge(d),
             Act::Mod(d) => self.moderate(d),
