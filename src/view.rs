@@ -3160,15 +3160,15 @@ impl App {
     ) -> i32 {
         let t = self.theme.clone();
         let c = &t.colors;
-        // A message that is only the link of its own GIF or picture shows
-        // just the picture.
+        // A message that is only the link of its own picture, GIF or video shows just that.
+        // A forwarded one keeps the link, as in Fluxer.
         // Standalone embeds can be the entire message, for example a bot announcement.
         let previews = s.flags & SUPPRESS_EMBEDS == 0 && (self.cfg.display.previews || s.content.is_empty());
         let only = previews
-            && s.embeds.len() == 1
-            && matches!(s.embeds[0].kind.as_str(), "gifv" | "image")
-            && !s.content.trim().contains(char::is_whitespace)
-            && s.content.trim().starts_with("http");
+            && at.is_some()
+            && !s.embeds.is_empty()
+            && s.embeds.iter().all(embeds::only_media)
+            && embeds::only_link(&s.content);
         if !only && !s.content.is_empty() || tail.is_some() {
             y = self.markup(out, if only { "" } else { &s.content }, x, y, w, guild, Some((msg, tail))) + self.px(2.0);
         }
