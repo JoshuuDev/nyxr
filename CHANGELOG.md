@@ -39,6 +39,10 @@
   pictures and GIFs, also with several of them. As in Fluxer, the link stays if the preview
   has a title or other words, and in forwarded messages.
 
+**Threads**
+
+- The member list of a thread groups people by their roles, as in other channels.
+
 **Finding out what is wrong**
 
 - Settings, About has two new switches, both off. One keeps a debug log: requests, errors

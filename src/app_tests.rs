@@ -2043,6 +2043,56 @@ fn sticker_suggestions_only_send_the_chosen_sticker() {
 }
 
 #[test]
+fn people_in_a_thread_are_grouped_by_role() {
+    let mut d = desk();
+    let role = |id: Id, name: &str, position: i32, hoist: bool| Ev::RoleUp {
+        guild: TEA,
+        role: from(json!({"id": id.to_string(), "name": name, "position": position, "hoist": hoist})),
+    };
+    d.on(role(40, "Helper", 1, true));
+    d.on(role(41, "Host", 3, true));
+    d.on(role(42, "Colour", 9, false));
+    let thread = json!({"id": "150", "type": 11, "guild_id": "10", "parent_id": "100"});
+    d.a.d.channels.insert(150, from(thread));
+    d.open(150, 990..1001);
+    d.a.follow_people(Some((0, 20)));
+    let who = |id: Id, name: &str, status: &str, roles: &[&str]| {
+        json!({"user_id": id.to_string(), "presence": {"status": status},
+            "member": {"user": {"id": id.to_string(), "username": name}, "roles": roles}})
+    };
+    let members = json!([
+        who(31, "zoe", "online", &["40"]),
+        who(32, "abe", "idle", &["42", "40"]),
+        who(33, "both", "dnd", &["40", "41"]),
+        who(34, "plain", "online", &["42"]),
+        who(35, "gone", "offline", &["41"]),
+    ]);
+    d.on(Ev::ThreadPeople(Box::new(from(json!({"thread_id": "150", "members": members})))));
+    let list = |d: &Desk| {
+        let p = d.a.people.as_ref().unwrap();
+        assert_eq!(p.rows.len(), p.total);
+        let row = |i| match &p.rows[&i] {
+            MemberRow::Group(name, n) => format!("{name} {n}"),
+            MemberRow::Person(u, ..) => u.to_string(),
+        };
+        (0..p.total).map(row).collect::<Vec<_>>().join(", ")
+    };
+    // By the highest role that is shown apart, and by name in there. Who isn't here comes last.
+    assert_eq!(list(&d), "Host 1, 33, Helper 2, 32, 31, Online 1, 34, Offline 1, 35");
+    // Roles that change while the thread is open.
+    d.on(role(42, "Colour", 9, true));
+    assert_eq!(list(&d), "Colour 2, 32, 34, Host 1, 33, Helper 1, 31, Offline 1, 35");
+    d.on(role(41, "Host", 10, true));
+    assert_eq!(list(&d), "Host 1, 33, Colour 2, 32, 34, Helper 1, 31, Offline 1, 35");
+    d.on(Ev::RoleDel { guild: TEA, role: 42 });
+    assert_eq!(list(&d), "Host 1, 33, Helper 2, 32, 31, Online 1, 34, Offline 1, 35");
+    // Someone is given a role.
+    let member = from(json!({"user": {"id": "34", "username": "plain"}, "roles": ["41"]}));
+    d.on(Ev::Members { guild: TEA, members: vec![member], nonce: 0 });
+    assert_eq!(list(&d), "Host 2, 33, 34, Helper 2, 32, 31, Offline 1, 35");
+}
+
+#[test]
 fn a_forbidden_member_list_does_not_claim_to_load() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
