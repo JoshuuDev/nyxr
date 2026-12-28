@@ -35,6 +35,9 @@
   from one to the other.
 - Video and sound no longer stutter when some pictures take long to decode. A few are decoded
   ahead now, and each is shown when it is due, not when the speakers take the next sound.
+- A message that is only the link of a video shows just the video, as it already was with
+  pictures and GIFs, also with several of them. As in Fluxer, the link stays if the preview
+  has a title or other words, and in forwarded messages.
 
 **Finding out what is wrong**
 

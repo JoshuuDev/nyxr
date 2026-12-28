@@ -253,3 +253,37 @@ fn find_click_and_escape_keep_the_three_font_choices_independent() {
         assert_eq!(d.a.cfg.display.fonts[kind as usize], name);
     }
 }
+
+#[test]
+fn a_video_takes_the_place_of_its_link_but_not_when_forwarded() {
+    let link = "https://example.org/film.mp4";
+    let film = |title: &str| Embed {
+        kind: "video".into(),
+        url: link.into(),
+        title: title.into(),
+        video: Some(Media {
+            content_type: "video/mp4".into(),
+            width: 1920,
+            height: 1080,
+            url: link.into(),
+            proxy_url: "https://example.org/passed-on".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let links = |embed: Embed, forwarded: bool| {
+        let mut d = desk();
+        d.open(GENERAL, 1000..1001);
+        let m = &mut d.a.log().msgs[0];
+        (m.content, m.embeds, m.message_snapshots) = (link.into(), vec![embed], vec![]);
+        if forwarded {
+            let s = Snapshot { content: m.content.clone(), embeds: m.embeds.clone(), ..Default::default() };
+            (m.content, m.embeds, m.message_snapshots) = (String::new(), vec![], vec![s]);
+        }
+        d.paint();
+        d.a.hits.iter().filter(|h| matches!(&h.act, Act::Url(u) if u == link)).count()
+    };
+    let bare = links(film(""), false);
+    assert_eq!(links(film(""), true), bare + 1);
+    assert!(links(film("A film"), false) > bare);
+}
