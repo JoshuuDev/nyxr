@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.1
+
+- Choose a look at first sign-in. Theme changes now save immediately.
+  Undo in Look restores your choices from when you opened Settings.
+- The Fluxer layout puts direct messages first, with quick switching,
+  Friends and Personal notes above chats. Server banners shrink on scroll.
+  Channel locks, role icons and dates beside names make conversations easier
+  to recognise. Add and Discover follow the last server.
+
 ## 0.7.0
 
 **New**

@@ -19,6 +19,7 @@ import mock_places
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=8471)
 ap.add_argument("--guilds", type=int, default=4)
+ap.add_argument("--layout", action="store_true")
 ap.add_argument("--devices", action="store_true")
 ap.add_argument("--instance", choices=["first", "second"])
 ap.add_argument("--uploads", action="store_true")
@@ -166,6 +167,15 @@ for g in range(opt.guilds):
 for i in (1, 2, 3):
     DMS.append({"id": snow(8e6), "type": 1, "recipients": [USERS[i]], "last_message_id": None})
 DMS.append({"id": snow(8e6), "type": 3, "name": "Trip planning", "owner_id": "1000", "recipients": USERS[4:7], "last_message_id": None})
+
+if opt.layout:
+    DMS.append({"id": snow(8e6), "type": 999, "recipients": [], "last_message_id": None})
+    for g in GUILDS:
+        g["properties"]["banner"] = "skyline"
+        g["roles"][0]["icon"] = "operator"
+        for c in g["channels"]:
+            if c["name"] in ("off-topic", "Lounge"):
+                c["permission_overwrites"] = [{"id": g["id"], "type": 0, "allow": "0", "deny": str(1 << (20 if c["type"] == 2 else 10))}]
 
 for c in [c for g in GUILDS for c in g["channels"] if c["type"] in (0, 5, 2)] + DMS:
     n = 260 if c.get("name") == "general" else 14
@@ -811,6 +821,8 @@ class H(BaseHTTPRequestHandler):
                 return self.out(LOG)
             if "a0" in path or path == "/files/broken":
                 return self.out({"message": "no"}, 404)
+            if opt.layout and path.startswith(("/banners/", "/role-icons/")):
+                LOG.append(["GET", path, q])
             s = int(q.get("size", 0))
             w, h = int(q.get("w0", s or 128)), int(q.get("h0", s or 128))
             # A media proxy may send the original GIF even when asked to shrink it.

@@ -199,6 +199,7 @@ pub enum Act {
     FavSticker(Id),
     Faces(Faces),
     Layout(crate::view::Layout),
+    FirstLook(crate::view::Layout),
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
@@ -1180,7 +1181,8 @@ pub struct App {
     /// The window shows a theme that isn't saved yet.
     pub trying: bool,
     pub gallery: Option<Box<maker::Gallery>>,
-    pub trial: Option<Rc<Theme>>,
+    pub first_look: Option<Rc<Theme>>,
+    pub before_theme: Option<Box<maker::Before>>,
     pub system_dark: Option<bool>,
     /// The last click on a message: when, where, and which in a row.
     pub clicked: Option<(Instant, (i32, i32), u8)>,
@@ -1474,7 +1476,8 @@ impl App {
             grip: None,
             trying: false,
             gallery: None,
-            trial: None,
+            first_look: None,
+            before_theme: None,
             system_dark: None,
             clicked: None,
             pull_at: None,
@@ -1521,7 +1524,13 @@ impl App {
         self.screen = Screen::Connecting;
         match self.net.http.saved(&self.net.http.session_path()) {
             Some(t) => self.net.connect(t),
-            _ => self.screen = Screen::Login { code: None, error: None, busy: false },
+            _ => {
+                if self.first_look.is_some() {
+                    // Leaving sign-in unanswered keeps the defaults on the next launch.
+                    self.cfg.save();
+                }
+                self.screen = Screen::Login { code: None, error: None, busy: false };
+            }
         }
     }
 
@@ -1565,15 +1574,16 @@ impl App {
         self.all();
     }
 
+    pub(crate) fn install_theme(&mut self, t: Theme) {
+        self.cfg.theme.clone_from(&t.name);
+        self.theme = Rc::new(self.dress(t));
+        self.cfg.save();
+        self.restyle();
+    }
+
     pub fn set_theme(&mut self, name: &str) {
         match theme::load(name) {
-            Ok(t) => {
-                self.theme = Rc::new(self.dress(t));
-                self.trial = None;
-                self.cfg.theme = name.into();
-                self.cfg.save();
-                self.restyle();
-            }
+            Ok(t) => self.install_theme(t),
             Err(e) => {
                 self.theme_time = theme_mtime(name);
                 self.say(format!("Theme {name}: {e}"));
@@ -1648,7 +1658,7 @@ impl App {
             self.sync_zone();
             self.ask_motion();
             self.gallery = None;
-            if !self.trying && self.trial.is_none() && theme_mtime(&self.cfg.theme) != self.theme_time {
+            if !self.trying && theme_mtime(&self.cfg.theme) != self.theme_time {
                 let n = self.cfg.theme.clone();
                 self.set_theme(&n);
             }
@@ -2772,6 +2782,14 @@ impl App {
             Ev::Here(h) => {
                 if self.d.friends.contains_key(&h.user.id) {
                     self.d.here.insert(h.user.id, h.presence);
+                    let in_header =
+                        self.fluxer()
+                            && self.d.channels.get(&self.chan).is_some_and(|c| {
+                                c.kind == 1 && c.recipients.first().is_some_and(|u| u.id == h.user.id)
+                            });
+                    if in_header {
+                        self.dirty = self.dirty.union(&Rect::new(0, 0, self.size.0, self.px(self.metrics().header)));
+                    }
                     if self.popup.is_none() {
                         self.dirty = self.dirty.union(&self.area_side).union(&self.area_right);
                     } else {
@@ -2858,7 +2876,7 @@ impl App {
                         g.features = features;
                     }
                     g.announcements_off = g.features.iter().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED");
-                    (g.name, g.icon) = (props.name, props.icon);
+                    (g.name, g.icon, g.banner) = (props.name, props.icon, props.banner);
                     if props.owner_id != 0 {
                         g.owner = props.owner_id;
                     }
@@ -3294,6 +3312,7 @@ impl App {
             features: g.properties.features.unwrap_or_default(),
             name: g.properties.name,
             icon: g.properties.icon,
+            banner: g.properties.banner,
             roles: g.roles.into_iter().map(|r| (r.id, r)).collect(),
             emojis: g.emojis,
             stickers: g.stickers,
@@ -4057,6 +4076,15 @@ impl App {
             }
             Act::FavEmoji(e) => self.fav_emoji(e),
             Act::FavSticker(id) => self.fav_sticker(id),
+            Act::FirstLook(layout) => {
+                let Some(t) = self.first_look.take() else { return };
+                self.keyboard_end();
+                if layout == crate::view::Layout::Fluxer {
+                    self.cfg.layout = layout;
+                    self.cfg.lists = layout.metrics().lists;
+                    self.set_theme(&t.name);
+                }
+            }
             Act::Layout(layout) => {
                 if layout == self.cfg.layout {
                     return;
@@ -4177,7 +4205,7 @@ impl App {
                 let items = vec![(what.into(), Act::Logout), ("Stay".into(), Act::Close)];
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
-            Act::Theme(n) => self.preview_theme(&n),
+            Act::Theme(n) => self.use_new_theme(&n),
             Act::ChooseFont(kind) => self.choose_font(kind),
             Act::Font(kind, name) => {
                 if matches!(self.popup, Some(Popup::Fonts(_))) {
@@ -4271,6 +4299,7 @@ impl App {
                 if !matches!(self.screen, Screen::Login { busy: false, .. }) {
                     return;
                 }
+                self.first_look = None;
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
@@ -5177,6 +5206,16 @@ impl App {
         }
         if e.k == K::Esc && self.voice.carry.take().is_some() {
             self.all();
+            return true;
+        }
+        if matches!(self.popup, Some(Popup::Settings { page: me::Page::Look, .. }))
+            && e.ctrl
+            && !e.shift
+            && !e.alt
+            && e.text.eq_ignore_ascii_case("z")
+            && self.can_undo_theme()
+        {
+            self.act(Act::Make(maker::Do::Undo));
             return true;
         }
         let used = self.capture_key(e) || self.shortcut(e) || self.tab_key(e);

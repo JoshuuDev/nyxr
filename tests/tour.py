@@ -12,10 +12,14 @@ import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, sub
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
 EXPECT = {
+    "first-look": [r'log target initial: Some\(\(FirstLook\(Nyxr', r'log target second: Some\(\(FirstLook\(Fluxer',
+                   r'log theme chosen: .*uses familiar-light, shows familiar-light', r'log lists chosen: \[320, 264\]',
+                   r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
-    "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
-               r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses wired, shows familiar-dark',
-               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log lists restored: \[232, 224\]'],
+    "layout": [r'GET /banners/\d+/skyline\.webp .*"animated": "false"', r'GET /role-icons/\d+/operator\.webp ',
+               r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
+               r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses familiar-dark, shows familiar-dark',
+               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log where direct: Mira', r'log lists restored: \[232, 224\]'],
     "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
                 r'log composer second: "" reply false edit false files 0', r'log composer first: "First draft"',
                 r'log where away: off-topic', r'log where restored: general', r'log composer restart: "First draft"'],
@@ -265,11 +269,11 @@ EXPECT = {
                 r'WS 14 .*"thread_member_lists": \["\d+"\]', r'WS 14 .*"thread_member_lists": \[\]', r'POST /channels/\d+/messages/\d+/threads .*"Weather log"', r'PATCH /channels/\d+ .*"name": "Weather log 2"',
                 r'PATCH /channels/\d+/thread-members/@me/settings .*"flags": 2', r'DELETE /channels/\d+/thread-members/@me ', r'PUT /channels/\d+/thread-members/@me ', r'DELETE /channels/\d+ ',
                 r'PATCH /channels/\d+ .*"archived": true', r'PATCH /channels/\d+ .*"archived": false', r'PATCH /channels/\d+ .*"locked": true', r'POST /channels/\d+/threads .*"type": 12'],
-    "theme-picker": [r'log theme trial: .*uses wired, shows porcelain', r'copied "# nyxr theme: porcelain',
+    "theme-picker": [r'log theme trial: .*uses porcelain, shows porcelain', r'copied "# nyxr theme: porcelain',
                      r'log theme undone: .*uses wired, shows wired', r'log theme kept: .*uses kiln, shows kiln',
-                     r'log theme escaped: .*uses kiln, shows kiln', r'log theme light: .*shows page',
+                     r'log theme escaped: .*uses gelato, shows gelato', r'log theme light: .*shows page',
                      r'log theme for-light: .*shows porcelain', r'log theme still-light: .*shows porcelain',
-                     r'log theme dark: .*shows phosphor', r'log theme interrupted: .*uses phosphor, shows gelato',
+                     r'log theme dark: .*shows phosphor', r'log theme interrupted: .*uses porcelain, shows porcelain',
                      r'log theme restored: .*shows porcelain', r'log theme restarted: .*shows phosphor',
                      r'log theme fixed: .*shows phosphor'],
     "themes": [r'log theme my theme: ".*radius = 0.*, uses my theme', r'log theme moss: ".*accent = ..#8fa35f.*, uses moss', r'log theme gone: "none", uses wired',
@@ -431,16 +435,21 @@ def run(tour, binary, out, verbose=False, server_args=()):
         wanted = len(re.findall("^check ", tour.read_text(encoding="utf-8"), re.M))
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
-        (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
+        if tour.stem != "first-look":
+            (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
         def session(url):
             return conf / "servers" / hashlib.sha256(url.encode()).hexdigest() / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
+        if tour.stem == "first-look":
+            env["NYXR_TOUR_PORT"] = str(port)
         # In the afternoon, so that no line between two days gets in the way.
         env.setdefault("TZ", f"UTC{time.gmtime().tm_hour - 15:+d}")
         if tour.stem in ("drafts", "files"):
             sample_files(pathlib.Path(out or d))
         args = {"returning": ["--lose"], "first": ["--first"], "network": ["--faults"]}.get(tour.stem, [])
+        if tour.stem == "layout":
+            args = ["--layout"]
         if tour.stem == "devices":
             args = ["--devices"]
         if tour.stem in ("uploads", "forum-upload"):

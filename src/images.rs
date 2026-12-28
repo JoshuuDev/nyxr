@@ -570,6 +570,10 @@ impl Store {
         }
     }
 
+    pub(crate) fn discard(&mut self, key: u64) {
+        self.map.remove(&key);
+    }
+
     pub fn clear(&mut self) {
         self.only(&[]);
         self.map.retain(|_, e| matches!(e.pic, Pic::Loading));

@@ -31,6 +31,34 @@ size 1360 840
 wait 300
 check fluxer-familiar-dark-wide
 shot fluxer-familiar-dark-wide.png
+size 1080 500
+move 180 250
+wheel -250
+wait 250
+check scrolled banner
+shot fluxer-scrolled.png
+size 1360 840
+press View(Dms)
+press Switcher
+type @mira
+key enter
+wait 900
+where direct
+move -1 -1
+check direct
+shot fluxer-direct.png
+size 920 360
+move 35 180
+wheel -2000
+wait 300
+check short rail
+shot fluxer-short.png
+size 1360 840
+key ctrl+k
+type gen
+key enter
+wait 900
+move -1 -1
 size 470 600
 wait 300
 check fluxer-familiar-dark-narrow

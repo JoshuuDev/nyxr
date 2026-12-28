@@ -273,7 +273,7 @@ impl Win {
                 win.set_ime_purpose(if private { ImePurpose::Password } else { ImePurpose::Normal });
                 self.private_input = private;
             }
-            let follow = self.app.cfg.follow_system;
+            let follow = self.app.cfg.follow_system || self.app.first_look.is_some();
             if follow != self.following {
                 self.following = follow;
                 #[cfg(target_os = "linux")]
@@ -474,7 +474,7 @@ impl ApplicationHandler<Ev> for Win {
                 }
                 a.focus(on);
             }
-            WindowEvent::ThemeChanged(mode) if a.cfg.follow_system => {
+            WindowEvent::ThemeChanged(mode) if a.cfg.follow_system || a.first_look.is_some() => {
                 a.system_scheme(Some(mode == winit::window::Theme::Dark));
             }
             WindowEvent::ModifiersChanged(m) => {

@@ -23,8 +23,13 @@
 | `familiar-dark` | Charcoal with violet accents |
 | `familiar-light` | Cool white with indigo accents |
 
-Pick one with Ctrl+T. You see it at once, and then keep it or undo. **Follow system**
-uses one theme while your desktop is light and another while it is dark.
+Open Look with Ctrl+T. Picking a theme saves it immediately. While Settings
+is open, **Undo** or Ctrl+Z on Look restores the theme and light/dark choices
+you had when you opened Settings. Closing Settings keeps your choice.
+
+**Follow system** uses one theme while your desktop is light and another
+while it is dark. Pick a theme to change the current one. The Light and Dark
+buttons let you choose either one without changing the desktop.
 
 "Make" there builds a theme from a background, a text
 colour and an accent, and starts with the fonts of the theme you use. The other
@@ -70,10 +75,13 @@ stay on this computer under `interface_font`, `names_font` and `code_font`.
 
 ## Layout
 
+On a new installation, sign-in offers two previews. Choose Fluxer for the
+matching dark or light theme based on your desktop. Signing in without
+choosing keeps nyxr and wired.
+
 Settings → Look lets you switch between **nyxr** (the default) and **Fluxer**.
 The layout stays when you change themes. Choosing Fluxer also offers two
-optional palettes, `familiar-dark` and `familiar-light`. Preview either and
-choose Keep or Undo as usual. These are nyxr themes inspired by the desktop
+optional palettes, `familiar-dark` and `familiar-light`. These are nyxr themes inspired by the desktop
 client. They use installed sans-serif fonts and adjust some accent colours
 for contrast.
 
@@ -85,6 +93,15 @@ for contrast.
 | User controls | 44 high under channels | 58 high across both lists, with call controls above |
 | Messages | 40 pictures, text starts at 64 | 40 pictures, text starts at 68, taller names and reactions |
 | Members | 224 wide, 28 pictures | 264 wide, 32 pictures and more space between rows |
+
+In the Fluxer layout the first button opens direct messages. Quick switcher,
+Friends and Personal notes (when available) are above the conversations.
+In servers, scroll the channel list to shrink the banner. A lock marks a
+channel with restricted viewing or voice access. A role icon can appear
+beside the author's name.
+
+Scroll past the last server to explore public servers or add one. Message
+headers show the day and time, or just the time in compact and narrow views.
 
 Both group messages within seven minutes. Dragged list widths carry over.
 Double-click a divider to use the current layout's width again. A narrow

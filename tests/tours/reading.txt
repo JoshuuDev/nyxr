@@ -44,3 +44,19 @@ check narrow
 size 2200 1480 200
 wait 1200
 check hidpi
+size 1200 1700 100
+key ctrl+t
+wheel -900
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+press Size(Text, 1)
+key esc
+move -1 -1
+wait 300
+check large reply
+shot nyxr-reply-large.png

@@ -12,6 +12,11 @@ const REST: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Sign {
+    Notes,
+    Dashed,
+    Explore,
+    Folder,
+    Lock,
     Favourites,
     Messages,
     Add,
@@ -371,6 +376,49 @@ impl Sign {
     /// The word for it, what it does, its key, and the drawing.
     fn row(self) -> (&'static str, &'static str, Option<Cmd>, &'static [S]) {
         match self {
+            Sign::Notes => (
+                "notes",
+                "Personal notes",
+                None,
+                &[
+                    Line(&[(13., 4.), (4., 4.), (4., 20.), (20., 20.), (20., 11.)]),
+                    Line(&[(10., 14.), (11., 10.), (18., 3.), (21., 6.), (14., 13.), (10., 14.)]),
+                ],
+            ),
+            Sign::Dashed => {
+                const RING: [S; 16] = {
+                    let mut arcs = [const { Arc(0., 0., 0., 0., 0.) }; 16];
+                    let mut i = 0;
+                    while i < 16 {
+                        let at = i as f32 * 22.5;
+                        arcs[i] = Arc(12., 12., 11., at, at + 10.);
+                        i += 1;
+                    }
+                    arcs
+                };
+                ("", "", None, &RING)
+            }
+            Sign::Explore => (
+                "public",
+                "Explore public servers",
+                None,
+                &[Arc(12., 12., 9., 0., 360.), Full(&[(17., 7.), (14., 14.), (7., 17.), (10., 10.), (17., 7.)])],
+            ),
+            Sign::Folder => (
+                "folder",
+                "Folder",
+                None,
+                &[
+                    Line(&[(3., 6.), (10., 6.), (12., 8.), (21., 8.), (21., 19.), (3., 19.), (3., 6.)]),
+                    Line(&[(3., 11.), (21., 11.)]),
+                ],
+            ),
+            Sign::Lock => (
+                "private",
+                "Private channel",
+                None,
+                &[Arc(12., 10., 5., 180., 360.), Full(&[(5., 10.), (19., 10.), (19., 20.), (5., 20.), (5., 10.)])],
+            ),
             Sign::Favourites => ("★", "Favourites", None, STAR),
             Sign::Messages => ("@", "Direct messages", None, BUBBLE),
             Sign::Add => ("add", "Join or create a server", None, PLUS),
@@ -611,24 +659,44 @@ impl App {
         self.drawing(cv, s, r, self.icon_size(), col);
     }
 
+    /// The lock describes the everyone overwrite, even for an administrator.
+    pub(crate) fn channel_lock(&self, ch: &crate::model::Channel) -> bool {
+        const VIEW: u64 = 1 << 10;
+        const CONNECT: u8 = 20;
+        if ch.guild_id == 0 || !matches!(ch.kind, 0 | 2 | 5 | 13 | 15 | 16 | 998) {
+            return false;
+        }
+        if ch.is_voice() && !self.d.can_in(ch.id, CONNECT) {
+            return true;
+        }
+        let bits = if ch.is_voice() { VIEW | 1 << CONNECT } else { VIEW };
+        ch.nsfw_override != Some(true)
+            && ch.permission_overwrites.iter().any(|o| o.id == ch.guild_id && o.deny & bits != 0)
+    }
+
     /// What stands before a channel in a list. A sound shows where people talk.
     pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
-        if self.fluxer() && self.cfg.icons {
-            let sign = match ch.kind {
-                2 | 13 => Some(Sign::Sound),
-                10..=12 => Some(Sign::Threads),
-                15 | 16 => Some(Sign::Messages),
-                _ => None,
-            };
-            if let Some(s) = sign {
-                return self.drawing(cv, s, r, r.w, col);
-            }
+        let flux = self.fluxer();
+        if !self.cfg.icons {
+            return self.mark_txt(cv, ch.mark(), r, col);
         }
-        if ch.kind == 2 && self.cfg.icons {
-            let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
-            return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
+        let sign = match ch.kind {
+            2 | 13 => Some(Sign::Sound),
+            10..=12 if flux => Some(Sign::Threads),
+            15 | 16 if flux => Some(Sign::Messages),
+            _ => None,
+        };
+        if let Some(s) = sign {
+            self.drawing(cv, s, r, if flux { r.w } else { self.px(14.) }, col);
+        } else {
+            self.mark_txt(cv, ch.mark(), r, col);
         }
-        self.mark_txt(cv, ch.mark(), r, col);
+        if (flux || r.w >= self.px(12.)) && self.channel_lock(ch) {
+            let d = self.px(if flux { 12. } else { 10. });
+            let y = if flux { r.y + (r.h - r.w) / 2 - self.px(2.) } else { r.y + r.h / 2 - self.px(13.) };
+            let lock = Rect::new(r.right() - d / 2 - self.px(1.), y, d, d);
+            self.drawing(cv, Sign::Lock, lock, d, col);
+        }
     }
 
     /// An icon of any size in the middle of a place.
@@ -763,7 +831,11 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 69] = [
+    const ALL: [Sign; 73] = [
+        Sign::Notes,
+        Sign::Explore,
+        Sign::Folder,
+        Sign::Lock,
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,

@@ -10,7 +10,7 @@ use crate::view::Face;
 use std::rc::Rc;
 
 mod gallery;
-pub use gallery::{Gallery, Sample};
+pub use gallery::{Before, Gallery, Sample};
 
 /// Where the pointer took hold of the colour picker.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,9 +22,9 @@ pub enum Grip {
 #[derive(Clone, Debug)]
 pub enum Do {
     New,
-    Keep,
     Follow,
-    UseFor(bool),
+    ChoosePair(bool),
+    Pair(bool, String),
     Undo,
     Edit(String),
     Copy(String),
@@ -299,7 +299,6 @@ impl App {
     }
 
     fn open_maker(&mut self, file: Option<String>) {
-        self.undo_theme();
         let name = file.clone().unwrap_or_else(|| self.cfg.theme.clone());
         let t = match theme::load(&name) {
             Ok(t) => t,
@@ -316,9 +315,8 @@ impl App {
     pub fn leave_maker(&mut self) -> bool {
         let open = self.maker().is_some();
         if open {
-            self.popup = None;
-            self.stop_trying();
             self.open_settings(crate::me::Page::Look);
+            self.stop_trying();
             self.all();
         }
         open
@@ -327,8 +325,8 @@ impl App {
     pub fn make(&mut self, d: Do) {
         match d {
             Do::Follow => self.follow_system(),
-            Do::UseFor(dark) => self.use_for(dark),
-            Do::Keep => self.set_theme(&self.theme.name.clone()),
+            Do::ChoosePair(dark) => self.choose_pair(dark),
+            Do::Pair(dark, name) => self.assign_theme(dark, name),
             Do::Undo => self.undo_theme(),
             Do::New => self.open_maker(None),
             Do::Edit(n) => self.open_maker(Some(n)),
@@ -352,7 +350,6 @@ impl App {
                     return self.say(format!("Could not delete {n}: {e}"));
                 }
                 self.gallery = None;
-                self.undo_theme();
                 if !theme::is_builtin(&n) {
                     self.relink_theme(&n, None);
                 }
@@ -437,7 +434,6 @@ impl App {
                 return self.say(format!("Could not rename {old}: {e}"));
             }
             self.gallery = None;
-            self.undo_theme();
             self.relink_theme(old, Some(&new));
             if self.cfg.theme == old {
                 self.set_theme(&new);

@@ -453,3 +453,174 @@ fn changing_layout_preserves_the_reading_position() {
         assert_eq!((now, y), (id, offset));
     }
 }
+
+#[test]
+fn desktop_server_actions_scroll_after_servers_and_never_become_drag_targets() {
+    use crate::join::Do;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    for flux in [false, true] {
+        d.a.act(Act::Layout(if flux { crate::view::Layout::Fluxer } else { crate::view::Layout::Nyxr }));
+        d.paint();
+        let order: Vec<_> =
+            d.a.hits
+                .iter()
+                .filter_map(|h| match h.act {
+                    Act::View(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
+        let front = if flux { [Place::Dms, Place::Favs] } else { [Place::Favs, Place::Dms] };
+        assert_eq!(&order[..2], &front);
+    }
+    d.a.resize(900, 245, 1.);
+    d.a.rail_scroll = 10000.;
+    d.paint();
+    let action =
+        |want: fn(&Do) -> bool| d.a.hits.iter().find(|h| matches!(&h.act, Act::Servers(s) if want(s))).unwrap().r;
+    let add = action(|a| matches!(a, Do::Open));
+    let explore = action(|a| matches!(a, Do::Explore));
+    assert!(add.y > explore.bottom());
+    assert_eq!(add.intersect(&d.a.haul.rail), add);
+    for spot in &d.a.haul.spots {
+        assert!(spot.seen.intersect(&add).empty() && spot.seen.intersect(&explore).empty());
+    }
+}
+
+#[test]
+fn desktop_direct_navigation_counts_notes_once_when_revealing_a_chat() {
+    let mut d = desk();
+    for id in 300..320 {
+        let kind = if id == 300 { 999 } else { 1 };
+        d.a.d.channels.insert(id, Channel { id, kind, last_message_id: id + 1000, ..Default::default() });
+    }
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.resize(940, 400, 1.);
+    d.open(301, 990..1001);
+    d.paint();
+    assert!(d.a.side_scroll > 0.);
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Open(301)) && h.r.h > 30));
+    d.a.step_channel(false, false);
+    d.paint();
+    assert_eq!(d.a.chan, 300);
+    assert_eq!(d.a.side_scroll, 0.);
+    assert_eq!(d.a.hits.iter().filter(|h| matches!(h.act, Act::Open(300))).count(), 1);
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Friends(_))));
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Group(crate::group::Do::Pick(0)))));
+}
+
+#[test]
+fn theme_undo_survives_page_changes_and_stops_at_the_settings_window() {
+    use crate::maker::Do;
+    let mut d = desk();
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("dusk".into()));
+    assert_eq!(d.a.cfg.theme, "dusk");
+    d.a.open_settings(me::Page::Chat);
+    d.paint();
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("page".into()));
+    d.paint();
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Make(Do::Undo))));
+    d.a.key(KeyIn { k: K::Char, text: "z".into(), ctrl: true, shift: false, alt: false });
+    assert_eq!(d.a.cfg.theme, "wired");
+    assert!(!d.a.can_undo_theme());
+    d.a.act(Act::Theme("dusk".into()));
+    d.a.act(Act::Close);
+    d.paint();
+    d.a.open_settings(me::Page::Look);
+    assert_eq!(d.a.cfg.theme, "dusk");
+    assert!(!d.a.can_undo_theme());
+}
+
+#[test]
+fn theme_changes_follow_the_active_slot_and_undo_restores_both_slots() {
+    use crate::maker::Do;
+    let mut d = desk();
+    d.a.cfg.follow_system = true;
+    d.a.system_scheme(Some(false));
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("porcelain".into()));
+    d.a.act(Act::Make(Do::Pair(true, "dusk".into())));
+    assert_eq!(d.a.cfg.theme, "porcelain");
+    d.a.system_scheme(Some(true));
+    assert_eq!(d.a.cfg.theme, "dusk");
+    d.a.act(Act::Make(Do::Undo));
+    assert_eq!(d.a.cfg.theme, "wired");
+    assert_eq!(d.a.cfg.themes, ["page", "wired"]);
+    assert!(!d.a.can_undo_theme());
+}
+
+#[test]
+fn desktop_banner_collapses_and_leaves_with_its_server() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().banner = Some("skyline".into());
+    d.a.resize(1040, 360, 1.);
+    for id in 300..315 {
+        d.a.d.channels.insert(id, Channel { id, guild_id: TEA, ..Default::default() });
+    }
+    d.paint();
+    let top = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Open(GENERAL))).unwrap().r.y;
+    let y = top(&d);
+    let key = d.a.lay.banner.unwrap();
+    d.a.wheel_at(-40., (155, 175));
+    d.paint();
+    assert_eq!(d.a.lay.banner, Some(key));
+    assert_eq!(top(&d), y - 40);
+    d.a.act(Act::View(Place::Dms));
+    d.paint();
+    assert!(d.a.lay.banner.is_none());
+}
+
+#[test]
+fn locks_describe_everyone_and_the_highest_role_supplies_the_picture() {
+    let d = desk();
+    let mut c = d.a.d.channels[&GENERAL].clone();
+    c.permission_overwrites = vec![Overwrite { id: TEA, deny: 1 << 20, ..Default::default() }];
+    assert!(!d.a.channel_lock(&c));
+    c.kind = 2;
+    assert!(d.a.channel_lock(&c));
+    c.kind = 0;
+    c.permission_overwrites[0].deny = 1 << 10;
+    assert!(d.a.channel_lock(&c));
+    c.permission_overwrites[0].id = MIRA;
+    assert!(!d.a.channel_lock(&c));
+    let mut g = Guild::default();
+    g.members.insert(MIRA, Mem { roles: vec![3, 4, 5], ..Default::default() });
+    for (id, position) in [(3, 1), (4, 2), (5, 2)] {
+        g.roles.insert(id, Role { id, position, icon: Some("example".into()), ..Default::default() });
+    }
+    assert_eq!(g.icon_role(MIRA).unwrap().id, 4);
+}
+
+#[test]
+fn large_reply_text_has_its_own_line_and_click_target() {
+    let mut d = desk();
+    d.open(GENERAL, 1000..1001);
+    let reply = &mut d.a.log().msgs[0];
+    reply.kind = 19;
+    reply.referenced_message = Some(Box::new(msg(999, GENERAL, ME)));
+    d.a.cfg.sizes[Sz::Text as usize] = 200;
+    d.a.restyle();
+    d.paint();
+    let preview = d.a.hits.iter().find(|h| matches!(h.act, Act::Jump(999))).unwrap().r;
+    let author =
+        d.a.hits.iter().find(|h| matches!(h.act, Act::Profile(MIRA)) && h.r.x >= d.a.area_msgs.x + 64).unwrap().r;
+    assert!(preview.h >= 40 && preview.bottom() <= author.y, "{preview:?} {author:?}");
+}
+
+#[test]
+fn a_long_channel_name_leaves_the_topic_clickable() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let ch = d.a.d.channels.get_mut(&GENERAL).unwrap();
+    ch.name = "long-channel-name".repeat(12);
+    ch.topic = "Guidelines and links".into();
+    d.a.resize(600, 500, 1.);
+    d.paint();
+    let topic = d.a.hits.iter().find(|h| matches!(h.act, Act::Topic)).unwrap().r;
+    assert!(topic.w > 40);
+    assert!(matches!(d.a.hit(topic.right() - 1, topic.h / 2).unwrap().act, Act::Topic));
+}

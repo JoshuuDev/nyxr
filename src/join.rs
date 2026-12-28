@@ -20,6 +20,7 @@ const MOST: usize = 10;
 #[derive(Clone, Debug)]
 pub enum Do {
     Open,
+    Explore,
     Tab(Tab),
     Preview,
     Accept(String),
@@ -246,6 +247,12 @@ impl App {
     pub fn join_act(&mut self, d: Do) {
         match d {
             Do::Open => self.over(Popup::Places(Panel::default())),
+            Do::Explore => {
+                if self.net.http.discovery {
+                    self.over(Popup::Places(Panel::default()));
+                    return self.join_act(Do::Tab(Tab::Discover));
+                }
+            }
             Do::Tab(t) => {
                 let Some(p) = self.panel_mut() else { return };
                 (p.tab, p.scroll, p.error, p.busy) = (t, 0.0, None, false);

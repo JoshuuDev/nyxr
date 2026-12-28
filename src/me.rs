@@ -263,6 +263,7 @@ impl App {
     }
 
     pub fn open_settings(&mut self, page: Page) {
+        self.remember_theme();
         self.under = None;
         self.binding = None;
         let fresh = !matches!(self.popup, Some(Popup::Settings { .. }));
