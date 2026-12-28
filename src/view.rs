@@ -656,7 +656,7 @@ impl App {
         let fresh = self.first_look.is_some() && !busy && code.is_none();
         let line = self.px(40.0).min(h / if fresh { 10 } else { 8 });
         let pad = self.px(12.0);
-        let mut r = Rect::new(pad, h / 2 - if fresh { 4 } else { 3 } * line, (w - 2 * pad).max(1), line);
+        let mut r = Rect::new(pad, h / 2 - if fresh { line * 19 / 4 } else { 3 * line }, (w - 2 * pad).max(1), line);
         self.centre(cv, "nyxr", r, Face::Big, c.bright);
         r.y += line;
         let server = self.cfg.instance.strip_prefix("https://").unwrap_or(&self.cfg.instance).to_owned();
@@ -682,6 +682,9 @@ impl App {
                 }
             }
             if fresh {
+                let title = Rect { h: line * 3 / 4, ..r };
+                self.centre(cv, "Choose a look", title, Face::Ui, c.text);
+                r.y += title.h;
                 self.first_cards(cv, Rect { y: r.y + line / 4, h: 2 * line, ..r });
                 r.y += 2 * line;
             }
@@ -1134,8 +1137,7 @@ impl App {
             }
         }
         let (bars, user) = self.footer(area);
-        let list = Rect::new(area.x, hh + line, area.w - line, (bars.y - hh - line).max(0));
-        self.area_side = list;
+        let mut list = Rect::new(area.x, hh + line, area.w - line, (bars.y - hh - line).max(0));
         self.voice.spots.clear();
         let guild = matches!(place, Place::Guild(1..));
         let rh = self.px(if guild { m.channel } else { m.member });
@@ -1157,6 +1159,11 @@ impl App {
             }
             _ => None,
         };
+        if banner.is_some() {
+            // The picture takes the place of the line below the title, and moves with the list.
+            (list.y, list.h) = (hh, (bars.y - hh).max(0));
+        }
+        self.area_side = list;
         let extra = banner.as_ref().map_or(0, |b| b.h as i32 - hh);
         let nav = if direct { (2 + i32::from(notes.is_some())) * rh } else { extra };
         let height = |a: &App, id, person| {
