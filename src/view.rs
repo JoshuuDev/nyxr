@@ -1782,11 +1782,39 @@ impl App {
         let pad = self.px(if flux { m.inset } else { EDGE });
         let foot = self.px(24.0);
         let btn = self.px(if flux { 40. } else { 36. });
+        let floor = self.px(m.inset);
+        let bottom = area.bottom() - if flux { floor } else { foot };
+        let rad = self.px(t.shape.radius as f32 + if flux { 2. } else { 0. });
+        let inner = self.px(8.);
         if let Some(why) = self.why_silenced(self.chan) {
             let left = self.d.quiet_until(self.chan) - crate::now();
             self.hush = (left > 0).then(|| Instant::now() + Duration::from_secs(left as u64 + 1));
-            let r = Rect::new(area.x + pad, area.bottom() - foot - btn, area.w - 2 * pad, btn);
-            cv.boxed(r, self.px(t.shape.radius as f32), self.px(t.shape.border as f32), c.border, c.bg);
+            if flux {
+                let why = if self.d.silenced(self.chan) == Some(crate::admin::Silence::Denied) {
+                    if self.d.channels.get(&self.chan).is_some_and(|c| c.archived()) {
+                        "This thread is archived."
+                    } else {
+                        "You can't send messages in this channel."
+                    }
+                } else {
+                    &why
+                };
+                let lh = self.ed.with_buffer(|b| b.metrics().line_height as i32);
+                let h = (lh + 2 * inner).max(self.px(m.composer));
+                let r = Rect::new(area.x + pad, bottom - h, area.w - 2 * pad, h);
+                cv.boxed(r, rad, self.px(t.shape.border as f32), crate::tint::mix(c.border, c.bg, 0.45), c.input);
+                let cy = r.y + h / 2;
+                let mut x = r.x + 2 * inner;
+                if self.cfg.icons && r.w >= self.px(220.) {
+                    let add = Rect::new(area.x + self.px(EDGE), cy - btn / 2, btn, btn);
+                    self.drawing(cv, Sign::Plus, add, self.px(18.), c.faint);
+                    x = area.x + self.px(m.text + 4.);
+                }
+                self.txt(cv, why, x, cy, r.right() - inner - x, Face::Msg, c.faint);
+                return r.y - foot;
+            }
+            let r = Rect::new(area.x + pad, bottom - btn, area.w - 2 * pad, btn);
+            cv.boxed(r, rad, self.px(t.shape.border as f32), c.border, c.bg);
             self.txt(cv, &why, r.x + self.px(12.0), r.y + btn / 2, r.w - self.px(24.0), Face::Ui, c.muted);
             return r.y - self.px(8.0);
         }
@@ -1803,7 +1831,7 @@ impl App {
             self.record_view(cv, r);
             return r.y - self.px(8.0);
         }
-        let (inner, small) = (self.px(8.0), self.px(4.0));
+        let small = self.px(4.);
         // What is written stands below what was written.
         let ex = area.x + self.px(m.text);
         let ex = if flux { ex.min((area.right() - pad - inner - self.px(40.)).max(area.x + pad + inner)) } else { ex };
@@ -1836,14 +1864,11 @@ impl App {
         let extra = if has_ctx { ctx_h } else { 0 } + files_h;
         // Leave the title and at least one line of chat above a long draft.
         let controls = if separate { btn } else { 0 };
-        let floor = self.px(m.inset);
         let space = area.h - self.px(m.header + 48.) - foot - floor - extra - controls - 2 * inner;
         let shown = lines.min((space / lh.max(1)).clamp(1, 9));
         let box_h = (shown * lh + 2 * inner).max(self.px(m.composer));
         let height = box_h + extra + controls;
-        let bottom = area.bottom() - if flux { floor } else { foot };
         let outer = Rect::new(area.x + pad, bottom - height, area.w - 2 * pad, height);
-        let rad = self.px(t.shape.radius as f32 + if flux { 2. } else { 0. });
         cv.boxed(outer, rad, self.px(t.shape.border as f32), c.border, c.input);
         let mut y = outer.y;
         let tx = outer.x + inner + self.px(4.0);
