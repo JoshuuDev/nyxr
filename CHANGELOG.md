@@ -28,6 +28,12 @@
   they were in use. The folder may take 256 MB instead of 64, and large files at most half
   of that. Voice messages and other sound up to 8 MB are kept there as well.
 
+**Video**
+
+- Videos whose sound is stored far from the pictures no longer play in slow motion. nyxr
+  keeps both places of the file loaded, instead of asking the server again at each step
+  from one to the other.
+
 **Finding out what is wrong**
 
 - Settings, About has two new switches, both off. One keeps a debug log: requests, errors
