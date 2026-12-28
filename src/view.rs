@@ -546,10 +546,14 @@ impl App {
                 };
                 self.centre(cv, &s, Rect::new(0, 0, w, h), Face::Ui, t.colors.muted);
                 // Nobody should be stuck with a server that is gone.
-                if self.offline.is_some() && self.net.http.api.is_empty() {
+                if self.offline.is_some() {
                     let (bw, line) = (self.px(260.0), self.px(40.0));
-                    let r = Rect::new((w - bw) / 2, h / 2 + line, bw, line);
-                    self.button(cv, r, "Use another server", Act::Home(crate::home::Do::Ask), false);
+                    let mut r = Rect::new((w - bw) / 2, h / 2 + line, bw, line);
+                    if self.net.http.api.is_empty() {
+                        self.button(cv, r, "Use another server", Act::Home(crate::home::Do::Ask), false);
+                        r.y += line + self.px(8.0);
+                    }
+                    self.others_view(cv, r);
                 }
             }
             Screen::Main => {
@@ -640,6 +644,8 @@ impl App {
         r.y += line + self.px(8.0);
         let s = format!("Server: {}", crate::home::name(&self.cfg.instance));
         self.centre(cv, &s, r, Face::Ui, c.faint);
+        r.y += line + self.px(8.0);
+        self.others_view(cv, btn(r));
     }
 
     fn main_view(&mut self, cv: &mut Canvas) {

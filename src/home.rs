@@ -1,9 +1,7 @@
-//! Which Fluxer server nyxr belongs to: how its address is written, the session kept for it,
-//! and choosing another one. A session is only ever sent to the server that it came from.
+//! Which Fluxer server nyxr belongs to: how its address is written, and choosing another one.
 use crate::app::*;
 use crate::canvas::{Canvas, Rect};
 use crate::view::Face;
-use std::path::{Path, PathBuf};
 
 pub const OFFICIAL: &str = "https://fluxer.com";
 
@@ -11,7 +9,9 @@ pub const OFFICIAL: &str = "https://fluxer.com";
 #[derive(Default)]
 pub struct Asked {
     pub q: String,
-    error: Option<String>,
+    /// The account that was in use before adding another.
+    pub from: Option<usize>,
+    pub error: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -82,7 +82,7 @@ pub fn safe(instance: &str, endpoint: &str) -> bool {
 }
 
 /// Every server has a file of its own. No two addresses share one: `+` is in no address.
-fn file(instance: &str) -> String {
+pub fn file(instance: &str) -> String {
     let (host, end) = match instance.strip_prefix("http://") {
         Some(h) => (h, "+http"),
         None => (name(instance), ""),
@@ -96,52 +96,21 @@ fn file(instance: &str) -> String {
     format!("session-{host}{port}{end}")
 }
 
-pub fn token_path(instance: &str) -> PathBuf {
-    crate::config_dir().join(file(instance))
-}
-
-/// Earlier versions had one session, and didn't note whose it was. The official server
-/// keeps it. Any other could be the wrong one, so there it takes signing in once more.
-fn adopt(dir: &Path, instance: &str) {
-    let old = dir.join("session");
-    if !old.exists() {
-        return;
-    }
-    if instance != OFFICIAL || std::fs::rename(&old, dir.join(file(instance))).is_err() {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
-fn token(dir: &Path, instance: &str) -> Option<String> {
-    adopt(dir, instance);
-    let t = std::fs::read_to_string(dir.join(file(instance))).ok()?;
-    Some(t.trim().to_string()).filter(|t| !t.is_empty())
-}
-
-pub fn save_token(instance: &str, t: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    crate::os::own_dir(&crate::config_dir())?;
-    let tmp = crate::config_dir().join("session.tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::os::private_file(&tmp)?;
-    f.write_all(t.as_bytes())?;
-    std::fs::rename(tmp, token_path(instance))
-}
-
 impl App {
     pub fn sign_in(&mut self) {
         self.offline = None;
-        match token(&crate::config_dir(), &self.cfg.instance) {
+        match self.cfg.accounts.token(&self.cfg.instance) {
             Some(t) => {
                 self.home = None;
                 self.net.connect(t);
             }
-            None => self.screen = Screen::Login { code: None, error: None, busy: false },
+            None => {
+                let a = &self.cfg.accounts;
+                let ended = a.list.iter().find(|k| k.ended && Some(&k.key) == a.active.as_ref());
+                let error = ended.map(|k| format!("The session of {} ended. Sign in again.", k.name));
+                self.screen = Screen::Login { code: None, error, busy: false };
+            }
         }
-    }
-
-    pub fn forget_token(&self) {
-        let _ = std::fs::remove_file(token_path(&self.cfg.instance));
     }
 
     /// Whether another server can be chosen: not while a session or a sign-in is going on.
@@ -168,34 +137,25 @@ impl App {
         }
         match d {
             Do::Ask => self.home = Some(Asked::default()),
-            Do::Back => self.home = None,
+            Do::Back => {
+                let from = self.home.take().and_then(|h| h.from);
+                self.next = from.map(crate::accounts::Next::Known);
+            }
             Do::Use => {
                 let Some(h) = &mut self.home else { return };
                 match address(&h.q) {
                     Err(e) => h.error = Some(e),
                     Ok(to) => {
+                        let adding = h.from.is_some();
                         self.home = None;
-                        if to != self.cfg.instance {
-                            self.move_to(to);
+                        if adding || to != self.cfg.instance {
+                            self.next = Some(crate::accounts::Next::At(to));
                         }
                     }
                 }
             }
         }
         self.all();
-    }
-
-    fn move_to(&mut self, to: String) {
-        // Channels of one server mean nothing to another.
-        self.cfg.last = 0;
-        self.cfg.been.clear();
-        self.cfg.tabs = None;
-        self.cfg.instance.clone_from(&to);
-        self.cfg.save();
-        self.net.disconnected();
-        self.net = crate::net::Net::opening(to, self.net.tx.clone());
-        self.offline = None;
-        self.screen = Screen::Connecting;
     }
 
     pub fn home_key(&mut self, e: &KeyIn) -> bool {
@@ -248,6 +208,8 @@ impl App {
         self.button(cv, row(r.y), "Use this server", Act::Home(Do::Use), true);
         r.y += line + self.px(8.0);
         self.button(cv, row(r.y), "Back", Act::Home(Do::Back), false);
+        r.y += line + self.px(24.0);
+        self.others_view(cv, row(r.y));
         true
     }
 }
@@ -323,21 +285,5 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), all.len());
-    }
-
-    #[test]
-    fn the_session_of_an_earlier_version_only_goes_to_the_official_server() {
-        let dir = std::env::temp_dir().join(format!("nyxr-home-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let old = dir.join("session");
-        std::fs::write(&old, "one\n").unwrap();
-        assert_eq!(token(&dir, OFFICIAL).as_deref(), Some("one"));
-        assert!(!old.exists());
-        assert_eq!(token(&dir, "https://chat.example.com"), None);
-        assert_eq!(token(&dir, OFFICIAL).as_deref(), Some("one"));
-        std::fs::write(&old, "two").unwrap();
-        assert_eq!(token(&dir, "https://chat.example.com"), None);
-        assert!(!old.exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

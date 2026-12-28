@@ -544,6 +544,7 @@ impl App {
         for (id, name) in STATUS.iter().filter(|s| s.0 != self.d.set.status) {
             v.push((format!("Appear as {}", name.to_lowercase()), self.appear(id)));
         }
+        v.push(("Switch account".into(), Act::Accounts(crate::accounts::Do::List)));
         v.push(("Settings".into(), Act::Settings(Page::Look)));
         v.push(("Copy user ID".into(), Act::CopyText(self.d.me.id.to_string())));
         v

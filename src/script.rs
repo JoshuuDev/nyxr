@@ -19,6 +19,7 @@
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! field NAME (what the one-line field says and what is selected in it),
+//! account NAME (whose folder is in use, and all accounts),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
@@ -363,6 +364,12 @@ pub fn run(path: &str) {
                 let count = last.reactions.first().map_or(0, |r| r.count);
                 println!("log {arg}: {offline}, pending {pending}, last {:?}, reactions {count}", last.content);
             }
+            "account" => {
+                let home = a.cfg.accounts.home();
+                let own = home.strip_prefix(a.cfg.accounts.root()).unwrap_or(&home).display().to_string();
+                let names: Vec<String> = (0..a.cfg.accounts.list.len()).map(|i| a.cfg.accounts.label(i)).collect();
+                println!("log account {arg}: {own}, {} of {names:?}", a.d.me.username);
+            }
             "log" => {
                 let l = a.log();
                 println!(
@@ -396,7 +403,7 @@ pub fn run(path: &str) {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
                 println!(
                     "log session {arg}: {}, pictures {}, {}",
-                    there(crate::home::token_path(&a.cfg.instance)),
+                    if a.cfg.accounts.token(&a.cfg.instance).is_some() { "there" } else { "gone" },
                     there(crate::cache_dir().join("img")),
                     if a.quit { "ends" } else { "goes on" }
                 );
@@ -528,9 +535,13 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
     let next = a.next_wake().map_or(end, |w| w.min(end));
     let event = rx.recv_timeout(next.saturating_duration_since(Instant::now()));
     let start = Instant::now();
-    if let Ok(e) = event {
-        a.on_ev(e);
+    match event {
+        Ok(Ev::Of(era, _)) if era != a.net.era => {}
+        Ok(Ev::Of(_, e)) => a.on_ev(*e),
+        Ok(e) => a.on_ev(e),
+        Err(_) => {}
     }
+    a.change_over();
     a.tick();
     paint(a, buf);
     start.elapsed()

@@ -5,7 +5,7 @@ use crate::app::App;
 use crate::model::Id;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io::Write;
+use std::path::Path;
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct History {
@@ -13,29 +13,17 @@ pub struct History {
     by_place: HashMap<Id, Vec<String>>,
 }
 
-fn path() -> std::path::PathBuf {
-    crate::config_dir().join("searches")
-}
-
-pub fn forget() {
-    let _ = std::fs::remove_file(path());
-}
-
 impl History {
-    fn load(account: Id) -> Self {
-        std::fs::read(path())
+    fn load(dir: &Path, account: Id) -> Self {
+        std::fs::read(dir.join("searches"))
             .ok()
             .and_then(|b| serde_json::from_slice::<Self>(&b).ok())
             .filter(|h| h.account == account)
             .unwrap_or_else(|| Self { account, ..Default::default() })
     }
 
-    fn save(&self) -> std::io::Result<()> {
-        crate::os::own_dir(&crate::config_dir())?;
-        let tmp = path().with_extension("tmp");
-        let _ = std::fs::remove_file(&tmp);
-        crate::os::private_file(&tmp)?.write_all(&serde_json::to_vec(self)?)?;
-        std::fs::rename(tmp, path())
+    fn save(&self, dir: &Path) -> std::io::Result<()> {
+        crate::accounts::write(&dir.join("searches"), &serde_json::to_vec(self)?)
     }
 
     fn remember(&mut self, place: Id, q: &str) {
@@ -76,18 +64,20 @@ impl App {
             return None;
         }
         let account = self.d.me.id;
+        let dir = self.cfg.accounts.home();
         let s = self.search.as_mut()?;
         if s.history.as_ref().is_none_or(|h| h.account != account) {
-            s.history = Some(Box::new(History::load(account)));
+            s.history = Some(Box::new(History::load(&dir, account)));
         }
         s.history.as_deref_mut()
     }
 
     pub fn remember_search(&mut self, q: &str) {
         let place = scope(self.guild_of(self.chan), self.chan);
+        let dir = self.cfg.accounts.home();
         if let Some(h) = self.history() {
             h.remember(place, q);
-            if h.save().is_err() {
+            if h.save(&dir).is_err() {
                 self.say("Couldn't save recent searches. Check the settings folder.");
             }
         }

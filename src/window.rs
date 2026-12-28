@@ -102,7 +102,7 @@ pub fn run(link: String, login: bool) {
         .then(|| Instant::now() + std::time::Duration::from_secs(3));
     let net = Net::opening(cfg.instance.clone(), tx);
     crate::net::spawn("prune", crate::images::prune_disk);
-    crate::os::hear_clicks(net.tx.clone());
+    crate::os::hear_clicks(net.root.clone());
     let mut app = App::new(net, cfg, 1.0);
     app.ask_motion();
     app.updates = crate::updates::Updates::start(app.cfg.auto_update);
@@ -239,6 +239,7 @@ impl Win {
         if self.app.quit {
             return el.exit();
         }
+        self.app.change_over();
         let (t, count) = self.app.title();
         let voice = &self.app.voice;
         let state = self.app.cfg.tray.then(|| State {
@@ -246,7 +247,7 @@ impl Win {
             unread: count > 0,
             color: self.app.theme.colors.danger,
         });
-        self.tray.update(state, &self.app.net.tx);
+        self.tray.update(state, &self.app.net.root);
         if let Some(deadline) = self.wait_tray {
             if self.tray.ready() {
                 self.wait_tray = None;
@@ -274,7 +275,7 @@ impl Win {
                 self.following = follow;
                 #[cfg(target_os = "linux")]
                 {
-                    self.scheme = if follow { crate::os::watch_scheme(self.app.net.tx.clone()) } else { None };
+                    self.scheme = if follow { crate::os::watch_scheme(self.app.net.root.clone()) } else { None };
                 }
                 if follow {
                     self.dark = None;
@@ -318,7 +319,7 @@ impl ApplicationHandler<Ev> for Win {
         win.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         {
-            self.menu = crate::os::mac_menu::install(self.app.net.tx.clone());
+            self.menu = crate::os::mac_menu::install(self.app.net.root.clone());
         }
         let ctx = softbuffer::Context::new(el.owned_display_handle()).expect("display");
         let surf = Surface::new(&ctx, win.clone()).expect("window surface");
@@ -326,7 +327,7 @@ impl ApplicationHandler<Ev> for Win {
         self.app.resize(s.width as i32, s.height as i32, win.scale_factor() as f32);
         #[cfg(target_os = "linux")]
         {
-            self.dnd = listen_for_drops(el, &win, self.app.net.tx.clone());
+            self.dnd = listen_for_drops(el, &win, self.app.net.root.clone());
         }
         // Only Wayland says when it wants the next picture. Elsewhere a clock runs as fast as the screen.
         #[cfg(target_os = "linux")]
@@ -363,6 +364,11 @@ impl ApplicationHandler<Ev> for Win {
     }
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: Ev) {
+        let e = match e {
+            Ev::Of(era, e) if era == self.app.net.era => *e,
+            Ev::Of(..) => return,
+            e => e,
+        };
         match &e {
             Ev::Launch(_) | Ev::Tray(Command::Open) | Ev::Notice(crate::notify::Notice { read: false, .. }) => {
                 self.show(el)

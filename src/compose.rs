@@ -109,24 +109,6 @@ pub struct Pending {
     pub error: Option<String>,
 }
 
-fn path() -> std::path::PathBuf {
-    crate::config_dir().join("drafts")
-}
-
-pub fn forget_saved() {
-    let _ = std::fs::remove_file(path());
-}
-
-/// Written so that nobody else on the computer can read it.
-fn write_private(text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    crate::os::own_dir(&crate::config_dir())?;
-    let tmp = path().with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    crate::os::private_file(&tmp)?.write_all(text.as_bytes())?;
-    std::fs::rename(tmp, path())
-}
-
 /// Both POST and PATCH return the saved message. A broken response proves
 /// nothing about delivery. Keep the nonce in case the person tries again.
 pub(crate) fn receipt(data: Vec<u8>) -> Result<Box<Message>, String> {
@@ -201,7 +183,7 @@ impl App {
         if std::mem::replace(&mut self.drafts_read, true) {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(path()) else { return };
+        let Ok(text) = std::fs::read_to_string(self.cfg.accounts.home().join("drafts")) else { return };
         let saved: Saved = serde_json::from_str(&text).unwrap_or_default();
         if saved.user != self.d.me.id {
             return;
@@ -244,7 +226,7 @@ impl App {
         let ordered: std::collections::BTreeMap<_, _> = drafts.into_iter().collect();
         let text = json!({"user": self.d.me.id, "drafts": ordered}).to_string();
         if text != self.drafts_written {
-            if write_private(&text).is_err() {
+            if crate::accounts::write(&self.cfg.accounts.home().join("drafts"), text.as_bytes()).is_err() {
                 return false;
             }
             self.drafts_written = text;

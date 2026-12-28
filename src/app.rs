@@ -254,6 +254,7 @@ pub enum Act {
     CancelCtx,
     Login,
     Home(crate::home::Do),
+    Accounts(crate::accounts::Do),
     Logout,
     Jump(Id),
     Complete(usize),
@@ -855,27 +856,78 @@ pub struct Config {
     pub debug_log: bool,
     /// Whether there is a button that saves a report about the last minutes.
     pub trouble: bool,
+    pub accounts: crate::accounts::Accounts,
 }
+
+/// What each account has for itself. All else is the same for everyone.
+const OWN: [&str; 12] = [
+    "last_channel",
+    "been",
+    "collapsed",
+    "mod_hidden",
+    "closed",
+    "folders",
+    "tab_account",
+    "channel_tabs",
+    "volumes",
+    "local_mutes",
+    "follow_zone",
+    "reasons",
+];
 
 impl Config {
     pub fn size(&self, s: Sz) -> f32 {
         self.sizes[s as usize] as f32 / 100.0
     }
 
-    fn path() -> std::path::PathBuf {
-        crate::config_dir().join("config.toml")
+    fn read(path: &std::path::Path) -> Option<toml::Table> {
+        std::fs::read_to_string(path).ok()?.parse().ok()
+    }
+
+    /// Takes over what the account in use had for itself. The `first` one ever is
+    /// the one that the settings were made with.
+    pub fn come(&mut self, first: bool) {
+        let state = self.accounts.active.as_ref().and_then(|_| Self::read(&self.accounts.home().join("state.toml")));
+        if state.is_some() || !first {
+            self.take_own(&state.unwrap_or_default());
+        }
+    }
+
+    /// Reads what is listed in `OWN`.
+    fn take_own(&mut self, t: &toml::Table) {
+        let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
+        let rows = |k: &str| t.get(k).and_then(|v| v.as_array()).into_iter().flatten();
+        let table = |k: &str| t.get(k).and_then(|v| v.as_table()).into_iter().flatten();
+        let id = |v: &toml::Value| -> Option<Id> { v.as_str()?.parse().ok() };
+        self.follow_zone = s("follow_zone").unwrap_or_default();
+        self.last = s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0);
+        self.been = table("been").filter_map(|(g, c)| Some((g.parse().ok()?, id(c)?))).collect();
+        self.collapsed = rows("collapsed").filter_map(id).collect();
+        let people = |v: &toml::Value| -> Vec<Id> { v.as_array().into_iter().flatten().filter_map(id).collect() };
+        self.mod_hidden = table("mod_hidden").filter_map(|(g, v)| Some((g.parse().ok()?, people(v)))).collect();
+        self.local_mutes = rows("local_mutes").filter_map(id).collect();
+        self.volumes = table("volumes")
+            .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
+            .collect();
+        self.folders = rows("folders").filter_map(|v| v.as_integer()).collect();
+        self.reasons = rows("reasons").filter_map(|v| v.as_str().map(str::to_string)).collect();
+        self.closed = table("closed")
+            .filter_map(|(c, v)| {
+                let bits = |i: usize| v.get(i)?.as_str()?.parse().ok();
+                Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
+            })
+            .collect();
+        self.tabs = crate::tabs::Tabs::load(t);
     }
 
     pub fn load() -> Config {
-        let t: toml::Table =
-            std::fs::read_to_string(Self::path()).ok().and_then(|s| s.parse().ok()).unwrap_or_default();
+        Self::load_from(crate::config_dir())
+    }
+
+    pub fn load_from(root: std::path::PathBuf) -> Config {
+        let t = Self::read(&root.join("config.toml")).unwrap_or_default();
+        let accounts = crate::accounts::Accounts::load(root);
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
-        let ids = t.get("collapsed").and_then(|v| v.as_array());
-        let been = t.get("been").and_then(|v| v.as_table()).into_iter().flatten();
-        let hidden = t.get("mod_hidden").and_then(|v| v.as_table()).into_iter().flatten();
-        let people = |v: &toml::Value| -> Vec<Id> {
-            v.as_array().into_iter().flatten().filter_map(|u| u.as_str()?.parse().ok()).collect()
-        };
         let sizes = t.get("sizes").and_then(|v| v.as_table());
         let size = |k: &str| {
             let v = sizes.and_then(|t| t.get(k)).and_then(|v| v.as_integer()).unwrap_or(100);
@@ -883,13 +935,12 @@ impl Config {
         };
         let on = |k: &str| t.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
-        Config {
+        let written = || s("instance").map(|i| crate::home::address(&i).unwrap_or(i));
+        let mut cfg = Config {
             display: crate::view::display::Display::load(&t),
-            follow_zone: s("follow_zone").unwrap_or_default(),
             sizes: SIZES.map(|s| size(s.1)),
             people: on("people"),
             mod_view: t.get("mod_view").and_then(|v| v.as_bool()).unwrap_or(false),
-            mod_hidden: hidden.filter_map(|(g, v)| Some((g.parse().ok()?, people(v)))).collect(),
             animate: on("animate"),
             auto_update: on("auto_update"),
             notify: on("notify"),
@@ -923,31 +974,12 @@ impl Config {
             movie_volume: loud("video_volume").min(100),
             video_place: crate::film::Placement::load(&t),
             sound_volume: loud("sound_volume"),
-            local_mutes: (t.get("local_mutes").and_then(|v| v.as_array()).into_iter().flatten())
-                .filter_map(|v| v.as_str()?.parse().ok())
-                .collect(),
-            volumes: (t.get("volumes").and_then(|v| v.as_table()).into_iter().flatten())
-                .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
-                .collect(),
             inbox_off: t.get("inbox_off").and_then(|v| v.as_integer()).unwrap_or(0) as u8,
-            folders: (t.get("folders").and_then(|v| v.as_array()).into_iter().flatten())
-                .filter_map(|v| v.as_integer())
-                .collect(),
             lists: [0, 1].map(|i| {
                 let v = t.get("lists").and_then(|v| v.get(i)).and_then(|v| v.as_integer());
                 v.map_or(crate::haul::LISTS[i], |v| v.clamp(150, 440) as i32)
             }),
-            reasons: (t.get("reasons").and_then(|v| v.as_array()).into_iter().flatten())
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect(),
-            closed: (t.get("closed").and_then(|v| v.as_table()).into_iter().flatten())
-                .filter_map(|(c, v)| {
-                    let bits = |i: usize| v.get(i)?.as_str()?.parse().ok();
-                    Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
-                })
-                .collect(),
             keys: crate::keys::Keys::load(t.get("keys").and_then(|v| v.as_table())),
-            tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
             debug_log: t.get("debug_log").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -958,11 +990,16 @@ impl Config {
                 s("theme_dark").unwrap_or_else(|| "wired".into()),
             ],
             theme: s("theme").unwrap_or_else(|| "wired".into()),
-            instance: s("instance").map_or(crate::home::OFFICIAL.into(), |i| crate::home::address(&i).unwrap_or(i)),
-            last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
-            been: been.filter_map(|(g, c)| Some((g.parse().ok()?, c.as_str()?.parse().ok()?))).collect(),
-            collapsed: ids.into_iter().flatten().filter_map(|v| v.as_str()?.parse().ok()).collect(),
+            instance: accounts.instance().or_else(written).unwrap_or_else(|| crate::home::OFFICIAL.into()),
+            accounts,
+            ..Default::default()
+        };
+        if cfg.accounts.list.is_empty() && cfg.accounts.at.is_none() {
+            cfg.take_own(&t);
+        } else {
+            cfg.come(false);
         }
+        cfg
     }
 
     pub fn save(&self) {
@@ -1045,10 +1082,25 @@ impl Config {
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
-        let _ = crate::os::own_dir(&crate::config_dir());
-        let tmp = Self::path().with_extension("tmp");
+        let root = self.accounts.root();
+        let path = root.join("config.toml");
+        if self.accounts.active.is_some() {
+            let own: toml::Table = OWN.iter().filter_map(|k| Some(((*k).into(), t.get(*k)?.clone()))).collect();
+            let _ = crate::accounts::write(&self.accounts.home().join("state.toml"), own.to_string().as_bytes());
+        }
+        if self.accounts.keeps_before() {
+            let was = Self::read(&path).unwrap_or_default();
+            for k in OWN.into_iter().chain(["instance"]) {
+                match was.get(k) {
+                    Some(v) => t.insert(k.into(), v.clone()),
+                    None => t.remove(k),
+                };
+            }
+        }
+        let _ = crate::os::own_dir(root);
+        let tmp = path.with_extension("tmp");
         if std::fs::write(&tmp, t.to_string()).is_ok() {
-            let _ = std::fs::rename(tmp, Self::path());
+            let _ = std::fs::rename(tmp, path);
         }
     }
 }
@@ -1238,6 +1290,8 @@ pub struct App {
     pub shift: bool,
     /// Another server that is being chosen.
     pub home: Option<crate::home::Asked>,
+    /// The account to change to as soon as nothing else is going on.
+    pub next: Option<crate::accounts::Next>,
     pub offline: Option<String>,
     pub typing: Vec<(Id, Id, Instant)>,
     /// The moving dots on screen, which one is lit, and when the next one is.
@@ -1407,6 +1461,7 @@ impl App {
             picks: None,
             shift: false,
             home: None,
+            next: None,
             offline: None,
             typing: Vec::new(),
             dots: Vec::new(),
@@ -1519,6 +1574,20 @@ impl App {
             a.sign_in();
         }
         a
+    }
+
+    /// Starts over with another connection. Only what belongs to the window and the
+    /// program goes on, so that nothing of one account can reach another.
+    pub fn succeed(&mut self, net: Net, cfg: Config) {
+        let mut a = App::new(net, cfg, self.base);
+        a.updates = std::mem::take(&mut self.updates);
+        a.motion = self.motion.like();
+        a.save_to = self.save_to.take();
+        a.voice.hidden = self.voice.hidden;
+        (a.headless, a.focused, a.mouse, a.shift) = (self.headless, self.focused, self.mouse, self.shift);
+        a.system_dark = self.system_dark;
+        a.resize(self.size.0, self.size.1, self.base);
+        *self = a;
     }
 
     pub fn px(&self, n: f32) -> i32 {
@@ -2524,6 +2593,11 @@ impl App {
 
     pub fn on_ev(&mut self, ev: Ev) {
         match ev {
+            Ev::Of(era, e) => {
+                if era == self.net.era {
+                    self.on_ev(*e);
+                }
+            }
             Ev::Reduced(answer) => self.system_motion(answer),
             Ev::Scheme(dark) => self.system_scheme(dark),
             Ev::Film => self.film_event(),
@@ -2535,7 +2609,7 @@ impl App {
                 if h.instance != self.cfg.instance || !self.net.http.api.is_empty() {
                     return;
                 }
-                self.net = Net::start(*h, self.net.tx.clone());
+                self.net = self.net.found(*h);
                 self.sign_in();
                 self.all();
             }
@@ -2566,6 +2640,7 @@ impl App {
             Ev::Zone(saved) => self.zone_saved(saved),
             Ev::Verified(at, result) => self.verified(at, result),
             Ev::LoggedOut => {
+                self.save_drafts();
                 self.confirmed = None;
                 self.zone_pending = None;
                 self.devices = None;
@@ -2586,12 +2661,12 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                self.forget_token();
+                self.cfg.accounts.ended(&self.cfg.instance);
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
             }
-            Ev::SignedOut(Ok(())) => self.quit = true,
+            Ev::SignedOut(Ok(())) => self.after_sign_out(),
             Ev::SignedOut(Err(e)) => {
                 let e = format!("Signed out here, but not at Fluxer ({e}). End this session in Fluxer's settings.");
                 self.screen = Screen::Login { code: None, error: Some(e), busy: false };
@@ -2609,7 +2684,7 @@ impl App {
                 if instance != self.cfg.instance {
                     return;
                 }
-                if let Err(e) = crate::home::save_token(&instance, &t) {
+                if let Err(e) = self.cfg.accounts.signed_in(&instance, &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -3333,6 +3408,7 @@ impl App {
     }
 
     fn ready(&mut self, r: Ready) {
+        self.account_came(&r.user);
         self.typing.clear();
         self.offline = None;
         self.stars = Kept::default();
@@ -3735,11 +3811,11 @@ impl App {
         }
         let title = text::line(&title).into_owned();
         let body: String = text::line(body).chars().take(200).collect();
-        let tx: Tx = self.net.tx.clone();
+        let tx: Tx = self.net.root.clone();
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
-        let notice = crate::notify::Notice { account: self.d.me.id, chan, message, read: false, can_reply };
+        let notice = crate::notify::Notice { account: self.mark(), chan, message, read: false, can_reply };
         let waits = Waits::new();
         crate::net::spawn("notify", move || {
             if crate::os::quiet() {
@@ -4240,6 +4316,7 @@ impl App {
                 self.net.login();
             }
             Act::Home(d) => self.home_act(d),
+            Act::Accounts(d) => self.accounts_act(d),
             Act::Logout => {
                 self.confirmed = None;
                 self.zone_pending = None;
@@ -4247,12 +4324,9 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                self.forget_token();
-                crate::compose::forget_saved();
-                crate::recent::forget();
-                if self.cfg.tabs.take().is_some() {
-                    self.cfg.save();
-                }
+                self.cfg.accounts.forget(&self.cfg.instance);
+                self.cfg.come(false);
+                self.cfg.save();
                 self.search = None;
                 self.drafts_read = false;
                 self.drafts_written.clear();

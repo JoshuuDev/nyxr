@@ -2,15 +2,18 @@
 
 [Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Updates](#updates)
 
-Sign in with the button and approve the code in your browser. The session is stored
-in `~/.config/nyxr/session-fluxer.com`, readable only by you. Signing out deletes it and
-ends the session at Fluxer.
+Sign in with the button and approve the code in your browser. Every account has a folder of
+its own in `~/.config/nyxr/accounts`, readable only by you, which holds its session. Signing
+out deletes that folder and ends the session at Fluxer.
 
 For a Fluxer server that you or someone else hosts, choose **Use another server** before
-you sign in and write its address, such as `chat.example.com`. Every server has a session
-of its own, which is never sent to another. The address has to work with `https`, except
-for a server on the same computer. To change servers later, sign out first and start nyxr
-again.
+you sign in and write its address, such as `chat.example.com`. A session is never sent to
+another server. The address has to work with `https`, except for a server on the same
+computer.
+
+To add an account, right-click your name at the bottom left and choose **Switch account**,
+then **Add account**. After that you change between accounts in the same place, without
+signing in again. Only the account in use is connected.
 
 ## Linux
 

@@ -150,8 +150,13 @@ EXPECT = {
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
     "another-server": [r'log field written: "http://127\.0\.0\.1:\d+/channels/@me"', r'log session moved: gone', r'log session kept: there',
                        r'log where arrived: \w', r'log where again: \w'],
+    "accounts": [r'log account first: accounts/\S+/1000, \S+ of \[".* on 127.0.0.1:\d+"\]', r'log account second: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]',
+                 r'log composer second: ""', r'log account back: accounts/\S+/1000, (?!dice)', r'log composer back: "draft of the first"', r'log composer again: "draft of Dice"', r'WS 4 .*"channel_id": "\d+"', r'WS 4 .*"channel_id": null', r'log account after-call: accounts/\S+/1000, dice',
+                 r'log account expired: .*"Dice on 127.0.0.1:\d+ \(sign in again\)"', r'log session expired: gone', r'log account other: accounts/\S+/1000, (?!dice)', r'log session other: there',
+                 r'log account renewed: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]', r'log account left: accounts/\S+/1000, (?!dice)\S+ of \["[^"]*"\]', r'log session left: there',
+                 r'log account restarted: accounts/\S+/1000, (?!dice)', r'log composer restarted: "draft of the first"'],
     "leaving": [r'POST /auth/logout ', r'log session before: there, pictures there, goes on', r'log session unheard: gone, pictures gone, goes on',
-                r'log session after: gone, pictures gone, ends'],
+                r'log session after: gone, pictures gone, goes on'],
     "search-tools": [r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "asc"', r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "desc"',
                      r'POST /search/messages .*"sort_by": "relevance".*"sort_order": "desc"', r'POST /search/messages .*"author_id": \["1000"\].*"channel_ids": \["\d+"\]', r'log where opened: general'],
     "tabs": [r'log where second: off-topic', r'log where first: general', r'log where reverse: off-topic', r'log where reordered: welcome',
@@ -459,7 +464,14 @@ def run(tour, binary, out, verbose=False, server_args=()):
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
         (conf / "config.toml").write_text(f'instance = "{base}"\n')
-        own = conf / f"session-127.0.0.1+{port}+http"
+        # User 1000, as on every fake server.
+        own = conf / "accounts" / f"127.0.0.1+{port}+http" / "1000" / "session"
+        servers, other = [], f"http://127.0.0.1:{free_port()}"
+        if tour.stem == "accounts":
+            steps = tour.read_text().replace("$other", other)
+            tour = pathlib.Path(d, tour.name)
+            tour.write_text(steps)
+            servers.append(subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", other.rsplit(":", 1)[1], "--token", "dice-token", "--name", "Dice"], stdout=subprocess.PIPE, text=True))
         if tour.stem == "another-server":
             # Nothing answers at the first one. Neither its session nor one from an earlier version may go anywhere else.
             (conf / "config.toml").write_text('instance = "http://127.0.0.1:1"\n')
@@ -488,17 +500,20 @@ def run(tour, binary, out, verbose=False, server_args=()):
                     file.write(bytes([i + 1]))
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
-            server.stdout.readline()
+            for s in [server, *servers]:
+                s.stdout.readline()
             time.sleep(.2)
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
+            others = json.load(urllib.request.urlopen(other + "/log")) if servers else []
         except subprocess.TimeoutExpired:
             return tour.stem, ["took longer than 90 seconds"], time.monotonic() - t0
         finally:
-            server.kill()
-            server.wait()
-            if server.stdout:
-                server.stdout.close()
+            for s in [server, *servers]:
+                s.kill()
+                s.wait()
+                if s.stdout:
+                    s.stdout.close()
         # Switched off, nothing about what went on is kept.
         kept = pathlib.Path(d, "cache/nyxr")
         if tour.stem == "trouble":
@@ -519,12 +534,33 @@ def run(tour, binary, out, verbose=False, server_args=()):
         elif tour.stem != "leaving" and not own.exists():
             bad.append("the session was not saved")
         if tour.stem == "another-server":
-            if (conf / "session").exists() or (conf / "session-127.0.0.1+1+http").read_text() != "first-token":
+            if (conf / "session").read_text() != "old-token" or (conf / "session-127.0.0.1+1+http").read_text() != "first-token":
                 bad.append("the wrong session was kept or forgotten")
-            if f'instance = "{base}"' not in (conf / "config.toml").read_text():
+            # An earlier version would send the session it knows to the server named here.
+            if 'instance = "http://127.0.0.1:1"' not in (conf / "config.toml").read_text():
+                bad.append("an earlier version would send its session to another server")
+            if base not in (conf / "accounts.toml").read_text():
                 bad.append("the other server was not remembered")
             if ["FOREIGN SESSION"] in log or ["WS", 2, "identify"] not in log:
                 bad.append("the session of one server was sent to another")
+        if tour.stem == "accounts":
+            for name, l, signed_in in (("first", log, 1), ("second", others, 2)):
+                if ["FOREIGN SESSION"] in l or ["WS", 2, "identify"] not in l:
+                    bad.append(f"the {name} server got the session of the other")
+                if sum(isinstance(x, list) and x[1] == "/auth/handoff/initiate" for x in l if len(x) > 1) != signed_in:
+                    bad.append(f"expected {signed_in} sign-ins at the {name} server")
+                if any("LEAKED" in x for x in l if isinstance(x, str)):
+                    bad.append("a session went to the media host")
+            if any("draft of" in json.dumps(l) for l in (log, others)):
+                bad.append("a draft was sent")
+            if sum(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in log) or not any(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in others):
+                bad.append("the wrong account was signed out")
+            if len(list(conf.glob("accounts/*/*/session"))) != 1 or list(conf.glob("session*")):
+                bad.append("a session was left behind")
+            if any(t in p.stdout + p.stderr + (conf / "accounts.toml").read_text() + (conf / "config.toml").read_text() for t in ("mock-token", "dice-token")):
+                bad.append("a session was printed or kept in the settings")
+            if os.name == "posix":
+                bad += [f"others can read {f.name}" for f in [conf / "accounts.toml", *conf.glob("accounts/**/*")] if f.stat().st_mode & 0o77]
     if p.returncode:
         bad.append(f"exit {p.returncode}: {p.stderr.strip()[-600:]}")
     bad += [x for x in p.stderr.splitlines() if "skipped an event" in x]

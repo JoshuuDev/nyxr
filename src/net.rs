@@ -11,7 +11,7 @@ use crate::trace;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue, Value};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{protocol::WebSocketConfig, stream::MaybeTlsStream, Message as Ws, WebSocket};
@@ -23,6 +23,8 @@ pub type Tx = Arc<dyn Fn(Ev) + Send + Sync>;
 type Res<T> = Result<T, String>;
 
 pub enum Ev {
+    /// From the connection with this number. Late ones of an earlier account are dropped.
+    Of(u64, Box<Ev>),
     Input(crate::attach::Target, Box<Ev>),
     Reduced(Option<bool>),
     /// The desktop prefers dark, light, or has no preference.
@@ -464,7 +466,14 @@ impl Http {
         auth.0 = t.into();
     }
 
-    fn token(&self) -> String {
+    /// Ends all that is going on for the account, also a sign-in without a session yet.
+    fn leave(&self) {
+        let mut auth = self.auth.lock().unwrap();
+        auth.0.clear();
+        auth.1 += 1;
+    }
+
+    pub fn token(&self) -> String {
         self.auth.lock().unwrap().0.clone()
     }
 
@@ -544,7 +553,8 @@ impl Http {
                     let total = form.content_length().unwrap_or(0);
                     let kind = format!("multipart/form-data; boundary={}", form.boundary());
                     rq = rq.header("Content-Type", kind).header("Content-Length", total);
-                    let mut counted = Counted { inner: &mut form, done: 0, total, pct: 0, tell: *tell };
+                    let over = || self.token() != token;
+                    let mut counted = Counted { inner: &mut form, done: 0, total, pct: 0, tell: *tell, over: &over };
                     rq.send(ureq::SendBody::from_reader(&mut counted))
                 }
             };
@@ -710,10 +720,15 @@ struct Counted<'a> {
     total: u64,
     pct: u8,
     tell: &'a dyn Fn(u8),
+    /// Whether nobody wants it any more.
+    over: &'a dyn Fn() -> bool,
 }
 
 impl std::io::Read for Counted<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.over)() {
+            return Err(std::io::Error::other("The session ended."));
+        }
         let n = self.inner.read(buf)?;
         self.done += n as u64;
         let pct = (self.done * 100 / self.total.max(1)).min(100) as u8;
@@ -781,7 +796,12 @@ pub struct Net {
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
     live: Arc<Live>,
+    /// Tells which account's connection this is.
+    pub era: u64,
+    /// For what belongs to the account: a late answer reaches nobody after a change.
     pub tx: Tx,
+    /// For what belongs to the window and the desktop.
+    pub root: Tx,
 }
 
 /// Whether Fluxer tells what moderators watch: who comes and goes, bans and the log.
@@ -799,10 +819,9 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 impl Net {
     /// Open the window even if the instance is unreachable. The login and
     /// request workers start only once discovery has supplied the addresses.
-    pub fn opening(instance: String, tx: Tx) -> Net {
-        let http = Arc::new(Http::empty());
-        let waiting = Arc::downgrade(&http);
-        let tell = tx.clone();
+    pub fn opening(instance: String, root: Tx) -> Net {
+        let net = Net::idle(root);
+        let (waiting, tell) = (Arc::downgrade(&net.http), net.tx.clone());
         spawn("discovery", move || {
             let mut delay = 1;
             while waiting.strong_count() != 0 {
@@ -818,11 +837,26 @@ impl Net {
                 delay = (delay * 2).min(60);
             }
         });
-        let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
-        Net { http, api, post, img, cmd: None, live: Default::default(), tx }
+        net
     }
 
-    pub fn start(mut http: Http, tx: Tx) -> Net {
+    /// Knows no server yet.
+    pub fn idle(root: Tx) -> Net {
+        static ERA: AtomicU64 = AtomicU64::new(1);
+        let era = ERA.fetch_add(1, Relaxed);
+        let to = root.clone();
+        let tx: Tx = Arc::new(move |e| to(Ev::Of(era, Box::new(e))));
+        let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
+        let http = Arc::new(Http::empty());
+        Net { http, api, post, img, cmd: None, live: Default::default(), era, tx, root }
+    }
+
+    /// Goes on with the addresses that were found.
+    pub fn found(&self, http: Http) -> Net {
+        Net::start(http, self.era, self.tx.clone(), self.root.clone())
+    }
+
+    fn start(mut http: Http, era: u64, tx: Tx, root: Tx) -> Net {
         http.expired = Some(tx.clone());
         let http = Arc::new(http);
         let (api, post) = (queue("api", &http, &tx), queue("post", &http, &tx));
@@ -837,7 +871,7 @@ impl Net {
                 t(Ev::Image(key, images::fetch(&h, &req)));
             });
         }
-        Net { http, api, post, img, cmd: None, live: Default::default(), tx }
+        Net { http, api, post, img, cmd: None, live: Default::default(), era, tx, root }
     }
 
     fn scoped(&self, f: impl FnOnce(&Http) -> Option<Ev> + Send + 'static) -> Job {
@@ -908,7 +942,7 @@ impl Net {
 
     pub fn disconnected(&mut self) {
         self.cmd = None;
-        self.http.set_token("");
+        self.http.leave();
     }
 
     /// Leaves the gateway and ends the session.
@@ -949,8 +983,12 @@ fn login(h: &Http, tx: &Tx) -> Res<()> {
         .map_err(|e| e.to_string())?;
     let url = format!("{}/login?handoff=1&code={}", h.web, enc(&s.code));
     tx(Ev::LoginCode { code: s.code.clone(), url });
+    let session = h.session();
     for _ in 0..100 {
         std::thread::sleep(Duration::from_secs(3));
+        if h.session() != session {
+            return Ok(());
+        }
         let body = json!({"poll_secret": s.poll_secret});
         let p: Poll =
             serde_json::from_slice(&h.call("POST", &format!("/auth/handoff/{}/status", enc(&s.code)), Some(body))?)
@@ -1233,6 +1271,10 @@ fn run_gateway(
         let before = SystemTime::now();
         poll(&mut [watch(fd, blocked), wake.watch()], until.saturating_duration_since(Instant::now()));
         if wake.drain() {
+            // Such as that a call was left.
+            while let Some(v) = rx.try_recv().ok().filter(|_| ready) {
+                let _ = ws.send(Ws::text(v.to_string()));
+            }
             return End::Left;
         }
         // On Linux the monotonic clock stops while the laptop sleeps.
@@ -1580,6 +1622,12 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
     }
 }
 
+/// One whose events say nothing about where they are from.
+#[cfg(test)]
+fn plain(http: Http, tx: Tx) -> Net {
+    Net::start(http, 0, tx.clone(), tx)
+}
+
 /// The network for tests: requests go to `api`, and what would go to the
 /// gateway comes out at the end.
 #[cfg(test)]
@@ -1587,7 +1635,8 @@ pub fn fake(api: String) -> (Net, mpsc::Receiver<Ev>, mpsc::Receiver<Value>) {
     let http = Http { api, invite: "https://fluxer.example".into(), ..Http::empty() };
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let mut net = Net::start(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
+    let tx: Tx = Arc::new(move |e| drop(tx.lock().unwrap().send(e)));
+    let mut net = plain(http, tx);
     let (cmd, sent) = mpsc::channel();
     net.cmd = Some((cmd, Wake::pair().unwrap().0));
     (net, rx, sent)
@@ -1738,7 +1787,7 @@ mod tests {
 
     fn offline() -> Net {
         let http = Http { gateway: "ws://127.0.0.1:1".into(), ..Http::empty() };
-        Net::start(http, Arc::new(|_| {}))
+        plain(http, Arc::new(|_| {}))
     }
 
     #[test]
@@ -1803,7 +1852,7 @@ mod tests {
         let http = Http { gateway: url, ..Http::empty() };
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let mut net = Net::start(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
+        let mut net = plain(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
         net.connect("account_a".into());
         got_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         net.disconnected();

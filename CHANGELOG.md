@@ -54,13 +54,25 @@
   picture shows the messages that were in the window. Nothing is sent. The ten newest
   reports are kept. You can give it a key in Settings, Keys.
 
+**Several accounts**
+
+- Right-click your name at the bottom left and choose "Switch account" to change to another
+  account or add one, also on another server. nyxr stays open and doesn't ask you to sign in
+  again.
+- Every account has its own session, drafts, recent searches, tabs and open channels. Only
+  the one in use is connected, so the others send no notifications.
+- When a session ends, only that account has to sign in again. Signing out goes on with
+  another account, or with the sign-in screen, instead of closing nyxr.
+- nyxr asks first if switching would end a call or lose something that isn't sent yet.
+- The login you have now is kept, also for an earlier version of nyxr.
+
 **Servers that people host themselves**
 
 - "Use another server" on the sign-in screen signs in to a Fluxer server other than
   fluxer.com. It is also there when the server can't be reached.
-- Every server has a session of its own. Before, changing `instance` in `config.toml` while
-  signed in sent the session of the old server to the new one. If you already used another
-  server, you have to sign in there once more.
+- A session is only sent to its own server. Before, changing `instance` in `config.toml`
+  while signed in sent the session of the old server to the new one. If you already used
+  another server, you have to sign in there once more.
 - Addresses without `https` are refused, except on the same computer.
 
 **Fixes**

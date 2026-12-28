@@ -130,7 +130,7 @@ impl App {
         u.at = None;
         u.checking = true;
         u.manual = manual;
-        let tx = self.net.tx.clone();
+        let tx = self.net.root.clone();
         crate::net::spawn("updates", move || {
             tx(Ev::Checked(check(source).map_err(|_| ())));
         });
