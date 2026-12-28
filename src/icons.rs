@@ -676,29 +676,27 @@ impl App {
 
     /// What stands before a channel in a list. A sound shows where people talk.
     pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
-        if self.fluxer() && self.cfg.icons {
-            let sign = match ch.kind {
-                2 | 13 => Some(Sign::Sound),
-                10..=12 => Some(Sign::Threads),
-                15 | 16 => Some(Sign::Messages),
-                _ => None,
-            };
-            if let Some(s) = sign {
-                self.drawing(cv, s, r, r.w, col);
-            } else {
-                self.mark_txt(cv, ch.mark(), r, col);
-            }
-            if self.channel_lock(ch) {
-                let d = self.px(12.);
-                let lock = Rect::new(r.right() - d / 2 - self.px(1.), r.y + (r.h - r.w) / 2 - self.px(2.), d, d);
-                self.drawing(cv, Sign::Lock, lock, d, col);
-            }
-            return;
+        let flux = self.fluxer();
+        if !self.cfg.icons {
+            return self.mark_txt(cv, ch.mark(), r, col);
         }
-        if ch.is_voice() && self.cfg.icons {
-            return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
+        let sign = match ch.kind {
+            2 | 13 => Some(Sign::Sound),
+            10..=12 if flux => Some(Sign::Threads),
+            15 | 16 if flux => Some(Sign::Messages),
+            _ => None,
+        };
+        if let Some(s) = sign {
+            self.drawing(cv, s, r, if flux { r.w } else { self.px(14.) }, col);
+        } else {
+            self.mark_txt(cv, ch.mark(), r, col);
         }
-        self.mark_txt(cv, ch.mark(), r, col);
+        if (flux || r.w >= self.px(12.)) && self.channel_lock(ch) {
+            let d = self.px(if flux { 12. } else { 10. });
+            let y = if flux { r.y + (r.h - r.w) / 2 - self.px(2.) } else { r.y + r.h / 2 - self.px(13.) };
+            let lock = Rect::new(r.right() - d / 2 - self.px(1.), y, d, d);
+            self.drawing(cv, Sign::Lock, lock, d, col);
+        }
     }
 
     /// An icon of any size in the middle of a place.
