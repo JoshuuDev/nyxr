@@ -173,6 +173,7 @@ pub enum Face {
     /// Keep the port or selection at the end of long device names.
     Device,
     Small,
+    Regular,
     Name,
     Big,
     Emoji,
@@ -193,6 +194,7 @@ impl Face {
             Face::Ui | Face::Device | Face::Msg => (&t.fonts.ui, t.fonts.size, false),
             Face::Tag | Face::MsgTag => (&t.fonts.ui, (t.fonts.size * 0.72).round(), true),
             Face::Small | Face::MsgSmall => (&t.fonts.ui, (t.fonts.size * 0.82).round(), false),
+            Face::Regular => (&t.fonts.names, t.fonts.name_size, false),
             Face::Name | Face::MsgName => (&t.fonts.names, t.fonts.name_size, t.shape.bold_names),
             Face::Big => (&t.fonts.names, t.fonts.name_size * 2.0, t.shape.bold_names),
             Face::Emoji => return (text::EMOJI_FONT, 24.0 * scale, false),
@@ -1294,10 +1296,23 @@ impl App {
                     _ => "+",
                 };
                 let w = if flux { self.px(12.) } else { col_w };
-                let col = if self.hot(&r) { c.text } else { c.muted };
-                self.mark_txt(cv, mark, Rect::new(r.x + inset, r.y, w, r.h), col);
-                let x = r.x + inset + if flux { self.px(16.) } else { step };
-                self.txt(cv, &n, x, cy, r.right() - inset - x, Face::Small, col);
+                let col = if self.hot(&r) {
+                    c.text
+                } else if flux && self.d.hushed(id) {
+                    crate::tint::mix(c.muted, c.sidebar, 0.35)
+                } else if flux {
+                    c.faint
+                } else {
+                    c.muted
+                };
+                let (x, arrow, right) = if flux {
+                    let arrow = r.right() - inset - w;
+                    (r.x + inset, arrow, arrow - self.px(4.))
+                } else {
+                    (r.x + inset + step, r.x + inset, r.right() - inset)
+                };
+                self.mark_txt(cv, mark, Rect::new(arrow, r.y, w, r.h), col);
+                self.txt(cv, &n, x, cy, right - x, Face::Small, col);
                 self.hits.push(Hit { r: hit, act: Act::Collapse(id), alt: Some(Act::ChanMenu(id)) });
                 continue;
             }
@@ -1316,7 +1331,17 @@ impl App {
             } else if unread {
                 c.bright
             } else if muted && !self.hot(&r) {
-                dim
+                if flux && guild {
+                    crate::tint::mix(c.faint, c.sidebar, 0.35)
+                } else {
+                    dim
+                }
+            } else if flux && guild {
+                if self.hot(&r) {
+                    c.text
+                } else {
+                    c.faint
+                }
             } else {
                 c.muted
             };
@@ -1375,7 +1400,12 @@ impl App {
                 if ch.is_thread() && place != Place::Favs {
                     x += step;
                 }
-                self.chan_mark(cv, &ch, Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
+                self.chan_mark(
+                    cv,
+                    &ch,
+                    Rect::new(x, r.y, col_w, r.h),
+                    if on || muted || flux && guild { col } else { c.faint },
+                );
                 x += step;
             }
             if place == Place::Favs {
@@ -1392,7 +1422,8 @@ impl App {
             }
             let bot = ch.kind == 1 && ch.recipients.first().is_some_and(|u| u.bot);
             let room = if bot { right - x - self.px(38.0) } else { right - x };
-            let nw = self.txt(cv, &name, x, cy, room, Face::Name, col);
+            let face = if flux && guild && !on && !unread { Face::Regular } else { Face::Name };
+            let nw = self.txt(cv, &name, x, cy, room, face, col);
             if bot {
                 let mut v = Vec::new();
                 self.tag(&mut v, "BOT", x + nw + self.px(6.0), cy);

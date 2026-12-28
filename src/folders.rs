@@ -361,6 +361,10 @@ impl App {
         let rad = self.px((t.shape.radius * 3 / 2) as f32);
         cv.rrect(r, rad, c.raised);
         cv.rrect(r, rad, with_alpha(tint, if self.hot(&r) { 90 } else { 50 }));
+        if open && self.fluxer() {
+            self.drawing(cv, crate::icons::Sign::Folder, r, self.px(24.), c.bright);
+            return;
+        }
         if open {
             let s: String = name.chars().next().map_or_else(|| "-".into(), |c| c.to_uppercase().collect());
             self.centre(cv, &s, r, Face::Name, tint);

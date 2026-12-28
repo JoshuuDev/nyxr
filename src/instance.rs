@@ -321,7 +321,8 @@ impl Config {
 }
 
 fn first_install(root: &Path) -> bool {
-    ["config.toml", "session", "servers", "themes", "places.toml"].iter()
+    ["config.toml", "session", "servers", "themes", "places.toml"]
+        .iter()
         .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
 }
 
@@ -329,7 +330,9 @@ impl App {
     pub fn startup(cfg: Config, tx: Tx) -> App {
         let fresh = first_install(&crate::config_dir());
         let mut a = App::new(Net::opening(tx), cfg, 1.0);
-        if fresh { a.first_look = a.familiar(); }
+        if fresh {
+            a.first_look = a.familiar();
+        }
         a.try_server(a.cfg.instance.clone(), a.cfg.allow_http);
         a
     }

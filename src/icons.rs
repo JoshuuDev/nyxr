@@ -15,6 +15,8 @@ pub enum Sign {
     Notes,
     Dashed,
     Explore,
+    Folder,
+    Lock,
     Favourites,
     Messages,
     Add,
@@ -402,6 +404,21 @@ impl Sign {
                 None,
                 &[Arc(12., 12., 9., 0., 360.), Full(&[(17., 7.), (14., 14.), (7., 17.), (10., 10.), (17., 7.)])],
             ),
+            Sign::Folder => (
+                "folder",
+                "Folder",
+                None,
+                &[
+                    Line(&[(3., 6.), (10., 6.), (12., 8.), (21., 8.), (21., 19.), (3., 19.), (3., 6.)]),
+                    Line(&[(3., 11.), (21., 11.)]),
+                ],
+            ),
+            Sign::Lock => (
+                "private",
+                "Private channel",
+                None,
+                &[Arc(12., 10., 5., 180., 360.), Full(&[(5., 10.), (19., 10.), (19., 20.), (5., 20.), (5., 10.)])],
+            ),
             Sign::Favourites => ("★", "Favourites", None, STAR),
             Sign::Messages => ("@", "Direct messages", None, BUBBLE),
             Sign::Add => ("add", "Join or create a server", None, PLUS),
@@ -642,6 +659,21 @@ impl App {
         self.drawing(cv, s, r, self.icon_size(), col);
     }
 
+    /// The lock describes the everyone overwrite, even for an administrator.
+    pub(crate) fn channel_lock(&self, ch: &crate::model::Channel) -> bool {
+        const VIEW: u64 = 1 << 10;
+        const CONNECT: u8 = 20;
+        if ch.guild_id == 0 || !matches!(ch.kind, 0 | 2 | 5 | 13 | 15 | 16 | 998) {
+            return false;
+        }
+        if ch.is_voice() && !self.d.can_in(ch.id, CONNECT) {
+            return true;
+        }
+        let bits = if ch.is_voice() { VIEW | 1 << CONNECT } else { VIEW };
+        ch.nsfw_override != Some(true)
+            && ch.permission_overwrites.iter().any(|o| o.id == ch.guild_id && o.deny & bits != 0)
+    }
+
     /// What stands before a channel in a list. A sound shows where people talk.
     pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
         if self.fluxer() && self.cfg.icons {
@@ -652,8 +684,16 @@ impl App {
                 _ => None,
             };
             if let Some(s) = sign {
-                return self.drawing(cv, s, r, r.w, col);
+                self.drawing(cv, s, r, r.w, col);
+            } else {
+                self.mark_txt(cv, ch.mark(), r, col);
             }
+            if self.channel_lock(ch) {
+                let d = self.px(12.);
+                let lock = Rect::new(r.right() - d / 2 - self.px(1.), r.y + (r.h - r.w) / 2 - self.px(2.), d, d);
+                self.drawing(cv, Sign::Lock, lock, d, col);
+            }
+            return;
         }
         if ch.kind == 2 && self.cfg.icons {
             let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
@@ -794,9 +834,11 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 71] = [
+    const ALL: [Sign; 73] = [
         Sign::Notes,
         Sign::Explore,
+        Sign::Folder,
+        Sign::Lock,
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,

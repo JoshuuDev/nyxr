@@ -171,8 +171,9 @@ impl App {
         let Some(familiar) = self.first_look.clone() else { return };
         let gap = self.px(8.);
         let w = ((r.w - gap) / 2).min(self.px(188.));
-        let x = r.x + (r.w - gap)/2 - w;
-        for (i, (layout, t)) in [(Layout::Nyxr, self.theme.clone()), (Layout::Fluxer, familiar)].into_iter().enumerate() {
+        let x = r.x + (r.w - gap) / 2 - w;
+        for (i, (layout, t)) in [(Layout::Nyxr, self.theme.clone()), (Layout::Fluxer, familiar)].into_iter().enumerate()
+        {
             let b = Rect::new(x + i as i32 * (w + gap), r.y, w, r.h);
             let edge = if self.hot(&b) { self.theme.colors.accent } else { self.theme.colors.faint };
             cv.rrect(b, self.px(t.shape.radius as f32), edge);
