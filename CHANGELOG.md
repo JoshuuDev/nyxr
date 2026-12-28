@@ -1,5 +1,14 @@
 # Changelog
 
+## Not released
+
+**Calls and moderation**
+
+- Someone who is in a voice channel with several devices has one row there, with how many
+  there are behind the name. Click the number to list them. The device you use yourself
+  stays on a row of its own.
+- Someone who is both muted and deafened is shown with both signs.
+
 ## 0.7.3
 
 - Watch a shared screen or the camera grid in its own window. Move it to a second monitor

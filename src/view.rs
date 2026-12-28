@@ -3,7 +3,7 @@
 //! are cached while they are near the screen.
 
 use crate::app::*;
-use crate::calls::Seat;
+use crate::calls::{Row, Seat};
 use crate::canvas::{with_alpha, Canvas, Color, Rect};
 use crate::folders::{Do, Item, What};
 use crate::friends::Circle;
@@ -1125,17 +1125,11 @@ impl App {
         let mut chans = self.side_channels().into_iter().peekable();
         let notes = if direct { chans.next_if(|id| self.d.channels[id].kind == 999) } else { None };
         // People are listed below the voice channel they are in.
-        let mut rows: Vec<(Id, Option<String>)> = Vec::new();
+        let mut rows: Vec<(Id, Row)> = Vec::new();
         for id in chans {
-            rows.push((id, None));
-            let Some(ch) = self.d.channels.get(&id).filter(|c| c.is_voice() && matches!(place, Place::Guild(_))) else {
-                continue;
-            };
-            let there = if ch.kind == 13 { self.d.on_stage(id) } else { self.d.in_voice(id) };
-            rows.extend(there.iter().map(|v| (id, Some(v.connection_id.clone()))));
-            if self.d.stages.get(&id).is_some_and(|s| s.listeners > 0) {
-                // The audience has a row together.
-                rows.push((id, Some(String::new())));
+            rows.push((id, Row::Channel));
+            if matches!(place, Place::Guild(_)) && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
+                rows.extend(self.seat_rows(id).into_iter().map(|row| (id, row)));
             }
         }
         let (bars, user) = self.footer(area);
@@ -1187,7 +1181,7 @@ impl App {
         if reveal || flux && guild {
             total = 0;
             for (id, who) in &rows {
-                let h = height(self, *id, who.is_some());
+                let h = height(self, *id, *who != Row::Channel);
                 if reveal && *id == self.chan {
                     let top = start + nav + total;
                     self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
@@ -1296,11 +1290,11 @@ impl App {
         let shown = !list.intersect(&old).empty();
         let mut edges = edges::Edges::default();
         for (id, who) in rows {
-            let h = height(self, id, who.is_some());
+            let h = height(self, id, who != Row::Channel);
             let r = Rect::new(area.x + inset, y + (h - rh).max(0), area.w - 2 * inset - line, h.min(rh) - line);
             y += h;
             if r.intersect(&list).empty() {
-                if shown && who.is_none() && id != self.chan {
+                if shown && who == Row::Channel && id != self.chan {
                     let mark = (self.d.badge_mentions(id), self.d.lit(id));
                     if (mark.0 > 0 || mark.1) && self.d.sees(id) {
                         edges.note(list, r, mark);
@@ -1310,17 +1304,31 @@ impl App {
             }
             if order {
                 let thread = self.d.channels.get(&id).filter(|c| c.is_thread()).map(|c| c.parent_id);
-                self.haul_spot(r, list, Load::Channel(thread.unwrap_or(id)), who.is_none() && thread.is_none());
+                self.haul_spot(r, list, Load::Channel(thread.unwrap_or(id)), who == Row::Channel && thread.is_none());
             }
             if self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
-                let person = who.as_ref().and_then(|c| self.d.voices.get(c)).map(|v| Seat::Person(v.user_id));
+                let conn = match &who {
+                    Row::Person(conns) => conns.first(),
+                    Row::Device(conn) => Some(conn),
+                    _ => None,
+                };
+                let person = conn.and_then(|c| self.d.voices.get(c)).map(|v| Seat::Person(v.user_id));
                 self.voice.spots.push((r.intersect(&list), id, person.unwrap_or(Seat::Channel)));
             }
             if self.carry_over(id) {
                 cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
             }
-            if let Some(conn) = who {
-                if conn.is_empty() {
+            match who {
+                Row::Channel => {}
+                Row::Person(conns) => {
+                    self.voice_row(cv, r, list, &conns);
+                    continue;
+                }
+                Row::Device(conn) => {
+                    self.device_row(cv, r, list, &conn);
+                    continue;
+                }
+                Row::Audience => {
                     let s = format!("{} listening", self.d.stages.get(&id).map_or(0, |s| s.listeners));
                     let x = r.x + inset + step;
                     let mut col = c.faint;
@@ -1333,9 +1341,8 @@ impl App {
                         self.on(hit, Act::Audience(id));
                     }
                     self.txt(cv, &s, x, r.y + r.h / 2, r.right() - x, Face::Small, col);
+                    continue;
                 }
-                self.voice_row(cv, r, list, &conn);
-                continue;
             }
             let Some(ch) = self.d.channels.get(&id).cloned() else { continue };
             let cy = r.y + r.h / 2;
@@ -1532,7 +1539,8 @@ impl App {
         }
         let r = if flux { Rect { w: right - user.x, ..user } } else { user };
         self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
-        let w = right - x - self.px(4.0);
+        // With words instead of icons, a narrow list has no room for a name.
+        let w = (right - x - self.px(4.0)).max(0);
         let doing = self.my_status();
         let emoji = self.d.set.custom_status.symbol().filter(|_| !self.cfg.streamer);
         let up = if doing.is_empty() && emoji.is_none() { 0 } else { self.px(8.0) };

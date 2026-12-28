@@ -205,6 +205,7 @@ EXPECT = {
                r'log moving menu: false', r'log moving off: false', r'log moving at once: false, scroll 120,'],
     "saving": [r'POST /users/@me/favorites .*"embed_index": 0', r'POST /users/@me/favorites .*"attachment_id": "\d+"', r'DELETE /users/@me/favorites/\d+ ',
                r'log playing saved: [2-9]', r'log playing stopped: 0', r'log playing again: [2-9]'],
+    "several-devices": [r'WS 4 .*"viewer_stream_keys": \["\d+:\d+:c1003"\]', r'log watching the one who shares: Waiting'],
     "sounds": [r'log cues connecting: \[Mute, Unmute\]', r'log cues joined: \[Join\]', r'log cues two came: \[Came\]', r'log cues two went: \[Went\]',
                r'log cues buttons: \[Mute, Unmute, Deafen, Undeafen, Deafen, Undeafen\]', r'log cues moderator: \[Mute, Unmute\]', r'log cues several messages: \[Message\]',
                r'log cues while looking: \[\]', r'log cues thrown out: \[Lost\]', r'log cues there and back: \[Join, Leave\]', r'log cues sample: \[Unmute\]',

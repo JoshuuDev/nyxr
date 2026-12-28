@@ -1,7 +1,7 @@
 //! An audio-only participant has a place in the grid, but no video subscription.
 
 use super::{Act, App, Canvas, Face, Rect, Screen, Sign};
-use crate::model::User;
+use crate::model::{User, VoiceState};
 use std::sync::Arc;
 
 impl App {
@@ -41,18 +41,18 @@ impl App {
         let Some(call) = &self.voice.call else { return };
         let guild = call.guild;
         let me = s.user == self.d.me.id;
-        let state = self.d.voices.get(if s.local { &call.conn } else { &s.conn });
-        let deaf = (me && self.voice.deaf) || state.is_some_and(|v| v.deaf || v.self_deaf);
-        let mute = (me && self.voice.muted) || state.is_some_and(|v| v.mute || v.self_mute);
-        let mark = if deaf {
-            Some(Sign::Deaf)
-        } else if mute {
-            Some(Sign::Muted)
-        } else if !me && self.volume(s.user) == 0 {
-            Some(Sign::MutedHere)
+        // Someone has one place here, also with several devices.
+        let state = if me {
+            self.d.voices.get(&call.conn).cloned()
         } else {
-            None
+            let theirs = |v: &&VoiceState| v.user_id == s.user && v.channel_id == call.chan;
+            crate::calls::together(self.d.voices.values().filter(theirs))
         };
+        let deaf = (me && self.voice.deaf) || state.as_ref().is_some_and(|v| v.deaf || v.self_deaf);
+        let mute = (me && self.voice.muted) || state.as_ref().is_some_and(|v| v.mute || v.self_mute);
+        let here = !me && !mute && !deaf && self.volume(s.user) == 0;
+        let marks = [(Sign::Muted, mute), (Sign::Deaf, deaf), (Sign::MutedHere, here)];
+        let marks: Vec<Sign> = marks.into_iter().filter(|m| m.1).map(|m| m.0).collect();
         let talks = self.voice.talking.contains(&s.user) && !mute && !deaf;
         let t = self.theme.clone();
         let c = &t.colors;
@@ -86,7 +86,7 @@ impl App {
             cv.outline(r, rad, self.px(3.), c.accent);
         }
         let name = self.d.user_name(s.user, guild);
-        let sw = mark.map_or(0, |sign| self.sign_w(sign));
+        let sw: i32 = marks.iter().map(|sign| self.sign_w(*sign)).sum();
         let width = (self.tw(&name, Face::Small) + 2 * gap + sw).min(r.w - 2 * gap);
         let x = if s.portrait { r.x + (r.w - width) / 2 } else { r.x + gap };
         let label = Rect::new(x, r.bottom() - h - gap, width, h);
@@ -94,8 +94,11 @@ impl App {
             cv.rrect(label, rad, c.sidebar);
         }
         self.txt(cv, &name, x + gap, label.y + h / 2, width - sw - gap * 2, Face::Small, c.bright);
-        if let Some(sign) = mark {
-            self.sign(cv, sign, Rect::new(label.right() - sw, label.y, sw, h), Face::Small, c.muted);
+        let mut x = label.right() - sw;
+        for sign in marks {
+            let w = self.sign_w(sign);
+            self.sign(cv, sign, Rect::new(x, label.y, w, h), Face::Small, c.muted);
+            x += w;
         }
         cv.clip = old;
     }
@@ -112,7 +115,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Channel, VoiceState};
+    use crate::model::Channel;
 
     #[test]
     fn camera_grid_keeps_following_cameras_when_only_a_screen_is_left() {
