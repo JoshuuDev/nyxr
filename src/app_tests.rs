@@ -1308,6 +1308,34 @@ fn what_was_found_stands_below_its_channel_and_works() {
 }
 
 #[test]
+fn a_right_click_on_a_link_copies_that_link() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, MIRA);
+    m.content = "see https://example.org/a and [that](https://example.net/b)".into();
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    let menu = |d: &mut Desk, at: Rect| {
+        d.a.mouse = (at.x + 2, at.y + at.h / 2);
+        d.a.click(true);
+        let Some(Popup::Menu { items, .. }) = d.a.popup.take() else { panic!() };
+        items
+    };
+    for url in ["https://example.org/a", "https://example.net/b"] {
+        let on = |h: &&Hit| crate::links::address(&h.act).as_deref() == Some(url);
+        let at = d.a.hits.iter().find(on).unwrap().r;
+        let items = menu(&mut d, at);
+        assert_eq!(items[0].0, "Copy link");
+        assert!(matches!(&items[0].1, Act::CopyText(t) if t == url));
+        assert_eq!(crate::links::address(&items[1].1).as_deref(), Some(url));
+        assert_eq!(items.iter().filter(|(s, _)| s == "Copy message link").count(), 1);
+    }
+    // Next to a link it is only about the message.
+    let row = d.a.hits.iter().find(|h| matches!(h.alt, Some(Act::MsgMenu(1000)))).unwrap().r;
+    assert!(menu(&mut d, row).iter().all(|(s, _)| s != "Copy link" && s != "Open link"));
+}
+
+#[test]
 fn what_blocked_people_wrote_is_found_but_hidden() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);

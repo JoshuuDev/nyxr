@@ -4065,7 +4065,7 @@ impl App {
                 items.extend(self.channel_items(id));
                 items.push(crate::admin::gap());
                 if self.d.channels.get(&id).is_some_and(|c| (c.has_text() || c.is_forum()) && !c.is_thread()) {
-                    items.push(("Copy link".into(), Act::CopyText(self.channel_link(id))));
+                    items.push(("Copy channel link".into(), Act::CopyText(self.channel_link(id))));
                 }
                 items.push(("Copy channel ID".into(), Act::CopyText(id.to_string())));
                 self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
@@ -4739,7 +4739,7 @@ impl App {
         items.extend(self.text_items(&m));
         items.push(("Mark as unread".into(), Act::MarkUnread(id)));
         items.push(Ask::jump_to_date());
-        items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
+        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(crate::admin::gap());
         items.extend(self.message_items(&m));
@@ -4886,7 +4886,14 @@ impl App {
             return self.close();
         }
         match hit {
-            Some((_, Some(alt))) if right => self.act(alt),
+            Some((a, Some(alt))) if right => {
+                let url = matches!(alt, Act::MsgMenu(_) | Act::Found(_)).then(|| crate::links::address(&a)).flatten();
+                self.act(alt);
+                if let (Some(url), Some(Popup::Menu { items, .. })) = (url, &mut self.popup) {
+                    let own = [("Copy link".to_string(), Act::CopyText(url)), ("Open link".to_string(), a)];
+                    items.splice(0..0, own.into_iter().chain([crate::admin::gap()]));
+                }
+            }
             Some((Act::Editor(..), _)) if !right => {
                 let r = self.area_ed;
                 self.act(Act::Editor(x - r.x, y - r.y));

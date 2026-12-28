@@ -38,3 +38,8 @@ press CopyText("*Remember** [this]
 wait 300
 check menu
 shot copying-dusk.png
+press-right Out(*https://example.org
+wait 400
+shot copying-link.png
+press CopyText("https://example.org
+wait 300

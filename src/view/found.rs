@@ -257,7 +257,7 @@ impl App {
         items.push(gap());
         items.extend(self.file_items(&m));
         items.extend(self.text_items(&m));
-        items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
+        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());
         if m.webhook_id == 0 {
