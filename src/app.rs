@@ -863,6 +863,9 @@ pub struct Config {
     pub inbox_off: u8,
     /// The reasons a moderator gave last.
     pub reasons: Vec<String>,
+    /// What everyone may and may not do in channels that were closed for writing here,
+    /// from before that.
+    pub closed: HashMap<Id, (u64, u64)>,
     /// Server folders that are open, by ID.
     pub folders: HashSet<i64>,
     /// How wide the channel list and the member list are.
@@ -966,6 +969,12 @@ impl Config {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
             keys: crate::keys::Keys::load(t.get("keys").and_then(|v| v.as_table())),
+            closed: (t.get("closed").and_then(|v| v.as_table()).into_iter().flatten())
+                .filter_map(|(c, v)| {
+                    let bits = |i: usize| v.get(i)?.as_str()?.parse().ok();
+                    Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
+                })
+                .collect(),
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1036,6 +1045,8 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
+        t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
         t.insert("tray".into(), self.tray.into());
         t.insert("close_to_tray".into(), self.close_to_tray.into());
@@ -2795,7 +2806,9 @@ impl App {
                 for u in &c.recipients {
                     self.d.users.entry(u.id).or_insert_with(|| u.clone());
                 }
+                let id = c.id;
                 self.put_channel(*c);
+                self.unshut(id);
                 self.check_entry();
                 self.arrived();
                 self.all();
@@ -2848,6 +2861,7 @@ impl App {
                 self.d.pinned_dms.remove(&id);
                 let gone = self.d.channels.remove(&id);
                 self.d.channels.retain(|_, c| !c.is_thread() || c.parent_id != id);
+                self.unshut(id);
                 self.dismiss_missing_targets();
                 let had_tabs = self.cfg.tabs.is_some();
                 self.check_tabs();
@@ -3319,7 +3333,9 @@ impl App {
         }
         for mut c in channels {
             c.guild_id = g.id;
-            self.d.channels.insert(c.id, c);
+            let id = c.id;
+            self.d.channels.insert(id, c);
+            self.unshut(id);
         }
         let current = self.voice.call.as_ref().is_some_and(|c| c.guild == g.id);
         let old = self.d.guilds.iter().position(|o| o.id == g.id);

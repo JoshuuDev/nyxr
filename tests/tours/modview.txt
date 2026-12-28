@@ -121,6 +121,20 @@ key back
 wait 100
 mods by key
 theme wired
+type !everyone
+key enter
+wait 500
+right 150 125
+wait 100
+press More(*Shut(
+wait 100
+press Judge(Shut(
+wait 500
+right 150 125
+wait 100
+press Judge(Reopen(
+wait 500
+mods reopened
 press People
 wait 300
 mods closed

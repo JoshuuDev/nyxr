@@ -1082,6 +1082,10 @@ class H(BaseHTTPRequestHandler):
                 threading.Timer(.6, erase).start()
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
+            if text == "!everyone":
+                c = next(c for g in GUILDS for c in g["channels"] if c["id"] == m[1])
+                c["permission_overwrites"] = [{"id": c["guild_id"], "type": 0, "allow": str(1 << 11 | 1 << 15 | 1 << 38), "deny": "0"}]
+                emit("CHANNEL_UPDATE", c)
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
             if text == "!ping":

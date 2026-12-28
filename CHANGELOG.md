@@ -8,6 +8,8 @@
   there are behind the name. Click the number to list them. The device you use yourself
   stays on a row of its own.
 - Someone who is both muted and deafened is shown with both signs.
+- Unlocking a channel you locked brings back exactly what was allowed before, not only
+  what wasn't forbidden.
 
 ## 0.7.3
 

@@ -142,7 +142,9 @@ EXPECT = {
                 r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'log mods wrote: Juniper was judged',
                 r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
                 r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
-                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed',
+                # Everyone could write and send files before; both come back.
+                r'PUT /channels/\d+/permissions/\d+ .*"allow": "32768", "deny": "274877908992"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "274877941760", "deny": "0"'],
     # Fluxer didn't say that someone joined, and only gave the number of whoever left.
     "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
               r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',
