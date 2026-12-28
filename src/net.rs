@@ -625,7 +625,11 @@ impl Http {
     }
 
     pub fn media_bytes(&self, url: &str) -> Res<Vec<u8>> {
-        self.media(url)?.with_config().limit(24 << 20).read_to_vec().map_err(|e| e.to_string())
+        self.media_within(url, 24 << 20)
+    }
+
+    pub fn media_within(&self, url: &str, most: u64) -> Res<Vec<u8>> {
+        self.media(url)?.with_config().limit(most).read_to_vec().map_err(|e| e.to_string())
     }
 
     pub fn media(&self, url: &str) -> Res<ureq::Body> {

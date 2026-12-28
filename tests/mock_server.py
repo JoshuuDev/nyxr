@@ -1038,6 +1038,13 @@ class H(BaseHTTPRequestHandler):
             if text == "!movie":
                 clip = dict(pic("test.mp4", 640, 360, "video/mp4"), id=snow(), filename="test.mp4", size=37865)
                 self.post(message(m[1], USERS[1], "Test card", attachments=[clip]))
+            if text == "!clips":
+                # GIFs that are films: a file, and links whose thumbnail is the film or a still.
+                clip = lambda flags=0: pic("test.mp4", 320, 180, "video/mp4", flags)
+                self.post(message(m[1], USERS[1], "", attachments=[dict(clip(32), id=snow(), filename="clip.mp4", size=37865)]))
+                for still in (clip(), pic("still.png", 320, 180)):
+                    url = "https://static.klipy.com/clip.mp4"
+                    self.post(message(m[1], USERS[1], url, embeds=[{"type": "gifv", "url": url, "thumbnail": still, "video": clip()}]))
             if text == "!long-audio":
                 url = f"{BASE}/files/long.wav"
                 a = dict(id=snow(), filename="long.wav", url=url, proxy_url=url, size=1440044,

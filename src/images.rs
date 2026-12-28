@@ -21,8 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 mod playback;
+mod reel;
 pub use playback::Ready;
 use playback::{Request, Worker};
+use reel::Reel;
 
 #[derive(Clone, Hash)]
 pub struct ImgReq {
@@ -51,7 +53,28 @@ pub(crate) fn media_key(url: &str) -> u64 {
     hash(stable(url))
 }
 
+/// Ends the address of a film that plays like a GIF.
+const FILM: &str = "#film";
+
 impl ImgReq {
+    /// A film without sound that plays over and over, like a GIF.
+    pub fn film(url: &str, w: u32, h: u32) -> Self {
+        Self { url: format!("{url}{FILM}"), w, h, animate: true }
+    }
+
+    fn film_url(&self) -> Option<&str> {
+        self.url.strip_suffix(FILM)
+    }
+
+    /// The same picture when it doesn't move.
+    pub fn still(&self) -> Self {
+        let url = match self.film_url() {
+            Some(url) => crate::view::sized(url, self.w, false),
+            None => self.url.replace("animated=true", "animated=false"),
+        };
+        Self { url, animate: false, ..*self }
+    }
+
     pub fn key(&self) -> u64 {
         hash((stable(&self.url), self.w, self.h, self.animate))
     }
@@ -78,8 +101,8 @@ enum Source {
     Disk(Arc<File>),
 }
 
-trait Input: BufRead + Seek {}
-impl<T: BufRead + Seek> Input for T {}
+trait Input: BufRead + Seek + Send {}
+impl<T: BufRead + Seek + Send> Input for T {}
 
 impl Source {
     fn new(b: Vec<u8>, path: &Path) -> Source {
@@ -147,11 +170,19 @@ fn prune(dir: &Path, cap: u64) {
 }
 
 pub fn fetch(h: &Http, r: &ImgReq) -> Option<Decoded> {
-    let path = crate::instance::pictures(&h.origin).join(format!("{:016x}", hash(stable(&r.url))));
+    // Where a film can't be played, it is a picture like that of any other.
+    match r.film_url() {
+        Some(url) => load(h, url, reel::FILE, r).or_else(|| fetch(h, &r.still())),
+        None => load(h, &r.url, 24 << 20, r),
+    }
+}
+
+fn load(h: &Http, url: &str, most: u64, r: &ImgReq) -> Option<Decoded> {
+    let path = crate::instance::pictures(&h.origin).join(format!("{:016x}", hash(stable(url))));
     if let Some(d) = std::fs::read(&path).ok().and_then(|b| decode(b, r, &path)) {
         return Some(d);
     }
-    let bytes = h.media_bytes(&r.url).ok()?;
+    let bytes = h.media_within(url, most).ok()?;
     static NEW: AtomicU64 = AtomicU64::new(0);
     keep(&path, &bytes, DISK_CAP, &NEW);
     decode(bytes, r, &path)
@@ -173,6 +204,9 @@ pub(crate) fn limits(alloc: u64) -> image::Limits {
 
 /// Decodes a file that is also at `path`, if it is in the cache.
 fn decode(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
+    if reel::is_film(&bytes) {
+        return film(bytes, r, path);
+    }
     let kind = image::guess_format(&bytes).ok()?;
     let (dims, moves) = match kind {
         ImageFormat::Gif => (codecs::gif::GifDecoder::new(Cursor::new(&bytes)).ok()?.dimensions(), true),
@@ -204,6 +238,42 @@ fn decode(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
         return Some(Decoded::Anim(Moving { file, first, wait, canvas: canvas as usize, step: step as usize }));
     }
     still(&bytes, kind, moves, u64::MAX, |im| Some(Decoded::Still(fit(&im, r.w, r.h))))
+}
+
+fn film(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
+    let small = area(r) * 4;
+    if !r.animate || bytes.len() as u64 > reel::FILE || small * 2 > STEP as u64 {
+        return None;
+    }
+    let _one = LARGE.lock();
+    let len = bytes.len();
+    let file = Source::new(bytes, path);
+    let mut reel = Reel::open(&file, (r.w, r.h))?;
+    let Reel::Film(film) = &reel else { return None };
+    // The file and a picture as it comes out of the decoder stay. A step adds two scaled
+    // ones. What the system's decoder holds comes on top.
+    let canvas = len + film.area() as usize * 3 / 2;
+    let step = small as usize * 2;
+    let (first, wait) = reel.next((r.w, r.h))?;
+    if canvas > RUNNING || reel.next((r.w, r.h)).is_none() {
+        return Some(Decoded::Still(first));
+    }
+    Some(Decoded::Anim(Moving { file, first, wait, canvas, step }))
+}
+
+fn area(r: &ImgReq) -> u64 {
+    r.w as u64 * r.h as u64
+}
+
+/// The size to ask for so that an animation of `w` by `h` still moves. Each step of a
+/// larger one would take more than its share of memory, so that is enlarged instead.
+pub fn lively(w: u32, h: u32) -> (u32, u32) {
+    let most = (STEP / 12) as f32 * 0.98;
+    let k = (most / (w as f32 * h as f32).max(1.0)).sqrt().min(1.0);
+    if k == 1.0 {
+        return (w, h);
+    }
+    (((w as f32 * k) as u32).max(1), ((h as f32 * k) as u32).max(1))
 }
 
 fn still<R>(
@@ -679,6 +749,60 @@ mod tests {
     fn advance(d: &mut playback::Decoders, s: &mut Store, key: u64, now: Instant) {
         if let Some(job) = s.request(key, now) {
             assert!(d.step(job).show(s.anim(key).unwrap()));
+        }
+    }
+
+    #[test]
+    fn films_play_over_and_over_like_gifs() {
+        for (file, needed) in [
+            (include_bytes!("../tests/film.mp4").as_slice(), !cfg!(target_os = "linux")),
+            // Not every system can read this kind.
+            (include_bytes!("../tests/film.webm").as_slice(), false),
+        ] {
+            let r = req(80, 45, true);
+            let Some(d) = open(file, &r) else {
+                assert!(!needed);
+                continue;
+            };
+            assert!(matches!(d, Decoded::Anim(_)));
+            let mut s = Store::default();
+            let key = s.get(&r).0;
+            s.insert(key, Some(d));
+            let mut decoders = playback::Decoders::default();
+            let (mut seen, mut now) = (vec![s.anim(key).unwrap().cur.px.clone()], Instant::now());
+            // More steps than either has pictures.
+            for _ in 0..50 {
+                advance(&mut decoders, &mut s, key, now);
+                let a = s.anim(key).unwrap();
+                assert!(a.next > now && a.next < now + Duration::from_secs(5));
+                now = a.next;
+                assert_eq!((a.cur.w, a.cur.h), (80, 45));
+                assert!(a.cur.px.iter().all(|p| p >> 24 == 255));
+                seen.push(a.cur.px.clone());
+            }
+            assert!(seen[1..].contains(&seen[0]), "it starts over");
+            assert!(seen.iter().any(|p| *p != seen[0]), "it moves");
+            assert!(open(file, &req(80, 45, false)).is_none());
+            assert!(open(&file[..128], &r).is_none());
+        }
+    }
+
+    #[test]
+    fn a_film_has_a_still() {
+        let still = ImgReq::film("https://m/a.webm?ex=1", 420, 200).still();
+        assert_eq!((still.url.as_str(), still.animate), ("https://m/a.webm?ex=1&format=webp&width=420", false));
+        let mut gif = req(1, 1, true);
+        gif.url = crate::view::sized("https://m/a.gif", 420, true);
+        assert_eq!(gif.still().url, "https://m/a.gif?format=webp&width=420&animated=false");
+    }
+
+    #[test]
+    fn large_animations_move_too() {
+        assert_eq!(lively(640, 480), (640, 480));
+        for (w, h) in [(1920, 1080), (1080, 1920), (3000, 600)] {
+            assert!(matches!(open(&webp(w, h, 2), &req(w, h, true)), Some(Decoded::Still(_))));
+            let (w, h) = lively(w, h);
+            assert!(matches!(open(&webp(w, h, 2), &req(w, h, true)), Some(Decoded::Anim(_))));
         }
     }
 

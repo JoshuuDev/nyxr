@@ -1,0 +1,28 @@
+size 1100 900
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+type !clips
+key enter
+until-playing 3
+wait 300
+playing here
+theme page
+wait 300
+shot clips-page.png
+move 10 10
+press Zoom(
+wait 900
+playing large
+shot clips-large.png
+key esc
+wait 300
+press-right Zoom(
+wait 300
+shot clips-menu.png
+press Film(
+wait 1500
+shot clips-film.png

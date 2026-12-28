@@ -207,11 +207,15 @@ impl Source {
         spawn("film-load", move || l.run());
         Ok(Self { line, shared })
     }
-    #[cfg(test)]
-    pub fn test(bytes: &[u8]) -> Self {
-        let kept = Kept { bytes: bytes.to_vec().into(), len: Some(bytes.len()), ..Kept::default() };
+    /// A file that is in memory as a whole.
+    pub fn whole(bytes: Vec<u8>) -> Self {
+        let kept = Kept { len: Some(bytes.len()), bytes: bytes.into(), ..Kept::default() };
         let line = Line { kept: Mutex::new(kept), wake: Condvar::new() };
         Self { line: Arc::new(line), shared: Arc::default() }
+    }
+    #[cfg(test)]
+    pub fn test(bytes: &[u8]) -> Self {
+        Self::whole(bytes.to_vec())
     }
     pub fn exact(&mut self, mut b: &mut [u8]) -> Result<(), ()> {
         while !b.is_empty() {

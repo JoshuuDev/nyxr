@@ -250,6 +250,11 @@ pub(crate) fn is_anim(m: &Media) -> bool {
     m.flags & 32 != 0 || m.content_type == "image/gif"
 }
 
+/// Whether it is a film that Fluxer passes on.
+fn is_film(m: &Media) -> bool {
+    m.content_type.starts_with("video/") && crate::web(&m.proxy_url)
+}
+
 pub fn fit(w: u32, h: u32, mw: i32, mh: i32, scale: f32) -> (i32, i32) {
     let (w, h) = if w == 0 || h == 0 { (320.0, 200.0) } else { (w as f32 * scale, h as f32 * scale) };
     let k = (mw as f32 / w).min(mh as f32 / h).min(1.0);
@@ -345,12 +350,7 @@ impl App {
     }
 
     fn still_picture(&self, req: &ImgReq) -> Option<ImgReq> {
-        (req.animate && !self.cfg.animate).then(|| ImgReq {
-            url: req.url.replace("animated=true", "animated=false"),
-            animate: false,
-            w: req.w,
-            h: req.h,
-        })
+        (req.animate && !self.cfg.animate).then(|| req.still())
     }
 
     pub fn pic(&mut self, cv: &mut Canvas, r: Rect, req: &ImgReq, rad: i32) -> bool {
@@ -2541,21 +2541,30 @@ impl App {
                     }
                 }
                 Pk::Pic(req, rad) => {
-                    if let Some(Act::Film(url, _)) = &p.act {
+                    let film = match &p.act {
+                        Some(Act::Film(url, _)) => Some(url),
+                        Some(Act::Clip(z)) => Some(&z.proxy),
+                        _ => None,
+                    };
+                    if let Some(url) = film {
                         if self.film_view(cv, pr, area, Some(url), alt.clone()) {
                             continue;
                         }
                     }
                     if !self.pic(cv, pr, req, *rad) {
                         cv.rrect(pr, *rad, c.raised);
-                        if pr.w > self.px(80.0) && !matches!(p.act, Some(Act::Film(..) | Act::Play(_))) {
+                        if pr.w > self.px(80.0) && film.is_none() && !matches!(p.act, Some(Act::Play(_))) {
                             self.centre(cv, "Preview unavailable", pr, Face::Small, c.muted);
                         }
                     }
-                    if matches!(
-                        p.act,
-                        Some(Act::Film(..) | Act::Play(_) | Act::Out(crate::links::Way { play: true, .. }))
-                    ) {
+                    // Asked of the picture itself: only a part of the window may be painted.
+                    let moves = self.cfg.animate && self.imgs.anim(req.key()).is_some();
+                    if let (Some(Act::Clip(z)), true) = (&p.act, moves) {
+                        self.hits.push(Hit { r: pr.intersect(&area), act: Act::Zoom(z.clone()), alt: alt.clone() });
+                        continue;
+                    }
+                    let starts = matches!(p.act, Some(Act::Play(_) | Act::Out(crate::links::Way { play: true, .. })));
+                    if film.is_some() || starts {
                         let b = self.px(40.0).min(pr.w).min(pr.h);
                         let button = Rect::new(pr.x + (pr.w - b) / 2, pr.y + (pr.h - b) / 2, b, b);
                         cv.rrect(button, b / 2, c.bg);
@@ -2890,7 +2899,7 @@ impl App {
     /// Puts a star on the picture that was just laid out, if there is one.
     fn star(&self, out: &mut Vec<Part>, from: usize, keep: impl FnOnce() -> Keep) {
         let big = |p: &&Part| {
-            matches!((&p.k, &p.act), (Pk::Pic(..), Some(Act::Zoom(_) | Act::Film(..) | Act::Play(_))))
+            matches!((&p.k, &p.act), (Pk::Pic(..), Some(Act::Zoom(_) | Act::Film(..) | Act::Clip(_) | Act::Play(_))))
                 && p.r.w >= self.px(90.0)
                 && p.r.h >= self.px(44.0)
         };
@@ -2934,14 +2943,20 @@ impl App {
     ) -> i32 {
         let t = self.theme.clone();
         let (mw, mh) = fit(m.width, m.height, w.min(self.px(420.0)), self.px(300.0), self.scale);
-        let anim = !video && (gif || is_anim(m));
+        let anim = gif || is_anim(m);
         let r = Rect::new(x, y, mw, mh);
-        let req = ImgReq { url: sized(&m.proxy_url, mw as u32, anim), w: mw as u32, h: mh as u32, animate: anim };
-        let act = if video {
-            if m.content_type.starts_with("video/")
-                && crate::web(&m.proxy_url)
-                && (open == m.url || open == m.proxy_url)
-            {
+        let (pw, ph) = if anim { crate::images::lively(mw as u32, mh as u32) } else { (mw as u32, mh as u32) };
+        let clip = video && anim && is_film(m);
+        let req = if clip {
+            ImgReq::film(&m.proxy_url, pw, ph)
+        } else {
+            let anim = anim && !video;
+            ImgReq { url: sized(&m.proxy_url, pw, anim), w: pw, h: ph, animate: anim }
+        };
+        let act = if clip {
+            Act::Clip(Box::new(Zoom { film: true, preview: Some(req.key()), ..Zoom::picture(m, open, true) }))
+        } else if video {
+            if is_film(m) && (open == m.url || open == m.proxy_url) {
                 Act::Film(m.proxy_url.clone(), open.into())
             } else {
                 self.original(open, &m.proxy_url, true)
@@ -2970,8 +2985,15 @@ impl App {
         if group.active() && e.kind == "image" && bare {
             return self.gallery(out, group, x, y, w.min(self.px(480.0)));
         }
+        if e.kind == "gifv" {
+            // A thumbnail that moves is far cheaper than the film. Others are only a
+            // still, or the film once more.
+            let moves = [&e.thumbnail, &e.image].into_iter().flatten().any(|m| is_anim(m) && !is_film(m));
+            if let Some(m) = usable(&e.video).filter(|m| is_film(m) && !moves) {
+                return self.media(out, &m, x, y, w, &m.proxy_url, true, true);
+            }
+        }
         if e.kind == "gifv" || (e.kind == "image" && bare) {
-            // The still or animated thumbnail is far cheaper than its video.
             if let Some(m) = usable(&e.thumbnail).or_else(|| usable(&e.image)) {
                 return self.media(out, &m, x, y, w, &e.url, e.kind == "gifv", false);
             }
@@ -4768,7 +4790,12 @@ impl App {
         let (iw, ih) = z.fitted(self.size, self.scale);
         let r = z.rect(self.size, self.scale);
         let local = z.proxy.starts_with("waiting:");
-        let req = ImgReq { url: sized(&z.proxy, iw as u32, z.anim), w: iw as u32, h: ih as u32, animate: z.anim };
+        let (pw, ph) = if z.anim { crate::images::lively(iw as u32, ih as u32) } else { (iw as u32, ih as u32) };
+        let req = if z.film {
+            ImgReq::film(&z.proxy, pw, ph)
+        } else {
+            ImgReq { url: sized(&z.proxy, pw, z.anim), w: pw, h: ph, animate: z.anim }
+        };
         if local {
             match &self.large {
                 Some(i) => cv.image(r, i, 0),
@@ -4801,7 +4828,7 @@ impl App {
         ];
         if !self.hide_downloads(self.chan) {
             let label = if w < self.px(500.) { "Copy" } else { "Copy picture" };
-            acts.push((label.into(), self.tw(label, Face::Ui) + self.px(20.), Act::CopyPicture(z.proxy.clone())));
+            acts.push((label.into(), self.tw(label, Face::Ui) + self.px(20.), Act::CopyPicture(z.still())));
         }
         // A picture not yet sent has no original to open.
         if !local && !self.hide_downloads(self.chan) {
@@ -4922,6 +4949,7 @@ impl App {
             w: u32,
             h: u32,
             anim: bool,
+            film: bool,
             name: String,
             act: Act,
             alt: Act,
@@ -4937,6 +4965,7 @@ impl App {
                     w: f.width,
                     h: f.height,
                     anim: true,
+                    film: false,
                     name: g.title.clone(),
                     act,
                     alt,
@@ -4949,8 +4978,11 @@ impl App {
                     Some(m) => (m.proxy_src.clone(), m.width, m.height),
                     None => (f.proxy_url.clone(), f.width, f.height),
                 };
-                let anim = f.kind == "gif" || f.is_gifv || f.content_type == "image/gif";
-                cells.push(Cell { url, w, h, anim, name: f.name.clone(), act, alt });
+                let gif = f.kind == "gif" || f.is_gifv;
+                let film = gif && url == f.proxy_url && f.content_type.starts_with("video/") && crate::web(&url);
+                // Older favourites don't say whether a picture moves.
+                let anim = gif || f.content_type.starts_with("image/");
+                cells.push(Cell { url, w, h, anim, film, name: f.name.clone(), act, alt });
             }
         }
         let gap = self.px(6.0);
@@ -4979,7 +5011,12 @@ impl App {
             if e.url.is_empty() || e.w == 0 {
                 self.centre(cv, &e.name, r.inset(gap), Face::Small, c.text);
             } else {
-                let req = ImgReq { url: sized(&e.url, cw as u32, e.anim), w: cw as u32, h: ch as u32, animate: e.anim };
+                let (w, h) = (cw as u32, ch as u32);
+                let req = if e.film {
+                    ImgReq::film(&e.url, w, h)
+                } else {
+                    ImgReq { url: sized(&e.url, w, e.anim), w, h, animate: e.anim }
+                };
                 if !self.pic(cv, r, &req, rad) {
                     self.centre(cv, &e.name, r.inset(gap), Face::Small, c.muted);
                 }

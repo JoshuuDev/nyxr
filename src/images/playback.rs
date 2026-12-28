@@ -1,9 +1,8 @@
 //! Keep playback decoders off the window thread. One request at a time bounds
 //! the decoded pictures waiting for the window to paint them.
 
-use super::{delay, fit, frames, Anim, Img, Source, LATE};
+use super::{Anim, Img, Reel, Source, LATE};
 use crate::net::{spawn, Ev, Tx};
-use image::Frames;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Weak};
 use std::time::{Duration, Instant};
@@ -56,29 +55,25 @@ impl Ready {
 }
 
 #[derive(Default)]
-pub(super) struct Decoders(HashMap<u64, (Weak<()>, Frames<'static>)>);
+pub(super) struct Decoders(HashMap<u64, (Weak<()>, Reel)>);
 
 impl Decoders {
     fn advance(&mut self, r: &Request) -> Option<(Img, Duration)> {
-        let (w, h) = r.size;
         if r.visible.strong_count() == 0 {
             return None;
         }
         if let std::collections::hash_map::Entry::Vacant(slot) = self.0.entry(r.key) {
-            let mut all = frames(&r.file)?;
+            let mut all = Reel::open(&r.file, r.size)?;
             // The first picture has already been shown for its full delay.
-            all.by_ref().take(9).find_map(Result::ok)?;
+            all.skip()?;
             slot.insert((r.visible.clone(), all));
         }
         let (_, all) = self.0.get_mut(&r.key)?;
         for _ in 0..2 {
-            if let Some(Ok(f)) = all.next() {
-                if r.visible.strong_count() == 0 {
-                    return None;
-                }
-                return Some((fit(f.buffer(), w, h), delay(&f)));
+            if let Some(frame) = all.next(r.size) {
+                return Some(frame);
             }
-            *all = frames(&r.file)?;
+            *all = Reel::open(&r.file, r.size)?;
         }
         None
     }

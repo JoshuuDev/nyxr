@@ -53,6 +53,8 @@ pub struct Zoom {
     pub w: u32,
     pub h: u32,
     pub anim: bool,
+    /// The file is a film that plays like a GIF.
+    pub film: bool,
     /// The picture already shown in chat.
     pub preview: Option<u64>,
     /// How much larger than fitting the window. 0 and 1 both mean fitted.
@@ -61,6 +63,15 @@ pub struct Zoom {
     pub off: (f32, f32),
 }
 impl Zoom {
+    /// The address of a picture of it, also when it is a film.
+    pub fn still(&self) -> String {
+        if self.film {
+            crate::view::sized(&self.proxy, self.w, false)
+        } else {
+            self.proxy.clone()
+        }
+    }
+
     /// The size at which it fits the window.
     pub fn fitted(&self, size: (i32, i32), scale: f32) -> (i32, i32) {
         let px = |v: f32| (v * scale) as i32;
@@ -139,6 +150,8 @@ pub enum Act {
     Reveal(bool, i32),
     Url(String),
     Play(String),
+    /// A film that is shown like a GIF. It opens large, or in the player if it can't move.
+    Clip(Box<Zoom>),
     Film(String, String),
     Movie(crate::film::Control),
     Audio(String, Option<(i32, i32)>),
@@ -3933,6 +3946,7 @@ impl App {
             Act::Play(u) => crate::play(&u),
             Act::Out(w) => self.over(Popup::Way(w)),
             Act::Go(w, always) => self.go(w, always),
+            Act::Clip(z) => self.start_film(z.proxy, z.open),
             Act::Zoom(z) => self.over(Popup::Zoom(*z)),
             Act::ShowMore(id) => self.show_more(id),
             Act::Spoiler(m) => {
@@ -4915,7 +4929,16 @@ impl App {
         match hit {
             Some((a, Some(alt))) if right => {
                 let url = matches!(alt, Act::MsgMenu(_) | Act::Found(_)).then(|| crate::links::address(&a)).flatten();
+                let clip = match &a {
+                    Act::Zoom(z) if z.film && matches!(alt, Act::MsgMenu(_) | Act::Found(_)) => {
+                        Some(Act::Film(z.proxy.clone(), z.open.clone()))
+                    }
+                    _ => None,
+                };
                 self.act(alt);
+                if let (Some(film), Some(Popup::Menu { items, .. })) = (clip, &mut self.popup) {
+                    items.splice(0..0, [("Play with sound".to_string(), film), crate::admin::gap()]);
+                }
                 if let (Some(url), Some(Popup::Menu { items, .. })) = (url, &mut self.popup) {
                     let own = [("Copy link".to_string(), Act::CopyText(url)), ("Open link".to_string(), a)];
                     items.splice(0..0, own.into_iter().chain([crate::admin::gap()]));
@@ -5571,7 +5594,7 @@ impl App {
         if self.zooming() {
             if e.ctrl && e.text.eq_ignore_ascii_case("c") && !self.hide_downloads(self.chan) {
                 if let Some(Popup::Zoom(z)) = &self.popup {
-                    return self.copy_picture(z.proxy.clone());
+                    return self.copy_picture(z.still());
                 }
             }
             let fitted = matches!(&self.popup, Some(Popup::Zoom(z)) if z.k <= 1.0);

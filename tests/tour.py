@@ -58,7 +58,8 @@ EXPECT = {
     "recording": [r'log audio preview: [01] / [1-9]', r'log audio discarded: idle', r'GET /files/voice-message.ogg',
                   r'log audio own: [01] / [1-9]', r'log audio finished: idle'],
     "external": [r"opened .*/files/test.mp4"],
-    "external": [r"opened .*/files/test.mp4"],
+    "clips": [r"log playing here: 3", r"log playing large: [1-9]"],
+    "clips-still": [r"log playing here: 0"],
     "movie": [r"log floating video moved: 12 12 336", r"log floating video wider: 12 12 424",
               r"log floating video away: 12 12 424", r"GET /files/test.mp4 .*bytes=0-", r"GET /files/test.mp4 .*bytes=16384-"],
     "audio-resume": [r'log audio before: 4[5-9] / 90', r'log audio resumed: (4[5-9]|5[0-2]) / 90', r'log audio away: idle'],
@@ -439,6 +440,10 @@ def run(tour, binary, out, verbose=False, server_args=()):
             steps = tour.read_text().split("press Film(")[0]
             tour = pathlib.Path(d, "external.txt")
             tour.write_text(steps + "press Film(\nwait 1500\ncheck fallback\n")
+        if tour.stem == "clips" and sys.platform == "linux" and not movie_libraries():
+            steps = tour.read_text().split("until-playing")[0]
+            tour = pathlib.Path(d, "clips-still.txt")
+            tour.write_text(steps + "wait 1500\nplaying here\n")
         # The folder is gone by the time the checks are counted.
         wanted = len(re.findall("^check ", tour.read_text(encoding="utf-8"), re.M))
         conf = pathlib.Path(d, "nyxr")
