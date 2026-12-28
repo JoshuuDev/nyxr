@@ -899,7 +899,8 @@ impl App {
         let gap = if flux { self.px(m.pitch) - s } else { self.px(m.pitch - m.server) };
         let start = if flux { self.px(6.) } else { gap };
         let news = self.updates.news.is_some() || self.updates.since.is_some() && !self.updates.seen;
-        let count = 4 + i32::from(news) - i32::from(flux);
+        let inbox = self.cfg.inbox_buttons[0];
+        let count = 3 + i32::from(inbox) + i32::from(news) - i32::from(flux);
         let stride = self.px(30.) + self.px(4.);
         let short = flux && area.h < count * stride + gap + s + start;
         let foot = (if short { stride } else { count * stride }) + gap;
@@ -1089,11 +1090,10 @@ impl App {
         let b = self.px(30.0);
         let mut r = Rect::new(area.x + self.px(6.0), area.bottom() - foot + gap / 2, area.w - self.px(13.0), b);
         if short {
-            let mut items = vec![
-                ("Inbox".into(), Act::Inbox(crate::inbox::Do::Open)),
-                ("Find".into(), Act::Switcher),
-                ("Look".into(), Act::Settings(crate::me::Page::Look)),
-            ];
+            let mut items = vec![("Find".into(), Act::Switcher), ("Look".into(), Act::Settings(crate::me::Page::Look))];
+            if inbox {
+                items.insert(0, ("Inbox".into(), Act::Inbox(crate::inbox::Do::OpenLeft)));
+            }
             if news {
                 items.push(("News".into(), Act::News(false)));
             }
@@ -1109,8 +1109,10 @@ impl App {
             self.sign_button(cv, r, Sign::Add, Act::Servers(Server::Open));
             r.y += b + self.px(4.0);
         }
-        self.sign_button(cv, r, Sign::Inbox, Act::Inbox(crate::inbox::Do::Open));
-        r.y += b + self.px(4.0);
+        if inbox {
+            self.sign_button(cv, r, Sign::Inbox, Act::Inbox(crate::inbox::Do::OpenLeft));
+            r.y += b + self.px(4.0);
+        }
         self.sign_button(cv, r, Sign::Find, Act::Switcher);
         r.y += b + self.px(4.0);
         self.sign_button(cv, r, Sign::Look, Act::Settings(crate::me::Page::Look));
@@ -1703,8 +1705,9 @@ impl App {
         let mut search_w = 0;
         if flux {
             let inbox = (Sign::Inbox, Act::Inbox(crate::inbox::Do::Open), false);
+            let own = self.cfg.inbox_buttons[1];
             let used: i32 = tools.iter().map(|t| self.sign_w(t.0) + gap).sum();
-            let free = room - used - self.sign_w(inbox.0) - gap;
+            let free = room - used - if own { self.sign_w(inbox.0) + gap } else { 0 };
             if free >= self.sign_w(Sign::Search) {
                 if self.search.is_none() {
                     search_w = (free - self.px(96.)).min(self.px(244.));
@@ -1714,9 +1717,11 @@ impl App {
                 // In a narrow header keep search ahead of the overflow menu.
                 tools.insert(0, search);
             }
-            tools.push(inbox);
-        } else {
-            let open = matches!(self.popup, Some(Popup::Inbox(_)));
+            if own {
+                tools.push(inbox);
+            }
+        } else if self.cfg.inbox_buttons[1] {
+            let open = matches!(&self.popup, Some(Popup::Inbox(i)) if !i.left);
             tools.push((Sign::Inbox, Act::Inbox(crate::inbox::Do::Open), open));
         }
         self.fit_spaced(&mut tools, room, gap);

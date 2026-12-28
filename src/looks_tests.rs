@@ -872,6 +872,48 @@ fn escape_marks_the_channel_read_once_nothing_else_is_open() {
 }
 
 #[test]
+fn the_inbox_opens_beside_its_button_with_the_last_tab() {
+    use crate::inbox::{Do, Tab};
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let button = |d: &Desk, left: bool| {
+        let is = |a: &Act| matches!((a, left), (Act::Inbox(Do::OpenLeft), true) | (Act::Inbox(Do::Open), false));
+        d.a.hits.iter().any(|h| is(&h.act))
+    };
+    let tab = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Inbox(Do::Tab(false)))).unwrap().r;
+    d.paint();
+    assert!(button(&d, true) && button(&d, false));
+    d.a.inbox_act(Do::OpenLeft);
+    d.paint();
+    on_screen(&d);
+    let left = tab(&d);
+    assert!(left.x > d.a.area_rail.right() && left.x < d.a.size.0 / 3);
+    d.a.inbox_act(Do::Tab(false));
+    // The other button moves it over, and the same one closes it.
+    d.a.inbox_act(Do::Open);
+    d.paint();
+    assert!(tab(&d).x > d.a.size.0 / 3);
+    assert!(!d.a.inbox().unwrap().mentions);
+    d.a.inbox_act(Do::Open);
+    assert!(d.a.popup.is_none());
+    d.a.inbox_act(Do::Open);
+    d.a.bookmark_act(crate::bookmarks::Action::Open);
+    assert_eq!(Config::from_table(d.a.cfg.table()).inbox_tab, Tab::Bookmarks);
+    d.a.inbox_act(Do::Open);
+    d.a.inbox_act(Do::OpenLeft);
+    assert!(d.a.inbox().unwrap().bookmarks.is_some());
+    d.a.popup = None;
+    d.a.act(Act::Flip(me::Flip::InboxLeft));
+    d.paint();
+    assert!(!button(&d, true) && button(&d, false));
+    d.a.act(Act::Flip(me::Flip::InboxRight));
+    d.paint();
+    assert!(!button(&d, true) && !button(&d, false));
+    assert_eq!(Config::from_table(d.a.cfg.table()).inbox_buttons, [false, false]);
+    assert_eq!(Config::from_table(toml::Table::new()).inbox_buttons, [true, true]);
+}
+
+#[test]
 fn cards_show_role_icons_like_the_chat() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);

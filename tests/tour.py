@@ -344,6 +344,7 @@ EXPECT = {
     "looks": [r'log peek server: '],
     "menus": [r'GET /channels/\d+/messages/\d+/reactions/.*"limit": "100"', r'DELETE /channels/\d+/messages/\d+/reactions/',
               r'POST /channels/\d+/messages/bulk-delete-mine', r'POST /channels/\d+/messages/\d+/crosspost'],
+    "inbox-left": [r'POST /channels/messages/bulk '],
     "inbox": [r'POST /channels/messages/bulk .*"limit": 6', r'GET /users/@me/mentions .*"everyone": "false"', r'DELETE /users/@me/mentions/\d+ ', r'POST /channels/\d+/messages/\d+/ack .*"mention_count": 0',
               r'POST /users/@me/mentions/read .*"message_ids": \["\d+"', r'POST /read-states/ack ', r'log where mention: general', r'log where live: logs'],
     "places": [r'GET /discovery/guilds .*"sort_by": "online_count".*"language": "en-US".*"tag": "art & games"',

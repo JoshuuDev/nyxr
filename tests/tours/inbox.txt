@@ -2,7 +2,7 @@ size 1100 740
 wait 300
 press Login
 wait 3000
-press Inbox(Open)
+key ctrl+shift+i
 wait 900
 check mentions
 shot inbox.png

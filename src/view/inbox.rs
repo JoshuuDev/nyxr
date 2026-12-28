@@ -36,7 +36,10 @@ impl App {
         let (edge, pad) = (self.px(8.0), self.px(12.0));
         let top = self.px(48.0) + self.px(3.0) + edge;
         let w = self.px(WIDE).min(self.size.0 - 2 * edge);
-        let r = Rect::new(self.size.0 - edge - w, top, w, self.size.1 - top - edge);
+        // Beside the button that opened it.
+        let right = self.size.0 - edge - w;
+        let x = if i.left { (self.area_rail.right() + edge).min(right) } else { right };
+        let r = Rect::new(x, top, w, self.size.1 - top - edge);
         self.panel(cv, r);
         let one = self.px(1.0);
         let saved = i.bookmarks.is_some();

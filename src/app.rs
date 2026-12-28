@@ -914,6 +914,10 @@ pub struct Config {
     pub local_mutes: HashSet<Id>,
     /// The kinds of mention the inbox leaves out, as bits.
     pub inbox_off: u8,
+    /// The tab of the inbox that was open last.
+    pub inbox_tab: crate::inbox::Tab,
+    /// Whether the button at the bottom left and the one at the top right are there.
+    pub inbox_buttons: [bool; 2],
     /// Reactions given here, and when. Fluxer only counts those of its own app.
     pub reacted: Vec<(String, i64)>,
     /// The reasons a moderator gave last.
@@ -1014,6 +1018,9 @@ impl Config {
             volumes: (t.get("volumes").and_then(|v| v.as_table()).into_iter().flatten())
                 .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
                 .collect(),
+            inbox_tab: crate::inbox::Tab::named(&s("inbox_tab").unwrap_or_default()),
+            inbox_buttons: ["hide_inbox_left", "hide_inbox_right"]
+                .map(|k| t.get(k).and_then(|v| v.as_bool()) != Some(true)),
             reacted: (t.get("reacted").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| Some((v.get(0)?.as_str()?.to_owned(), v.get(1)?.as_integer()?)))
                 .collect(),
@@ -1094,6 +1101,10 @@ impl Config {
             t.insert(k.into(), v.clone().into());
         }
         t.insert("inbox_off".into(), i64::from(self.inbox_off).into());
+        t.insert("inbox_tab".into(), self.inbox_tab.name().into());
+        for (k, on) in ["hide_inbox_left", "hide_inbox_right"].into_iter().zip(self.inbox_buttons) {
+            t.insert(k.into(), (!on).into());
+        }
         let reacted = self.reacted.iter().map(|(k, at)| toml::Value::Array(vec![k.clone().into(), (*at).into()]));
         t.insert("reacted".into(), reacted.collect::<Vec<_>>().into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());

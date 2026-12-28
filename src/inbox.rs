@@ -14,6 +14,27 @@ const ROLES: u8 = 2;
 const SERVERS: u8 = 4;
 pub const FILTERS: [(&str, u8); 3] = [("@everyone", EVERYONE), ("Roles", ROLES), ("All servers", SERVERS)];
 
+/// The tabs, as the settings name them.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Tab {
+    Unread,
+    Bookmarks,
+    #[default]
+    Mentions,
+}
+
+impl Tab {
+    const ALL: [(Tab, &str); 3] = [(Tab::Unread, "unread"), (Tab::Bookmarks, "bookmarks"), (Tab::Mentions, "mentions")];
+
+    pub fn named(s: &str) -> Tab {
+        Self::ALL.iter().find(|t| t.1 == s).map(|t| t.0).unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|t| t.0 == self).map_or("", |t| t.1)
+    }
+}
+
 /// How many channels with something new are listed at first, and with each "Show more".
 const CHANNELS: usize = 10;
 /// How many of their messages are shown.
@@ -22,7 +43,10 @@ pub const PREVIEW: usize = 5;
 #[derive(Clone, Copy, Debug)]
 pub enum Do {
     /// Opens the inbox, or closes it.
+    /// Opens it at the right, or closes it.
     Open,
+    /// The same at the left, beside the button there.
+    OpenLeft,
     /// Shows the mentions, or the unread channels.
     Tab(bool),
     Filter(u8),
@@ -43,6 +67,8 @@ pub struct Inbox {
     pub mentions: bool,
     pub bookmarks: Option<Box<crate::bookmarks::Bookmarks>>,
     pub scroll: f32,
+    /// Which side of the window it is at.
+    pub left: bool,
     /// What came last in the unread channels, and which of them are only a name.
     pub previews: HashMap<Id, Vec<Message>>,
     pub shut: HashSet<Id>,
@@ -148,21 +174,38 @@ impl App {
         }
     }
 
+    /// Remembers the tab for the next time.
+    pub fn inbox_tab(&mut self, tab: Tab) {
+        if self.cfg.inbox_tab != tab {
+            self.cfg.inbox_tab = tab;
+            self.cfg.save();
+        }
+    }
+
     pub fn inbox_act(&mut self, d: Do) {
         match d {
-            Do::Open => {
-                if matches!(self.popup, Some(Popup::Inbox(_))) {
+            Do::Open | Do::OpenLeft => {
+                let left = matches!(d, Do::OpenLeft);
+                if matches!(&self.popup, Some(Popup::Inbox(i)) if i.left == left) {
                     self.popup = None;
-                } else {
-                    self.under = None;
-                    self.popup = Some(Popup::Inbox(Inbox { mentions: true, length: CHANNELS, ..Default::default() }));
-                    self.fetch_mentions(false);
+                    return self.all();
                 }
+                self.under = None;
+                let tab = self.cfg.inbox_tab;
+                let mentions = tab == Tab::Mentions;
+                self.popup = Some(Popup::Inbox(Inbox { mentions, left, length: CHANNELS, ..Default::default() }));
+                match tab {
+                    Tab::Mentions => self.fetch_mentions(false),
+                    Tab::Unread => self.fetch_previews(),
+                    Tab::Bookmarks => self.bookmark_act(crate::bookmarks::Action::Open),
+                }
+                self.all();
             }
             Do::Tab(mentions) => {
                 let Some(i) = self.inbox() else { return };
                 if i.bookmarks.take().is_some() || i.mentions != mentions {
                     (i.mentions, i.scroll) = (mentions, 0.0);
+                    self.inbox_tab(if mentions { Tab::Mentions } else { Tab::Unread });
                     if mentions {
                         self.fetch_mentions(false);
                     } else {

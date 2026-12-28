@@ -183,7 +183,9 @@ impl App {
                 if matches!(a, Action::Open) {
                     i.scroll = 0.0;
                     i.bookmarks = Some(Box::default());
+                    self.inbox_tab(crate::inbox::Tab::Bookmarks);
                 }
+                let Some(i) = self.inbox() else { return };
                 let Some(b) = i.bookmarks.as_mut() else { return };
                 if b.loading.is_some() {
                     return;

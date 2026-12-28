@@ -7,7 +7,9 @@
 - The inbox is a panel at the top right with tabs for unread channels, bookmarks and mentions.
   It shows whole messages, with the server and the channel above each. Unread channels show
   their first new messages, and can be folded, marked as read or have their notifications
-  changed there. The inbox button is also in the bar above the chat.
+  changed there. The inbox button is also in the bar above the chat. The panel opens beside the
+  button that was pressed, with the tab that was open last, and the settings can hide either
+  button.
 - Right-click menus have icons, and are in the order Fluxer has them. The menu of a message
   begins with your most used reactions, and has new entries to translate it, publish it in an
   announcement channel and remove its reactions. "Translate" opens a website, which gets the
