@@ -1832,6 +1832,10 @@ class H(BaseHTTPRequestHandler):
                 if sub.get("threads"):
                     v = [t for t in THREADS if t["guild_id"] == gid and not t["thread_metadata"]["archived"]]
                     self.event("THREAD_LIST_SYNC", {"guild_id": gid, **threads_page(v)})
+                for uid in sub.get("members", []):
+                    # Nothing comes about someone who isn't here.
+                    if status := {"1003": "idle", "1007": "dnd"}.get(uid):
+                        self.event("PRESENCE_UPDATE", {"guild_id": gid, "user": {"id": uid}, "status": status, "custom_status": None, "mobile": False, "afk": False})
                 for tid in sub.get("thread_member_lists", []):
                     v = [{"id": tid, "user_id": x["member"]["user"]["id"], "flags": 0, "member": x["member"], "presence": x["member"]["presence"]}
                          for x in (listed(USERS[0]), listed(USERS[1], doing="on the mast"), listed(USERS[5], "offline"))]

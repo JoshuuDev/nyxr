@@ -1299,6 +1299,8 @@ pub struct App {
     pub midnight: Option<Instant>,
     /// When a clock on the screen shows the next minute.
     pub minute: Option<Instant>,
+    /// What Fluxer said about who is here, for profiles.
+    pub told: crate::mark::Told,
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
     /// Where icons are, their drawings by size, and the one whose name shows.
@@ -1466,6 +1468,7 @@ impl App {
             tidy_at: None,
             midnight: None,
             minute: None,
+            told: Default::default(),
             search_at: None,
             tip: None,
             signs: vec![],
@@ -2230,6 +2233,7 @@ impl App {
         if !subs.is_empty() {
             self.net.gateway(14, json!({"subscriptions": subs}));
         }
+        self.ask_standing_again();
     }
 
     /// A large server says nothing until it is opened, so something may have
@@ -2904,6 +2908,10 @@ impl App {
                 self.all();
             }
             Ev::Here(h) => {
+                let mark = Mark::from(&h.presence);
+                if self.told.marks.insert(h.user.id, mark) != Some(mark) && self.popup.is_some() {
+                    self.all();
+                }
                 if self.d.friends.contains_key(&h.user.id) {
                     self.d.here.insert(h.user.id, h.presence);
                     let in_header =
@@ -3308,6 +3316,7 @@ impl App {
                         self.card_fills();
                     }
                 }
+                self.ask_standing();
                 self.all();
             }
             Ev::CommandDm(from, c, text) => {
@@ -3579,6 +3588,8 @@ impl App {
             self.d.channels.insert(c.id, c);
         }
         self.d.friends = r.relationships.into_iter().map(|r| (r.id, r)).collect();
+        self.told = Default::default();
+        self.told.marks = r.presences.iter().map(|h| (h.user.id, Mark::from(&h.presence))).collect();
         let near = r.presences.into_iter().filter(|h| self.d.friends.contains_key(&h.user.id));
         self.d.here = near.map(|h| (h.user.id, h.presence)).collect();
         self.d.notes = r.notes;
@@ -3619,6 +3630,7 @@ impl App {
         }
         self.check_entry();
         self.rejoin();
+        self.ask_standing();
         self.all();
         crate::give_back_memory();
     }
@@ -4617,6 +4629,7 @@ impl App {
                 let old = old.or(kept.map(|k| Ok(k.0)));
                 self.popup =
                     Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old, quick }));
+                self.ask_standing();
                 if known || recent {
                     return self.all();
                 }

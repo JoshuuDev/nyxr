@@ -25,6 +25,10 @@ impl Data {
         self.friends.get(&u).map_or(0, |r| r.kind)
     }
 
+    pub fn is_friend(&self, u: Id) -> bool {
+        self.bond(u) == FRIEND
+    }
+
     pub(crate) fn friend_nick(&self, user: Id) -> Option<&str> {
         let r = self.friends.get(&user)?;
         (!self.streamer && r.kind == FRIEND && !r.nickname.is_empty()).then_some(r.nickname.as_str())

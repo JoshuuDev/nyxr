@@ -3018,3 +3018,129 @@ fn a_forum_is_still_there_after_another_channel() {
     let f = d.a.forum.as_ref().unwrap();
     assert!(f.id == FORUM && f.q.is_empty() && d.a.forums.is_empty());
 }
+
+/// What the open profile says about whether they are here.
+fn standing(d: &Desk) -> &'static str {
+    d.a.standing(d.a.sheet().unwrap()).words()
+}
+
+fn here(d: &mut Desk, user: Id, status: &str) {
+    d.on(Ev::Here(Box::new(from(json!({"user": {"id": user.to_string()}, "status": status})))));
+}
+
+fn profile_came(d: &mut Desk, guild: Id, profile: Value) {
+    d.on(Ev::Profile { user: MIRA, guild, res: Ok(Box::new(from(profile))) });
+}
+
+/// Makes everything asked so far as old as an answer may take.
+fn no_answer(d: &mut Desk) {
+    d.a.told.wait_over();
+}
+
+#[test]
+fn a_profile_asks_whether_someone_is_here_and_follows_it() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.subs();
+    d.a.act(Act::Profile(MIRA));
+    assert_eq!(d.subs(), [json!({"10": {"members": ["2"]}})]);
+    assert_eq!(standing(&d), "Checking status\u{2026}");
+    for (status, words) in [("online", "Online"), ("idle", "Away"), ("dnd", "Do not disturb"), ("offline", "Offline")] {
+        here(&mut d, MIRA, status);
+        assert!(!d.a.dirty.empty(), "it is drawn again");
+        assert_eq!(standing(&d), words);
+        d.paint();
+    }
+    // Fluxer doesn't repeat what it told, so it is remembered and not asked again.
+    here(&mut d, MIRA, "dnd");
+    d.a.act(Act::Close);
+    d.a.act(Act::FullProfile(MIRA));
+    // Painting asks for the member list, which is something else.
+    assert!(d.subs().iter().all(|s| s["10"].get("members").is_none()));
+    assert_eq!(standing(&d), "Do not disturb");
+}
+
+#[test]
+fn silence_means_offline_only_for_someone_in_the_server() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Profile(MIRA));
+    no_answer(&mut d);
+    // Whether they are still in the server isn't known yet.
+    assert_eq!(standing(&d), "Checking status\u{2026}");
+    profile_came(&mut d, TEA, json!({"user": {"id": "2"}, "guild_member": {"user": {"id": "2"}}}));
+    assert_eq!(standing(&d), "Offline");
+
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Profile(MIRA));
+    no_answer(&mut d);
+    profile_came(&mut d, TEA, json!({"user": {"id": "2"}}));
+    assert_eq!(standing(&d), "Status unknown");
+}
+
+#[test]
+fn a_profile_ends_its_wait_by_itself() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Profile(MIRA));
+    profile_came(&mut d, TEA, json!({"user": {"id": "2"}, "guild_member": {"user": {"id": "2"}}}));
+    d.paint();
+    assert_eq!(standing(&d), "Checking status\u{2026}");
+    assert!(d.a.minute.unwrap() <= Instant::now() + Duration::from_secs(3));
+}
+
+#[test]
+fn outside_a_server_a_common_one_tells() {
+    let mut d = desk();
+    d.a.chan = 0;
+    d.subs();
+    d.a.act(Act::Profile(MIRA));
+    assert!(d.subs().is_empty());
+    assert_eq!(standing(&d), "Checking status\u{2026}");
+    profile_came(&mut d, 0, json!({"user": {"id": "2"}, "mutual_guilds": [{"id": "77"}, {"id": "20"}]}));
+    assert_eq!(d.subs(), [json!({"20": {"members": ["2"]}})]);
+    here(&mut d, MIRA, "online");
+    assert_eq!(standing(&d), "Online");
+
+    let mut d = desk();
+    d.a.chan = 0;
+    d.a.act(Act::Profile(MIRA));
+    profile_came(&mut d, 0, json!({"user": {"id": "2"}}));
+    assert_eq!(standing(&d), "Status unknown");
+}
+
+#[test]
+fn the_status_of_a_profile_survives_a_dead_line() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Profile(MIRA));
+    here(&mut d, MIRA, "online");
+    d.on(Ev::Offline(Some("connection lost".into())));
+    assert_eq!(standing(&d), "Status unknown");
+    d.subs();
+    d.on(Ev::Resumed);
+    assert_eq!(standing(&d), "Online");
+    assert!(d.subs().contains(&json!({"10": {"members": ["2"]}})));
+    // A new session forgets everything, and so does what was known.
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    assert_ne!(d.a.sheet().map(|s| d.a.standing(s).words()), Some("Online"));
+}
+
+#[test]
+fn friends_and_oneself_need_no_question() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": MIRA, "type": 1})))));
+    d.subs();
+    d.a.act(Act::Profile(MIRA));
+    assert_eq!(standing(&d), "Offline");
+    here(&mut d, MIRA, "idle");
+    assert_eq!(standing(&d), "Away");
+    d.a.act(Act::Profile(ME));
+    for (status, words) in [("online", "Online"), ("invisible", "Invisible")] {
+        d.a.d.set.status = status.into();
+        assert_eq!(standing(&d), words);
+    }
+    assert!(d.subs().is_empty());
+}

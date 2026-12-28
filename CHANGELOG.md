@@ -16,6 +16,14 @@
   server, use "Add account".
 - The login you have now is kept.
 
+**Profiles**
+
+- A profile always says whether someone is online, away, busy or offline, in words below the
+  name as well as on the picture, and follows it while it's open. This now also works for
+  people who aren't your friends and aren't in the open part of the member list.
+- Being offline has a mark of its own there, a grey ring. "Status unknown" means that Fluxer
+  doesn't tell, for example about someone you share no server with.
+
 **Less waiting**
 
 - Going back to another server, or to a channel after a lost connection, shows its messages
