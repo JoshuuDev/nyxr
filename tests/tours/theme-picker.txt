@@ -14,7 +14,6 @@ press Make(Undo
 wait 200
 theme-file undone
 press Theme("kiln")
-press Make(Keep
 wait 200
 theme-file kept
 shot picking-dark.png
@@ -30,11 +29,10 @@ scheme light
 wait 200
 theme-file light
 press Theme("porcelain")
-press Make(UseFor(false
 wait 100
 theme-file for-light
-press Theme("phosphor")
-press Make(UseFor(true
+press Make(ChoosePair(true
+press Make(Pair(true, "phosphor"
 wait 100
 theme-file still-light
 scheme dark
@@ -42,11 +40,13 @@ wait 200
 theme-file dark
 shot picking-system.png
 check dark
+key esc
+key ctrl+t
 press Theme("gelato")
 scheme light
 wait 100
 theme-file interrupted
-press Make(Undo
+key ctrl+z
 wait 100
 theme-file restored
 key esc

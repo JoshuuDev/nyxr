@@ -1180,7 +1180,7 @@ pub struct App {
     /// The window shows a theme that isn't saved yet.
     pub trying: bool,
     pub gallery: Option<Box<maker::Gallery>>,
-    pub trial: Option<Rc<Theme>>,
+    pub before_theme: Option<Box<maker::Before>>,
     pub system_dark: Option<bool>,
     /// The last click on a message: when, where, and which in a row.
     pub clicked: Option<(Instant, (i32, i32), u8)>,
@@ -1474,7 +1474,7 @@ impl App {
             grip: None,
             trying: false,
             gallery: None,
-            trial: None,
+            before_theme: None,
             system_dark: None,
             clicked: None,
             pull_at: None,
@@ -1565,15 +1565,16 @@ impl App {
         self.all();
     }
 
+    pub(crate) fn install_theme(&mut self, t: Theme) {
+        self.cfg.theme.clone_from(&t.name);
+        self.theme = Rc::new(self.dress(t));
+        self.cfg.save();
+        self.restyle();
+    }
+
     pub fn set_theme(&mut self, name: &str) {
         match theme::load(name) {
-            Ok(t) => {
-                self.theme = Rc::new(self.dress(t));
-                self.trial = None;
-                self.cfg.theme = name.into();
-                self.cfg.save();
-                self.restyle();
-            }
+            Ok(t) => self.install_theme(t),
             Err(e) => {
                 self.theme_time = theme_mtime(name);
                 self.say(format!("Theme {name}: {e}"));
@@ -1648,7 +1649,7 @@ impl App {
             self.sync_zone();
             self.ask_motion();
             self.gallery = None;
-            if !self.trying && self.trial.is_none() && theme_mtime(&self.cfg.theme) != self.theme_time {
+            if !self.trying && theme_mtime(&self.cfg.theme) != self.theme_time {
                 let n = self.cfg.theme.clone();
                 self.set_theme(&n);
             }
@@ -4185,7 +4186,7 @@ impl App {
                 let items = vec![(what.into(), Act::Logout), ("Stay".into(), Act::Close)];
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
-            Act::Theme(n) => self.preview_theme(&n),
+            Act::Theme(n) => self.use_new_theme(&n),
             Act::ChooseFont(kind) => self.choose_font(kind),
             Act::Font(kind, name) => {
                 if matches!(self.popup, Some(Popup::Fonts(_))) {
@@ -5185,6 +5186,16 @@ impl App {
         }
         if e.k == K::Esc && self.voice.carry.take().is_some() {
             self.all();
+            return true;
+        }
+        if matches!(self.popup, Some(Popup::Settings { page: me::Page::Look, .. }))
+            && e.ctrl
+            && !e.shift
+            && !e.alt
+            && e.text.eq_ignore_ascii_case("z")
+            && self.can_undo_theme()
+        {
+            self.act(Act::Make(maker::Do::Undo));
             return true;
         }
         let used = self.capture_key(e) || self.shortcut(e) || self.tab_key(e);

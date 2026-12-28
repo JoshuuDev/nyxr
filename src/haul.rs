@@ -471,7 +471,8 @@ mod tests {
         a.d.guilds = (1..=4).map(|id| Guild { id, ..Default::default() }).collect();
         a.d.set.guild_folders = serde_json::from_value(serde_json::json!([
             {"guild_ids":[1,2]}, {"id":7,"guild_ids":[3,4]}
-        ])).unwrap();
+        ]))
+        .unwrap();
         let list = Rect::new(0, 0, 72, 240);
         a.haul.rail = list;
         for y in [100, -50] {

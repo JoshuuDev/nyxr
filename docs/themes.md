@@ -23,8 +23,13 @@
 | `familiar-dark` | Charcoal with violet accents |
 | `familiar-light` | Cool white with indigo accents |
 
-Pick one with Ctrl+T. You see it at once, and then keep it or undo. **Follow system**
-uses one theme while your desktop is light and another while it is dark.
+Open Look with Ctrl+T. Picking a theme saves it immediately. While Settings
+is open, **Undo** or Ctrl+Z on Look restores the theme and light/dark choices
+you had when you opened Settings. Closing Settings keeps your choice.
+
+**Follow system** uses one theme while your desktop is light and another
+while it is dark. Pick a theme to change the current one. The Light and Dark
+buttons let you choose either one without changing the desktop.
 
 "Make" there builds a theme from a background, a text
 colour and an accent, and starts with the fonts of the theme you use. The other
@@ -72,8 +77,7 @@ stay on this computer under `interface_font`, `names_font` and `code_font`.
 
 Settings → Look lets you switch between **nyxr** (the default) and **Fluxer**.
 The layout stays when you change themes. Choosing Fluxer also offers two
-optional palettes, `familiar-dark` and `familiar-light`. Preview either and
-choose Keep or Undo as usual. These are nyxr themes inspired by the desktop
+optional palettes, `familiar-dark` and `familiar-light`. These are nyxr themes inspired by the desktop
 client. They use installed sans-serif fonts and adjust some accent colours
 for contrast.
 

@@ -462,17 +462,22 @@ fn desktop_server_actions_scroll_after_servers_and_never_become_drag_targets() {
     for flux in [false, true] {
         d.a.act(Act::Layout(if flux { crate::view::Layout::Fluxer } else { crate::view::Layout::Nyxr }));
         d.paint();
-        let order: Vec<_> = d.a.hits.iter().filter_map(|h| match h.act {
-            Act::View(p) => Some(p),
-            _ => None,
-        }).collect();
+        let order: Vec<_> =
+            d.a.hits
+                .iter()
+                .filter_map(|h| match h.act {
+                    Act::View(p) => Some(p),
+                    _ => None,
+                })
+                .collect();
         let front = if flux { [Place::Dms, Place::Favs] } else { [Place::Favs, Place::Dms] };
         assert_eq!(&order[..2], &front);
     }
     d.a.resize(900, 245, 1.);
     d.a.rail_scroll = 10000.;
     d.paint();
-    let action = |want: fn(&Do) -> bool| d.a.hits.iter().find(|h| matches!(&h.act, Act::Servers(s) if want(s))).unwrap().r;
+    let action =
+        |want: fn(&Do) -> bool| d.a.hits.iter().find(|h| matches!(&h.act, Act::Servers(s) if want(s))).unwrap().r;
     let add = action(|a| matches!(a, Do::Open));
     let explore = action(|a| matches!(a, Do::Explore));
     assert!(add.y > explore.bottom());
@@ -502,4 +507,46 @@ fn desktop_direct_navigation_counts_notes_once_when_revealing_a_chat() {
     assert_eq!(d.a.hits.iter().filter(|h| matches!(h.act, Act::Open(300))).count(), 1);
     assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Friends(_))));
     assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Group(crate::group::Do::Pick(0)))));
+}
+
+#[test]
+fn theme_undo_survives_page_changes_and_stops_at_the_settings_window() {
+    use crate::maker::Do;
+    let mut d = desk();
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("dusk".into()));
+    assert_eq!(d.a.cfg.theme, "dusk");
+    d.a.open_settings(me::Page::Chat);
+    d.paint();
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("page".into()));
+    d.paint();
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Make(Do::Undo))));
+    d.a.key(KeyIn { k: K::Char, text: "z".into(), ctrl: true, shift: false, alt: false });
+    assert_eq!(d.a.cfg.theme, "wired");
+    assert!(!d.a.can_undo_theme());
+    d.a.act(Act::Theme("dusk".into()));
+    d.a.act(Act::Close);
+    d.paint();
+    d.a.open_settings(me::Page::Look);
+    assert_eq!(d.a.cfg.theme, "dusk");
+    assert!(!d.a.can_undo_theme());
+}
+
+#[test]
+fn theme_changes_follow_the_active_slot_and_undo_restores_both_slots() {
+    use crate::maker::Do;
+    let mut d = desk();
+    d.a.cfg.follow_system = true;
+    d.a.system_scheme(Some(false));
+    d.a.open_settings(me::Page::Look);
+    d.a.act(Act::Theme("porcelain".into()));
+    d.a.act(Act::Make(Do::Pair(true, "dusk".into())));
+    assert_eq!(d.a.cfg.theme, "porcelain");
+    d.a.system_scheme(Some(true));
+    assert_eq!(d.a.cfg.theme, "dusk");
+    d.a.act(Act::Make(Do::Undo));
+    assert_eq!(d.a.cfg.theme, "wired");
+    assert_eq!(d.a.cfg.themes, ["page", "wired"]);
+    assert!(!d.a.can_undo_theme());
 }

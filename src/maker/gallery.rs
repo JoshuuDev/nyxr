@@ -6,6 +6,7 @@ use crate::me::Page;
 use serde_json::Value;
 
 pub struct Gallery {
+    safe_font: String,
     built: Vec<Rc<Theme>>,
     own: Vec<(String, Option<Rc<Theme>>)>,
 }
@@ -21,30 +22,21 @@ impl App {
             let load = |name: &str| theme::load(name).ok().map(|t| Rc::new(self.dress(t)));
             let built = theme::builtin().iter().filter_map(|n| load(n)).collect();
             let own = theme::own().into_iter().map(|n| (n.clone(), load(&n))).collect();
-            self.gallery = Some(Box::new(Gallery { built, own }));
+            let safe_font = self.fonts.pick("Segoe UI, Helvetica Neue, Noto Sans, DejaVu Sans, Liberation Sans");
+            self.gallery = Some(Box::new(Gallery { built, own, safe_font }));
         }
         let gallery = self.gallery.as_ref().unwrap();
         let name = &self.theme.name;
         let copy = ("Copy", Act::Make(Do::Copy(name.clone())));
         let follow = self.cfg.follow_system;
-        let (note, mut top) = if self.trial.is_some() && follow {
-            let (light, dark) =
-                if width >= self.px(500.0) { ("Use for light", "Use for dark") } else { ("Light", "Dark") };
-            (
-                format!("Trying {name}"),
-                vec![
-                    ("Undo", Act::Make(Do::Undo)),
-                    (light, Act::Make(Do::UseFor(false))),
-                    (dark, Act::Make(Do::UseFor(true))),
-                ],
-            )
-        } else if self.trial.is_some() {
-            (format!("Trying {name}"), vec![("Undo", Act::Make(Do::Undo)), ("Keep", Act::Make(Do::Keep))])
-        } else {
-            (format!("Theme   {name}"), vec![("Make", Act::Make(Do::New)), ("Paste", Act::Make(Do::Paste))])
-        };
-        if width >= self.px(if follow { 610.0 } else { 370.0 }) {
+        let note = format!("Theme   {name}");
+        let mut top = vec![("Make", Act::Make(Do::New)), ("Paste", Act::Make(Do::Paste))];
+        let undo = self.can_undo_theme();
+        if width >= self.px(if undo { 460. } else { 370. }) {
             top.insert(0, copy);
+        }
+        if undo {
+            top.push(("Undo", Act::Make(Do::Undo)));
         }
         let [light, dark] = &self.cfg.themes;
         let mut rows = vec![Line {
@@ -54,6 +46,9 @@ impl App {
             main: Some(Act::Make(Do::Follow)),
             ..Default::default()
         }];
+        if follow {
+            rows[0].acts = vec![("Light", Act::Make(Do::ChoosePair(false))), ("Dark", Act::Make(Do::ChoosePair(true)))];
+        }
         use crate::view::Layout;
         rows.push(Line {
             text: "Layout".into(),
@@ -102,6 +97,30 @@ impl App {
         });
         rows.extend(list.2);
         (note, top, rows)
+    }
+
+    /// A broken local theme must not hide the way back.
+    pub(crate) fn undo_button(&mut self, cv: &mut Canvas, r: Rect) {
+        let Some(g) = &self.gallery else { return };
+        let bg = if self.hot(&r) { 0xffdd_e4ed } else { 0xffff_ffff };
+        cv.boxed(r, self.px(4.), self.px(1.), 0xff00_0000, bg);
+        let size = 14. * self.scale;
+        let w = self.fonts.width("Undo", &g.safe_font, size, true);
+        let low = self.fonts.cap(&g.safe_font, size, true) / 2;
+        self.fonts.text(
+            cv,
+            "Undo",
+            r.x + (r.w - w).max(0) / 2,
+            r.y + r.h / 2,
+            low,
+            r.w,
+            &g.safe_font,
+            size,
+            true,
+            0xff00_0000,
+            false,
+        );
+        self.on(r, Act::Make(Do::Undo));
     }
 
     pub fn theme_row(&mut self, cv: &mut Canvas, row: Rect, view: Rect, start: usize, columns: usize) {
@@ -180,56 +199,60 @@ impl App {
         }
     }
 
-    pub fn preview_theme(&mut self, name: &str) {
-        if !self.cfg.follow_system && name == self.cfg.theme {
-            return self.undo_theme();
-        }
-        match theme::load(name) {
-            Ok(t) => {
-                self.trial.get_or_insert_with(|| self.theme.clone());
-                self.theme = Rc::new(self.dress(t));
-                self.restyle();
-            }
-            Err(e) => self.say(format!("Theme {name}: {e}")),
-        }
+    pub fn remember_theme(&mut self) {
+        self.before_theme.get_or_insert_with(|| {
+            Box::new(Before {
+                name: self.cfg.theme.clone(),
+                pair: self.cfg.themes.clone(),
+                follow: self.cfg.follow_system,
+            })
+        });
+    }
+
+    pub fn can_undo_theme(&self) -> bool {
+        self.before_theme.as_ref().is_some_and(|b| {
+            b.follow != self.cfg.follow_system
+                || b.pair != self.cfg.themes
+                || (!b.follow || self.system_dark.is_none()) && b.name != self.cfg.theme
+        })
     }
 
     pub fn undo_theme(&mut self) {
-        if let Some(t) = self.trial.take() {
-            self.theme = t;
-            self.restyle();
-            self.apply_scheme();
-        }
+        let Some(before) = &self.before_theme else { return };
+        self.cfg.themes.clone_from(&before.pair);
+        self.cfg.follow_system = before.follow;
+        let name = self
+            .system_dark
+            .filter(|_| before.follow)
+            .map_or_else(|| before.name.clone(), |dark| before.pair[dark as usize].clone());
+        self.set_theme(&name);
     }
 
     pub fn leave_gallery(&mut self) {
-        let look = |p: &Popup| matches!(p, Popup::Settings { page: Page::Look, .. });
-        if !self.popup.as_ref().is_some_and(look) && !self.under.as_deref().is_some_and(look) {
-            if self.gallery.take().is_some() && self.trial.is_none() {
-                self.fonts.trim();
-            }
-            self.undo_theme();
+        let mut panels = self.popup.iter().chain(self.under.as_deref());
+        if !panels.clone().any(|p| matches!(p, Popup::Settings { page: Page::Look, .. }))
+            && self.gallery.take().is_some()
+        {
+            self.fonts.trim();
+        }
+        if !panels.any(|p| matches!(p, Popup::Settings { .. } | Popup::Maker(_))) {
+            self.before_theme = None;
         }
     }
-}
 
-impl App {
     pub(super) fn follow_system(&mut self) {
         self.cfg.follow_system = !self.cfg.follow_system;
         self.system_dark = None;
-        self.undo_theme();
         self.cfg.save();
     }
 
     pub fn system_scheme(&mut self, dark: Option<bool>) {
-        if self.cfg.follow_system {
-            self.system_dark = dark;
-            self.apply_scheme();
-        }
+        self.system_dark = dark;
+        self.apply_scheme();
     }
 
     pub(super) fn apply_scheme(&mut self) {
-        if self.trying || self.trial.is_some() || !self.cfg.follow_system {
+        if self.trying || !self.cfg.follow_system {
             return;
         }
         if let Some(dark) = self.system_dark {
@@ -240,30 +263,64 @@ impl App {
         }
     }
 
-    pub(super) fn use_for(&mut self, dark: bool) {
-        let name = self.theme.name.clone();
-        self.cfg.themes[dark as usize] = name.clone();
-        self.cfg.save();
-        if self.system_dark.is_none() {
-            self.set_theme(&name);
+    pub(super) fn choose_pair(&mut self, dark: bool) {
+        let Some(g) = &self.gallery else { return };
+        let items = g
+            .built
+            .iter()
+            .chain(g.own.iter().filter_map(|(_, t)| t.as_ref()))
+            .map(|t| (t.name.clone(), Act::Make(Do::Pair(dark, t.name.clone()))))
+            .collect();
+        self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
+    }
+
+    pub(super) fn assign_theme(&mut self, dark: bool, name: String) {
+        if self.system_dark == Some(!dark) {
+            self.cfg.themes[dark as usize] = name;
+            self.cfg.save();
         } else {
-            self.undo_theme();
+            self.use_theme(&name, Some(dark));
         }
     }
 
-    pub(super) fn use_new_theme(&mut self, name: &str) {
-        if let Some(dark) = self.system_dark.filter(|_| self.cfg.follow_system) {
-            self.cfg.themes[dark as usize] = name.into();
+    pub fn use_new_theme(&mut self, name: &str) {
+        let slot = self.cfg.follow_system.then(|| self.system_dark.unwrap_or_else(|| self.theme.dark()));
+        self.use_theme(name, slot);
+    }
+
+    fn use_theme(&mut self, name: &str, slot: Option<bool>) {
+        match theme::load(name) {
+            Ok(t) => {
+                if let Some(dark) = slot {
+                    self.cfg.themes[dark as usize] = name.into();
+                }
+                self.install_theme(t);
+            }
+            Err(e) => self.say(format!("Theme {name}: {e}")),
         }
-        self.set_theme(name);
     }
 
     pub(super) fn relink_theme(&mut self, old: &str, new: Option<&str>) {
-        for (name, fallback) in self.cfg.themes.iter_mut().zip(["page", "wired"]) {
-            if name == old {
-                *name = new.unwrap_or(fallback).into();
+        let update = |pair: &mut [String; 2]| {
+            for (name, fallback) in pair.iter_mut().zip(["page", "wired"]) {
+                if name == old {
+                    *name = new.unwrap_or(fallback).into();
+                }
+            }
+        };
+        update(&mut self.cfg.themes);
+        if let Some(b) = &mut self.before_theme {
+            update(&mut b.pair);
+            if b.name == old {
+                b.name = new.unwrap_or("wired").into();
             }
         }
         self.cfg.save();
     }
+}
+
+pub struct Before {
+    name: String,
+    pair: [String; 2],
+    follow: bool,
 }
