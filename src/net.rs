@@ -1390,6 +1390,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         properties: Option<GuildProps>,
         name: Option<String>,
         icon: Option<String>,
+        banner: Option<Box<str>>,
         default_message_notifications: Option<i32>,
         nsfw: Option<bool>,
         features: Option<Vec<String>>,
@@ -1566,6 +1567,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                     let props = x.properties.or(x.name.map(|name| GuildProps {
                         name,
                         icon: x.icon.unwrap_or_default(),
+                        banner: x.banner,
                         owner_id: x.owner_id,
                         default_message_notifications: x.default_message_notifications,
                         nsfw: x.nsfw,

@@ -550,3 +550,47 @@ fn theme_changes_follow_the_active_slot_and_undo_restores_both_slots() {
     assert_eq!(d.a.cfg.themes, ["page", "wired"]);
     assert!(!d.a.can_undo_theme());
 }
+
+#[test]
+fn desktop_banner_collapses_and_leaves_with_its_server() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().banner = Some("skyline".into());
+    d.a.resize(1040, 360, 1.);
+    for id in 300..315 {
+        d.a.d.channels.insert(id, Channel { id, guild_id: TEA, ..Default::default() });
+    }
+    d.paint();
+    let top = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Open(GENERAL))).unwrap().r.y;
+    let y = top(&d);
+    let key = d.a.lay.banner.unwrap();
+    d.a.wheel_at(-40., (155, 175));
+    d.paint();
+    assert_eq!(d.a.lay.banner, Some(key));
+    assert_eq!(top(&d), y - 40);
+    d.a.act(Act::View(Place::Dms));
+    d.paint();
+    assert!(d.a.lay.banner.is_none());
+}
+
+#[test]
+fn locks_describe_everyone_and_the_highest_role_supplies_the_picture() {
+    let d = desk();
+    let mut c = d.a.d.channels[&GENERAL].clone();
+    c.permission_overwrites = vec![Overwrite { id: TEA, deny: 1 << 20, ..Default::default() }];
+    assert!(!d.a.channel_lock(&c));
+    c.kind = 2;
+    assert!(d.a.channel_lock(&c));
+    c.kind = 0;
+    c.permission_overwrites[0].deny = 1 << 10;
+    assert!(d.a.channel_lock(&c));
+    c.permission_overwrites[0].id = MIRA;
+    assert!(!d.a.channel_lock(&c));
+    let mut g = Guild::default();
+    g.members.insert(MIRA, Mem { roles: vec![3, 4, 5], ..Default::default() });
+    for (id, position) in [(3, 1), (4, 2), (5, 2)] {
+        g.roles.insert(id, Role { id, position, icon: Some("example".into()), ..Default::default() });
+    }
+    assert_eq!(g.icon_role(MIRA).unwrap().id, 4);
+}

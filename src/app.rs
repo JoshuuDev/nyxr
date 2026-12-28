@@ -2876,7 +2876,7 @@ impl App {
                         g.features = features;
                     }
                     g.announcements_off = g.features.iter().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED");
-                    (g.name, g.icon) = (props.name, props.icon);
+                    (g.name, g.icon, g.banner) = (props.name, props.icon, props.banner);
                     if props.owner_id != 0 {
                         g.owner = props.owner_id;
                     }
@@ -3312,6 +3312,7 @@ impl App {
             features: g.properties.features.unwrap_or_default(),
             name: g.properties.name,
             icon: g.properties.icon,
+            banner: g.properties.banner,
             roles: g.roles.into_iter().map(|r| (r.id, r)).collect(),
             emojis: g.emojis,
             stickers: g.stickers,
