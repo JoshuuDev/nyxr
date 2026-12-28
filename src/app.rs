@@ -5477,7 +5477,7 @@ impl App {
                 } else if !self.mod_escape() {
                     self.kept = 0;
                     self.act(Act::Bottom);
-                    self.want_ack();
+                    self.read_here();
                 }
             }
             (K::PgUp, _) => {
@@ -5625,6 +5625,18 @@ impl App {
             return (self.net.tx)(to("picked.png".into(), png.into_inner()));
         }
         crate::pick_files(self.net.tx.clone(), many, Some(Box::new(to)));
+    }
+
+    /// Marks the open channel as read at once, and takes away what points at new messages.
+    fn read_here(&mut self) {
+        let chan = self.chan;
+        if self.d.fresh(chan) || self.d.mentions(chan) > 0 {
+            self.ack(chan);
+        }
+        self.ack_at = None;
+        let log = self.log();
+        (log.mark, log.told) = (0, true);
+        self.all();
     }
 
     pub fn typed(&mut self, s: &str) {

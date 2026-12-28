@@ -850,6 +850,28 @@ fn emoji_being_written_have_the_colour_font_and_what_follows_does_not() {
 }
 
 #[test]
+fn escape_marks_the_channel_read_once_nothing_else_is_open() {
+    let mut d = desk();
+    d.open(GENERAL, 960..1001);
+    let news = |d: &Desk| d.a.d.fresh(GENERAL) && d.a.logs[&GENERAL].mark == 965;
+    d.a.d.channels.get_mut(&GENERAL).unwrap().last_message_id = 1000;
+    d.a.d.reads.insert(GENERAL, (965, 2));
+    (d.a.log().mark, d.a.log().told) = (965, false);
+    d.a.act(Act::MsgMenu(990));
+    d.press_key(K::Esc, false);
+    assert!(d.a.popup.is_none() && news(&d));
+    d.a.act(Act::Reply(990));
+    d.press_key(K::Esc, false);
+    assert!(d.a.reply.is_none() && news(&d));
+    d.press_key(K::Esc, false);
+    assert!(!d.a.d.fresh(GENERAL));
+    assert_eq!(d.a.d.reads[&GENERAL], (1000, 0));
+    assert_eq!(d.a.logs[&GENERAL].mark, 0);
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::ToNew(_))));
+}
+
+#[test]
 fn cards_show_role_icons_like_the_chat() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
