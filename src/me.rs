@@ -1,7 +1,7 @@
 //! The settings window: the own profile and status, looks, notifications, voice
 //! and privacy.
 
-use crate::admin::{ask, colour, data_url, req, Line, Listing};
+use crate::admin::{ask, colour, data_url, heading, req, Line, Listing, Mark};
 use crate::app::*;
 use crate::calls::Device;
 use crate::canvas::{Canvas, Rect};
@@ -25,6 +25,7 @@ pub enum Page {
     Profile,
     Status,
     Look,
+    Interface,
     Chat,
     Alerts,
     Desktop,
@@ -36,21 +37,24 @@ pub enum Page {
     ProfileBadges,
     Connections,
     About,
+    /// The settings that match what is typed.
+    Find,
     /// The own profile in one server.
     Here(Id),
 }
 
-pub(crate) const PAGES: [(&str, Page); 11] = [
+pub(crate) const PAGES: [(&str, Page); 12] = [
     ("Profile", Page::Profile),
     ("Status", Page::Status),
-    ("Look", Page::Look),
-    ("Chat", Page::Chat),
-    ("Notifications", Page::Alerts),
-    ("Desktop", Page::Desktop),
-    ("Voice", Page::Voice),
-    ("Keys", Page::Keys),
     ("Privacy", Page::Privacy),
     ("Account", Page::Account),
+    ("Look", Page::Look),
+    ("Interface", Page::Interface),
+    ("Chat", Page::Chat),
+    ("Notifications", Page::Alerts),
+    ("Voice", Page::Voice),
+    ("Keys", Page::Keys),
+    ("Desktop", Page::Desktop),
     ("About", Page::About),
 ];
 
@@ -549,19 +553,26 @@ impl App {
     }
 
     fn listing(&self, page: Page, q: &str) -> Listing {
-        let head = |s: &str| Line { text: s.into(), head: true, ..Default::default() };
         let switch =
             |s: &str, on: bool, act: Act| Line { text: s.into(), on: Some(on), main: Some(act), ..Default::default() };
+        // One row of a list, of which only one or any number can be on.
+        let one = |s: &str, on: bool, act: Act| Line { mark: Mark::One, ..switch(s, on, act) };
+        let many = |s: &str, on: bool, act: Act| Line { mark: Mark::Many, ..switch(s, on, act) };
+        let hint = |l: Line, s: &str| Line { hint: s.into(), ..l };
+        let slide = |s: &str, u: Id| Line { text: s.into(), slide: Some(u), ..Default::default() };
+        let row = |s: &str, now: String, acts| Line { text: s.into(), now, acts, ..Default::default() };
         let s = &self.d.set;
         let mut v = Vec::new();
         let mut note = String::new();
         match page {
             Page::Profile | Page::Here(_) => {}
-            Page::Chat => return self.cfg.display.listing(self.size.0 < self.px(500.0)),
+            Page::Find => return self.find_lines(q),
+            Page::Chat => return self.cfg.display.listing(),
             Page::Keys => return self.key_lines(q),
             Page::Status => v = self.status_lines(),
-            Page::Look => {
-                v.push(head("Buttons and pictures"));
+            Page::Look => v = self.look_lines(),
+            Page::Interface => {
+                v.push(heading("Buttons and pictures"));
                 v.push(switch("Icons instead of words", self.cfg.icons, Act::Flip(Flip::Icons)));
                 v.push(switch("Always show channel tabs", self.cfg.tab_bar, Act::Flip(Flip::TabBar)));
                 v.push(switch(
@@ -569,18 +580,14 @@ impl App {
                     self.cfg.quick_reactions,
                     Act::Flip(Flip::QuickReactions),
                 ));
-                let shapes = [("Theme", Faces::Theme), ("Round", Faces::Round), ("Square", Faces::Square)];
-                let chosen = self.cfg.faces as usize;
-                let mut pictures = Line { text: "Profile pictures".into(), ..Default::default() };
-                if self.size.0 < self.px(400.0) {
-                    let menu = shapes.map(|(s, f)| (s.into(), Act::Faces(f))).into();
-                    pictures.acts.push((shapes[chosen].0, Act::More(menu)));
-                } else {
-                    pictures.acts = shapes.map(|(s, f)| (s, Act::Faces(f))).into();
-                    pictures.chosen = Some(chosen);
-                }
-                v.push(pictures);
-                v.push(head("Size"));
+                let shapes = [("As the theme", Faces::Theme), ("Round", Faces::Round), ("Square", Faces::Square)];
+                v.push(Line {
+                    text: "Profile pictures".into(),
+                    acts: shapes.map(|(s, f)| (s, Act::Faces(f))).into(),
+                    chosen: Some(self.cfg.faces as usize),
+                    ..Default::default()
+                });
+                v.push(heading("Size"));
                 for (what, _) in SIZES {
                     let text = match what {
                         Sz::Zoom => "Everything",
@@ -588,18 +595,14 @@ impl App {
                         Sz::Emoji => "Emoji",
                         Sz::Reactions => "Reactions",
                     };
-                    v.push(Line {
-                        text: text.into(),
-                        sub: format!("{}%", self.cfg.sizes[what as usize]),
-                        acts: vec![
-                            ("Smaller", Act::Size(what, -1)),
-                            ("Reset", Act::Size(what, 0)),
-                            ("Larger", Act::Size(what, 1)),
-                        ],
-                        ..Default::default()
-                    });
+                    let acts = vec![
+                        ("Smaller", Act::Size(what, -1)),
+                        ("Reset", Act::Size(what, 0)),
+                        ("Larger", Act::Size(what, 1)),
+                    ];
+                    v.push(row(text, format!("{}%", self.cfg.sizes[what as usize]), acts));
                 }
-                v.push(head("Movement"));
+                v.push(heading("Movement"));
                 use crate::motion::Reduce;
                 let reduce = |v| Act::Flip(Flip::Reduce(v));
                 v.push(Line {
@@ -615,39 +618,41 @@ impl App {
                 v.push(switch("Play GIFs, stickers and moving emoji", self.cfg.animate, Act::Flip(Flip::Animate)));
             }
             Page::Desktop => {
-                v.push(head("Window"));
+                v.push(heading("Window"));
                 v.push(switch("Show a tray icon", self.cfg.tray, Act::Flip(Flip::Tray)));
                 if self.cfg.tray {
-                    v.push(switch("Close to the tray", self.cfg.close_to_tray, Act::Flip(Flip::CloseToTray)));
-                    note = "Without a tray, closing the window quits nyxr.".into();
+                    let close = switch("Close to the tray", self.cfg.close_to_tray, Act::Flip(Flip::CloseToTray));
+                    v.push(hint(close, "Without a tray, closing the window quits nyxr."));
                 }
                 #[cfg(windows)]
-                v.push(Line {
-                    text: "Fluxer links".into(),
-                    acts: vec![("Register nyxr", Act::Flip(Flip::RegisterLinks))],
-                    ..Default::default()
-                });
-                v.push(head("Login"));
+                v.push(row(
+                    "Open Fluxer links in nyxr",
+                    String::new(),
+                    vec![("Register nyxr", Act::Flip(Flip::RegisterLinks))],
+                ));
+                v.push(heading("Login"));
                 v.push(switch("Start nyxr when I sign in", self.cfg.autostart, Act::Flip(Flip::Autostart)));
                 if self.cfg.autostart && self.cfg.tray {
                     v.push(switch("Start in the tray", self.cfg.start_hidden, Act::Flip(Flip::StartHidden)));
                 }
             }
             Page::Alerts => {
-                v.push(head("On this computer"));
+                v.push(heading("On this computer"));
                 v.push(switch("Show notifications", self.cfg.notify, Act::Flip(Flip::Notify)));
                 v.push(switch("Show what the message says", self.cfg.preview, Act::Flip(Flip::Preview)));
                 v.push(switch("Show unread count on the app icon", self.cfg.app_badge, Act::Flip(Flip::AppBadge)));
                 if s.status == "dnd" {
                     note = "You are set to Do not disturb, so nothing is shown.".into();
                 }
-                v.push(head("Sounds"));
-                v.push(switch("With notifications", self.cfg.message_sounds, Act::Flip(Flip::MessageSounds)));
-                v.push(switch("In calls", self.cfg.call_sounds, Act::Flip(Flip::CallSounds)));
+                v.push(heading("Sounds"));
+                v.push(switch("Sound with notifications", self.cfg.message_sounds, Act::Flip(Flip::MessageSounds)));
+                v.push(switch("Sounds in calls", self.cfg.call_sounds, Act::Flip(Flip::CallSounds)));
                 if self.cfg.message_sounds || self.cfg.call_sounds {
-                    v.push(Line { text: "How loud".into(), slide: Some(SOUNDS), ..Default::default() });
+                    v.push(slide("Volume", SOUNDS));
                 }
-                v.push(head("Servers"));
+                if !self.d.guilds.is_empty() {
+                    v.push(heading("Notify me in servers about"));
+                }
                 for g in &self.d.guilds {
                     let set = self.d.gset.get(&g.id);
                     let muted = set.is_some_and(|s| s.muted && !s.mute_config.over());
@@ -655,7 +660,6 @@ impl App {
                     let to = |n| Act::Notify(g.id, 0, Change::Level(n));
                     v.push(Line {
                         text: g.name.clone(),
-                        sub: if muted { "muted" } else { "" }.into(),
                         // "Mute" is first, so that the others stay in line.
                         acts: vec![
                             if muted {
@@ -669,28 +673,31 @@ impl App {
                             ("More", Act::ServerAlerts(g.id)),
                         ],
                         chosen: Some(level + 1),
+                        apart: (1, 1),
+                        col: muted.then_some(self.theme.colors.muted),
                         ..Default::default()
                     });
                 }
             }
             Page::Voice => {
-                v.push(head("Your voice"));
-                v.push(switch("Take the noise out of my microphone", self.cfg.clean, Act::Flip(Flip::Clean)));
+                v.push(heading("Your voice"));
+                v.push(switch("Reduce background noise", self.cfg.clean, Act::Flip(Flip::Clean)));
                 if self.cfg.clean {
-                    v.push(Line { text: "How much of it".into(), slide: Some(NOISE), ..Default::default() });
+                    v.push(slide("Strength of noise reduction", NOISE));
                 }
-                v.push(switch("Keep the sound of my speakers out of it", self.cfg.echo, Act::Flip(Flip::Echo)));
+                let echo = switch("Remove echo", self.cfg.echo, Act::Flip(Flip::Echo));
+                v.push(hint(echo, "Keeps what your speakers play out of your microphone."));
                 v.extend(self.talk_rows());
-                v.push(head("What you hear"));
-                v.push(Line { text: "Call volume".into(), slide: Some(crate::talk::OUTPUT), ..Default::default() });
+                v.push(heading("What you hear"));
+                v.push(slide("Call volume", crate::talk::OUTPUT));
                 v.push(switch("Make quiet voices louder", self.cfg.lift, Act::Flip(Flip::Lift)));
                 for (title, mic, now) in [("Microphone", true, &self.cfg.mic), ("Speakers", false, &self.cfg.out)] {
-                    v.push(head(title));
+                    v.push(heading(title));
                     let device = |id: &str, name: &str| {
                         let d = Device { mic, id: id.into(), name: name.into() };
-                        switch(name, *now == id, Act::Device(Box::new(d)))
+                        one(name, *now == id, Act::Device(Box::new(d)))
                     };
-                    v.push(device("", "Whatever the system uses"));
+                    v.push(device("", "Same as the system"));
                     let found = || self.voice.devices.iter().filter(|d| d.mic == mic);
                     v.extend(found().map(|d| device(&d.id, &d.name)));
                     if !now.is_empty() && !found().any(|d| d.id == *now) {
@@ -700,21 +707,21 @@ impl App {
                 }
             }
             Page::Privacy => {
-                v.push(head("Streamer mode on this computer"));
-                let text = "Hide details, notes and invite links. Mute alerts.";
-                v.push(switch(text, self.cfg.streamer, Act::Flip(Flip::Streamer)));
-                v.push(head("Who sees your whole profile"));
+                v.push(heading("On this computer"));
+                let l = switch("Streamer mode", self.cfg.streamer, Act::Flip(Flip::Streamer));
+                v.push(hint(l, "Hides details, notes and invite links, and mutes alerts."));
+                v.push(heading("Who sees your whole profile"));
                 for (n, name) in [
                     (0, "Friends and everyone you share a server with"),
                     (1, "Friends and people in shared servers of up to 200"),
                     (2, "Only friends"),
                 ] {
-                    v.push(switch(name, s.profile_privacy == n, self.set(json!({"profile_privacy": n}))));
+                    v.push(one(name, s.profile_privacy == n, self.set(json!({"profile_privacy": n}))));
                 }
-                v.push(head("Who can send you a friend request"));
+                v.push(heading("Who can send you a friend request"));
                 let f = s.friend_source_flags;
                 for (bit, name) in [(4, "Everyone"), (1, "Friends of friends"), (2, "People from shared servers")] {
-                    let mut l = switch(name, f & (bit | 4) != 0, self.set(json!({"friend_source_flags": f ^ bit})));
+                    let mut l = many(name, f & (bit | 4) != 0, self.set(json!({"friend_source_flags": f ^ bit})));
                     if bit != 4 && f & 4 != 0 {
                         l.main = None;
                     }
@@ -729,17 +736,12 @@ impl App {
                         s.bot_default_guilds_restricted,
                     ),
                 ] {
-                    v.push(switch(name, !off, self.set(json!({key: !off}))));
+                    v.push(many(name, !off, self.set(json!({key: !off}))));
                 }
-                let blocked = Act::Friends(crate::friends::Circle::Blocked);
-                return (note, vec![("Blocked people", blocked)], v);
             }
             Page::About => {
-                v.push(Line {
-                    text: format!("nyxr {}", crate::updates::VERSION),
-                    acts: vec![("What's new", Act::News(false))],
-                    ..Default::default()
-                });
+                let news = vec![("What's new", Act::News(false))];
+                v.push(row(&format!("nyxr {}", crate::updates::VERSION), String::new(), news));
                 if self.updates.enabled() {
                     v.push(switch("Automatic updates", self.cfg.auto_update, Act::Flip(Flip::AutoUpdate)));
                     let mut line = Line::default();
@@ -766,50 +768,64 @@ impl App {
             Page::Account => {
                 let id = self.d.me.id.to_string();
                 let web = self.net.http.web.clone();
-                v.push(Line {
-                    text: "Signed in as".into(),
-                    sub: self.handle_of(&self.d.me),
-                    acts: vec![("Copy", Act::CopyText(self.d.me.handle()))],
-                    ..Default::default()
-                });
-                v.push(Line {
-                    text: "User ID".into(),
-                    sub: id.clone(),
-                    acts: vec![("Copy", Act::CopyText(id))],
-                    ..Default::default()
-                });
-                v.push(Line {
-                    text: "Name, email, password, two-step login".into(),
-                    acts: vec![("Open Fluxer", Act::Url(web))],
-                    ..Default::default()
-                });
-                v.push(Line {
-                    text: "Authorized apps".into(),
-                    acts: vec![("Manage", Act::Settings(Page::Apps))],
-                    ..Default::default()
-                });
+                let none = String::new;
+                v.push(heading("Your account"));
+                let copy = vec![("Copy", Act::CopyText(self.d.me.handle()))];
+                v.push(row("Signed in as", self.handle_of(&self.d.me), copy));
+                v.push(row("User ID", id.clone(), vec![("Copy", Act::CopyText(id))]));
+                v.push(row("Name, email, password, two-step login", none(), vec![("Open Fluxer", Act::Url(web))]));
+                v.push(row("Authorized apps", none(), vec![("Manage", Act::Settings(Page::Apps))]));
                 if self.d.me.claimed != Some(false) {
-                    v.push(Line {
-                        text: "Linked accounts".into(),
-                        acts: vec![("Manage", Act::Settings(Page::Connections))],
-                        ..Default::default()
-                    });
+                    v.push(row("Linked accounts", none(), vec![("Manage", Act::Settings(Page::Connections))]));
                 }
-                v.push(Line {
-                    text: "Fluxer server".into(),
-                    sub: self.cfg.instance.clone(),
-                    acts: vec![("Switch server", Act::ChangeServer)],
-                    ..Default::default()
-                });
-                v.push(Line {
-                    text: "This device".into(),
-                    acts: vec![("Sign out", Act::AskLogout)],
-                    ..Default::default()
-                });
+                v.push(heading("This computer"));
+                let server = self.cfg.instance.clone();
+                v.push(row("Fluxer server", server, vec![("Switch server", Act::ChangeServer)]));
+                v.push(row("Signed in on this computer", none(), vec![("Sign out", Act::AskLogout)]));
                 v.extend(self.device_lines());
             }
         }
         (note, vec![], v)
+    }
+
+    /// The settings of all pages with these words in them, their heading or their page.
+    fn find_lines(&self, q: &str) -> Listing {
+        let q = q.to_lowercase();
+        let words: Vec<_> = q.split_whitespace().collect();
+        let has = |s: &str| words.iter().all(|w| s.contains(w));
+        let mut v = Vec::new();
+        for (name, page) in PAGES.into_iter().filter(|_| !words.is_empty()) {
+            let n = v.len();
+            let (mut group, mut told) = (String::new(), None);
+            for l in self.listing(page, "").2 {
+                if l.head {
+                    group = l.text;
+                    continue;
+                }
+                if !has(&format!("{name} {group} {} {} {}", l.text, l.hint, l.sub).to_lowercase()) {
+                    continue;
+                }
+                if told.as_ref() != Some(&group) {
+                    let title = if group.is_empty() { name.into() } else { format!("{name} / {group}") };
+                    v.push(heading(&title));
+                    told = Some(group.clone());
+                }
+                v.push(l);
+            }
+            // A page can be about it in other words, or be a form.
+            if v.len() == n && has(&format!("{name} {}", crate::switcher::keywords(page)).to_lowercase()) {
+                v.push(heading(name));
+                let hint = if page == Page::Profile { "Picture, banner, name, pronouns, colour, about me" } else { "" };
+                v.push(Line {
+                    text: format!("Open {name}"),
+                    hint: hint.into(),
+                    main: Some(Act::Settings(page)),
+                    ..Default::default()
+                });
+            }
+        }
+        let note = if v.is_empty() && !words.is_empty() { "No setting matches." } else { "" };
+        (note.into(), vec![], v)
     }
 
     // ---- drawing ----
@@ -820,14 +836,20 @@ impl App {
                 || p == Page::Profile && matches!(page, Page::Here(_) | Page::ProfileBadges)
                 || p == Page::Account && matches!(page, Page::Apps | Page::Connections)
         };
-        let tabs = PAGES.iter().map(|&(s, p)| (s, Act::Settings(p), on(p))).collect();
+        let mut tabs = vec![("Find a setting", Act::Settings(Page::Find), page == Page::Find)];
+        for &(s, p) in &PAGES {
+            match p {
+                Page::Profile => tabs.push(("You", Act::Block, false)),
+                Page::Look => tabs.push(("App", Act::Block, false)),
+                _ => {}
+            }
+            tabs.push((s, Act::Settings(p), on(p)));
+        }
         let mut area = self.shell(cv, "Settings", tabs);
-        if page == Page::Keys {
-            let h = self.px(34.0);
-            self.field(cv, Rect { h, ..area }, q, "Find an action or key");
-            let top = h + self.px(8.0);
-            area.y += top;
-            area.h -= top;
+        if matches!(page, Page::Keys | Page::Find) {
+            let r = self.field_place(&mut area);
+            let hint = if page == Page::Keys { "Find an action or key" } else { "What do you want to change?" };
+            self.field(cv, r, q, hint);
         }
         if !matches!(page, Page::Profile | Page::Here(_)) {
             let area = if page == Page::Chat { self.chat_sample(cv, area) } else { area };
@@ -890,8 +912,8 @@ impl App {
         }
         let avatar = !f.was.user.avatar.is_empty();
         let banner = f.banner && !f.was.profile.banner.is_empty();
-        let bw = self.px(84.0).min(fw / 3);
-        let change = view.x + fw - if avatar || banner { 2 * bw } else { bw };
+        let (bw, near) = (self.px(84.0).min(fw / 3), self.px(6.0));
+        let change = view.x + fw - if avatar || banner { 2 * bw + near } else { bw };
         for (name, which, has) in
             [("Picture", "avatar", avatar), ("Banner", "banner", banner)].into_iter().take(1 + usize::from(f.banner))
         {
@@ -901,15 +923,20 @@ impl App {
             self.button_in(cv, view, b, "Change", Act::Picture(which));
             if has {
                 let act = Act::NoPicture(which, false);
-                self.button_in(cv, view, Rect::new(b.right(), y, bw, h), "Remove", act);
+                self.button_in(cv, view, Rect::new(b.right() + near, y, bw, h), "Remove", act);
             }
             y += self.px(34.0);
         }
         if local {
-            let b = Rect::new(view.x, y, self.px(140.0), self.px(30.0));
-            self.button_in(cv, view, b, "Local time", Act::Zone(zone::Action::Open));
-            let b = Rect::new(b.right(), y, self.px(100.0), b.h);
+            // On the same edge as the buttons above.
+            let half = (fw - near) / 2;
+            let w = (self.tw("Badges", Face::Ui) + self.px(24.0)).min(half);
+            let b = Rect::new(view.x + fw - w, y, w, self.px(30.0));
             self.button_in(cv, view, b, "Badges", Act::Settings(Page::ProfileBadges));
+            let w = (self.tw("Local time", Face::Ui) + self.px(24.0)).min(half);
+            let b = Rect::new(b.x - near - w, y, w, b.h);
+            self.button_in(cv, view, b, "Local time", Act::Zone(zone::Action::Open));
+            self.txt(cv, "Also shown", view.x, y + b.h / 2, b.x - view.x, Face::Ui, c.text);
             y += self.px(34.0);
         }
         y += gap;
@@ -983,12 +1010,8 @@ impl App {
     }
 
     fn button_in(&mut self, cv: &mut Canvas, view: Rect, r: Rect, s: &str, act: Act) {
-        let n = self.hits.len();
-        self.button(cv, r, s, act, false);
-        // Scrolled away, it must not catch clicks.
-        for h in &mut self.hits[n..] {
-            h.r = h.r.intersect(&view);
-        }
+        let ink = self.ink();
+        self.framed(cv, r, Some(&view), s, act, ink);
     }
 }
 
@@ -1036,7 +1059,7 @@ mod tests {
             let room = a.size.0 - 4 * a.px(crate::view::EDGE);
             let (_, _, account) = a.listing(Page::Account, "");
             let website = account.iter().find(|r| matches!(r.acts.first(), Some((_, Act::Url(_))))).unwrap();
-            let button = a.tw(website.acts[0].0, Face::Small) + a.px(24.0);
+            let button = a.tw(website.acts[0].0, Face::Ui) + a.px(24.0);
             assert!(a.tw(&website.text, Face::Ui) + button <= room);
             let (_, _, links) = a.listing(Page::Connections, "");
             for line in links {

@@ -5432,7 +5432,7 @@ impl App {
                 return self.admin_typed();
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
@@ -5600,7 +5600,7 @@ impl App {
                 self.line.edit(&mut a.q, &e);
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {

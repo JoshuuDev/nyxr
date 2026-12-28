@@ -58,10 +58,10 @@ impl App {
 
     pub(super) fn connections_listing(&self) -> Listing {
         if self.cfg.streamer || self.d.me.claimed == Some(false) {
-            return ("Linked accounts are hidden.".into(), vec![], vec![]);
+            return ("Linked accounts are hidden.".into(), vec![("Back", Act::Settings(Page::Account))], vec![]);
         }
         let mut rows = vec![];
-        let mut buttons = vec![("Refresh", Act::Settings(Page::Connections))];
+        let mut buttons = vec![("Back", Act::Settings(Page::Account)), ("Refresh", Act::Settings(Page::Connections))];
         let message = match &self.connections {
             None => "Loading",
             Some(Err(e)) => e,

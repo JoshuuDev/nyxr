@@ -253,7 +253,8 @@ impl App {
             return;
         }
         let mut first = Line {
-            text: if p.now.timezone.is_empty() { "No time zone".into() } else { p.now.timezone.replace('_', " ") },
+            text: "Time zone".into(),
+            now: if p.now.timezone.is_empty() { "None".into() } else { p.now.timezone.replace('_', " ") },
             acts: vec![("Choose", act(Action::Find))],
             ..Default::default()
         };
@@ -265,7 +266,7 @@ impl App {
         if let Some(zone) = &p.system {
             rows.push(Line {
                 text: "Follow this computer".into(),
-                sub: zone.replace('_', " "),
+                hint: format!("It is set to {}.", zone.replace('_', " ")),
                 on: Some(p.follow),
                 main: Some(act(Action::Follow)),
                 ..Default::default()
@@ -280,6 +281,7 @@ impl App {
                 rows.push(Line {
                     text: label.into(),
                     on: Some(flags & (bit | 1) != 0),
+                    mark: Mark::Many,
                     main: (bit == 1 || flags & 1 == 0).then_some(act(Action::Toggle(bit))),
                     ..Default::default()
                 });

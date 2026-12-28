@@ -1,7 +1,7 @@
 //! Keyboard shortcuts: what they do, the keys for it, and changing them. Only
 //! what differs from the keys as shipped is written to config.toml.
 
-use crate::admin::{Line, Listing};
+use crate::admin::{heading, Line, Listing};
 use crate::app::*;
 use crate::me;
 use std::fmt;
@@ -85,6 +85,44 @@ const CMDS: [(Cmd, &str, &str, &str); N] = [
     (Cmd::Strike, "strike", "Strikethrough", "ctrl+shift+s"),
     (Cmd::Code, "code", "Code", "ctrl+shift+e"),
     (Cmd::Spoiler, "spoiler", "Spoiler", "ctrl+shift+p"),
+];
+
+/// How the settings sort them.
+const GROUPS: [(&str, &[Cmd]); 5] = [
+    (
+        "Find and open",
+        &[
+            Cmd::Find,
+            Cmd::Search,
+            Cmd::Inbox,
+            Cmd::People,
+            Cmd::Mods,
+            Cmd::Emoji,
+            Cmd::Gifs,
+            Cmd::Saved,
+            Cmd::Settings,
+            Cmd::Themes,
+            Cmd::Shortcuts,
+        ],
+    ),
+    (
+        "Move around",
+        &[
+            Cmd::Back,
+            Cmd::Forward,
+            Cmd::PrevChannel,
+            Cmd::NextChannel,
+            Cmd::PrevUnread,
+            Cmd::NextUnread,
+            Cmd::FirstUnread,
+            Cmd::MarkUnread,
+            Cmd::PrevServer,
+            Cmd::NextServer,
+        ],
+    ),
+    ("Text styles", &[Cmd::Bold, Cmd::Italic, Cmd::Underline, Cmd::Strike, Cmd::Code, Cmd::Spoiler]),
+    ("The app", &[Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset, Cmd::Streamer, Cmd::Quit]),
+    ("Calls", &[Cmd::Mute, Cmd::Deafen]),
 ];
 
 /// Keys with a name of their own.
@@ -365,7 +403,7 @@ impl App {
     /// While new keys are asked for, takes the press.
     pub fn capture_key(&mut self, e: &KeyIn) -> bool {
         let Some(cmd) = self.binding else { return false };
-        if !matches!(self.popup, Some(Popup::Settings { page: me::Page::Keys, .. })) {
+        if !matches!(self.popup, Some(Popup::Settings { page: me::Page::Keys | me::Page::Find, .. })) {
             self.binding = None;
             return false;
         }
@@ -413,22 +451,27 @@ impl App {
 
     pub fn key_lines(&self, q: &str) -> Listing {
         let was = shipped();
-        let rows = CMDS.iter().map(|&(cmd, _, text, _)| {
-            let now = self.cfg.keys.of(cmd);
-            let sub = now.map_or_else(|| "no key".into(), |c| c.to_string());
-            let mut acts = Vec::new();
-            if now != was[cmd as usize] {
-                acts.push(("Reset", Act::ResetKeys(Some(cmd))));
-            }
-            if now.is_some() {
-                acts.push(("Clear", Act::Bind(cmd, None)));
-            }
-            acts.push(("Change", Act::Rebind(cmd)));
-            Line { text: text.into(), sub, acts, ..Default::default() }
-        });
-        let mut rows: Vec<_> = rows.collect();
-        let mut fixed = |text: &str, sub: String| rows.push(Line { text: text.into(), sub, ..Default::default() });
-        fixed("Push to talk", crate::talk::key_name(&self.cfg.talk_key));
+        let mut rows = Vec::new();
+        for (title, cmds) in GROUPS {
+            rows.push(heading(title));
+            rows.extend(cmds.iter().map(|&cmd| {
+                let now = self.cfg.keys.of(cmd);
+                let sub = now.map_or_else(|| "No key".into(), |c| c.to_string());
+                let mut acts = Vec::new();
+                if now != was[cmd as usize] {
+                    acts.push(("Reset", Act::ResetKeys(Some(cmd))));
+                }
+                if now.is_some() {
+                    acts.push(("Clear", Act::Bind(cmd, None)));
+                }
+                acts.push(("Change", Act::Rebind(cmd)));
+                Line { text: label(cmd).into(), sub, acts, ..Default::default() }
+            }));
+        }
+        let mut fixed = |text: &str, now: String| rows.push(Line { text: text.into(), now, ..Default::default() });
+        fixed("Push to talk, set under Voice", crate::talk::key_name(&self.cfg.talk_key));
+        rows.push(heading("Always the same"));
+        let mut fixed = |text: &str, now: String| rows.push(Line { text: text.into(), now, ..Default::default() });
         for (text, key) in [
             ("Move between controls", "Tab, Shift+Tab"),
             ("Focus messages from the composer", "Shift+Tab"),
@@ -455,13 +498,20 @@ impl App {
         let query = q.trim().to_lowercase();
         if !query.is_empty() {
             rows.retain(|row| {
-                let both = format!("{} {}", row.text, row.sub).to_lowercase();
-                query.split_whitespace().all(|word| both.contains(word))
+                let both = format!("{} {} {}", row.text, row.sub, row.now).to_lowercase();
+                row.head || query.split_whitespace().all(|word| both.contains(word))
+            });
+            // A heading with nothing left below it goes too.
+            let heads: Vec<bool> = rows.iter().map(|r| r.head).chain([true]).collect();
+            let mut i = 0;
+            rows.retain(|r| {
+                i += 1;
+                !r.head || !heads[i]
             });
         }
         // Filter on the key before replacing it with the prompt.
         if let Some(cmd) = self.binding {
-            if let Some(row) = rows.iter_mut().find(|row| row.text == label(cmd)) {
+            if let Some(row) = rows.iter_mut().find(|row| !row.head && row.text == label(cmd)) {
                 row.sub = "Press the new keys, or Esc".into();
             }
         }
@@ -478,6 +528,13 @@ mod tests {
 
     fn press(k: K, text: &str, ctrl: bool, shift: bool, alt: bool) -> Option<Combo> {
         Combo::of(&KeyIn { k, text: text.into(), ctrl, shift, alt })
+    }
+
+    #[test]
+    fn the_settings_list_every_key_once() {
+        let mut all: Vec<_> = GROUPS.iter().flat_map(|g| g.1).map(|c| *c as usize).collect();
+        all.sort_unstable();
+        assert_eq!(all, (0..N).collect::<Vec<_>>());
     }
 
     #[test]

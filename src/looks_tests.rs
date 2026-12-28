@@ -334,11 +334,55 @@ fn devices_with_the_same_long_prefix_look_different_in_settings_and_menus() {
 #[test]
 fn picture_shape_is_one_choice_like_the_other_appearance_choices() {
     let mut d = desk();
-    d.a.popup = Some(Popup::Settings { page: me::Page::Look, scroll: 10000.0, q: String::new() });
+    d.a.popup = Some(Popup::Settings { page: me::Page::Interface, scroll: 10000.0, q: String::new() });
     d.paint();
     let shapes: Vec<_> = d.a.hits.iter().filter(|h| matches!(h.act, Act::Faces(_))).collect();
     assert_eq!(shapes.len(), 3);
     assert!(shapes.iter().all(|h| h.r.y == shapes[0].r.y && h.r.h == d.a.px(30.0)));
+}
+
+#[test]
+fn controls_in_the_settings_never_cover_each_other() {
+    let mut d = desk();
+    for (w, h, scale) in [(1360, 900, 1.0), (900, 460, 1.0), (470, 760, 1.0), (800, 600, 1.5)] {
+        d.a.resize(w, h, scale);
+        for (name, page) in me::PAGES {
+            for scroll in [0.0, 10000.0] {
+                d.a.popup = Some(Popup::Settings { page, scroll, q: String::new() });
+                d.a.all();
+                d.paint();
+                on_screen(&d);
+                let high = d.a.px(30.0);
+                let all: Vec<_> = d.a.hits.iter().map(|h| h.r).filter(|r| r.h == high).collect();
+                for (i, r) in all.iter().enumerate() {
+                    let other = all[..i].iter().find(|o| !o.intersect(r).empty());
+                    assert!(other.is_none(), "{name} at {w} x {h}: {r:?} covers {other:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn settings_are_found_by_their_words_their_group_and_their_page() {
+    let mut d = desk();
+    let mut found = |q: &str| {
+        d.a.popup = Some(Popup::Settings { page: me::Page::Find, scroll: 0.0, q: q.into() });
+        d.a.all();
+        d.paint();
+        let has = |f: &dyn Fn(&Act) -> bool| {
+            d.a.hits.iter().skip_while(|h| !matches!(h.act, Act::Settings(me::Page::About))).skip(1).any(|h| f(&h.act))
+        };
+        [
+            has(&|a| matches!(a, Act::Flip(me::Flip::Clean))),
+            has(&|a| matches!(a, Act::Faces(_))),
+            has(&|a| matches!(a, Act::Settings(me::Page::Profile))),
+        ]
+    };
+    assert_eq!(found(""), [false; 3]);
+    assert_eq!(found("background NOISE"), [true, false, false]);
+    assert_eq!(found("interface pictures"), [false, true, false]);
+    assert_eq!(found("pronouns"), [false, false, true]);
 }
 
 #[test]

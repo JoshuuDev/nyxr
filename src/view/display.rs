@@ -1,6 +1,6 @@
 //! Local chat preferences and a sample drawn like the messages behind Settings.
 use super::*;
-use crate::admin::{Line, Listing};
+use crate::admin::{heading, Line, Listing};
 use crate::me::Flip;
 
 pub(super) const SAMPLE: u8 = 8;
@@ -193,21 +193,14 @@ impl Display {
         s
     }
 
-    pub fn listing(&self, narrow: bool) -> Listing {
+    pub fn listing(&self) -> Listing {
         use Change::*;
         let act = |change| Act::Flip(Flip::Chat(change));
-        let choice = |text: &str, chosen: usize, options: Vec<(&'static str, Change)>| {
-            if narrow {
-                let value = options[chosen].0;
-                let items = options.into_iter().map(|(s, a)| (s.to_string(), act(a))).collect();
-                return Line { text: text.into(), acts: vec![(value, Act::More(items))], ..Default::default() };
-            }
-            Line {
-                text: text.into(),
-                acts: options.into_iter().map(|(s, a)| (s, act(a))).collect(),
-                chosen: Some(chosen),
-                ..Default::default()
-            }
+        let choice = |text: &str, chosen: usize, options: Vec<(&'static str, Change)>| Line {
+            text: text.into(),
+            acts: options.into_iter().map(|(s, a)| (s, act(a))).collect(),
+            chosen: Some(chosen),
+            ..Default::default()
         };
         let gaps = ["0", "4", "8", "12", "16", "24"].into_iter().enumerate().map(|(i, s)| (s, Gap(Some(i))));
         let gaps = std::iter::once(("Auto", Gap(None))).chain(gaps).collect();
@@ -218,48 +211,38 @@ impl Display {
             ..Default::default()
         };
         let mut rows = vec![
-            choice(
-                "Messages",
-                self.compact as usize,
-                vec![("Comfortable", Compact(false)), ("Compact", Compact(true))],
-            ),
-            choice(
-                if narrow { "Gap (px)" } else { "Space between groups (px)" },
-                self.gaps[self.compact as usize].map_or(0, |i| i + 1),
-                gaps,
-            ),
-            choice("Time", self.twelve as usize, vec![("24 hour", Twelve(false)), ("12 hour", Twelve(true))]),
-            switch("Show seconds", self.seconds, Seconds),
+            heading("Messages"),
+            choice("Style", self.compact as usize, vec![("Comfortable", Compact(false)), ("Compact", Compact(true))]),
+            choice("Space between groups, in pixels", self.gaps[self.compact as usize].map_or(0, |i| i + 1), gaps),
             choice(
                 "Role colours",
                 self.roles as usize,
-                vec![("Names", Colour(Roles::Names)), ("Dots", Colour(Roles::Dots)), ("Off", Colour(Roles::Off))],
+                vec![("On names", Colour(Roles::Names)), ("As dots", Colour(Roles::Dots)), ("Off", Colour(Roles::Off))],
             ),
             Line {
-                text: "Saturation".into(),
+                text: "Strength of colours".into(),
                 slide: Some(SATURATION),
-                acts: if narrow {
-                    vec![("Reset", act(Saturation(100)))]
-                } else {
-                    vec![
-                        ("Less", act(Saturation(self.saturation - 10))),
-                        ("Reset", act(Saturation(100))),
-                        ("More", act(Saturation(self.saturation + 10))),
-                    ]
-                },
+                acts: vec![
+                    ("Less", act(Saturation(self.saturation - 10))),
+                    ("Reset", act(Saturation(100))),
+                    ("More", act(Saturation(self.saturation + 10))),
+                ],
                 ..Default::default()
             },
+            heading("Time"),
+            choice("Clock", self.twelve as usize, vec![("24 hour", Twelve(false)), ("12 hour", Twelve(true))]),
+            switch("Show seconds", self.seconds, Seconds),
+            heading("Links and media"),
             switch("Always underline links", self.underline, Underline),
             switch("Show link previews", self.previews, Previews),
             switch("Show uploaded pictures and videos in chat", self.uploads, Uploads),
+            heading("Fonts"),
         ];
-        for (kind, label) in
-            [(Font::Interface, "Interface font"), (Font::Names, "Names font"), (Font::Code, "Code font")]
-        {
+        for (kind, label) in [(Font::Interface, "Interface"), (Font::Names, "Names"), (Font::Code, "Code")] {
             let name = &self.fonts[kind as usize];
             rows.push(Line {
                 text: label.into(),
-                sub: if name.is_empty() { "From the theme".into() } else { name.clone() },
+                now: if name.is_empty() { "From the theme".into() } else { name.clone() },
                 acts: vec![("Choose", Act::ChooseFont(kind))],
                 ..Default::default()
             });
@@ -320,7 +303,8 @@ impl App {
         }
         self.hits.truncate(hits);
         cv.clip = old;
-        Rect { y: r.bottom(), h: area.h - h, ..area }
+        let below = h + self.px(8.0);
+        Rect { y: r.y + below, h: area.h - below, ..area }
     }
 }
 

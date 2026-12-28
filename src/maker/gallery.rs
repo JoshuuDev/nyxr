@@ -1,7 +1,7 @@
 //! Theme files are read once when Look opens, never on a pointer move.
 
 use super::*;
-use crate::admin::{ask, req, Line, Listing};
+use crate::admin::{ask, heading, req, Line, Listing, Mark};
 use crate::me::Page;
 use serde_json::Value;
 
@@ -17,54 +17,72 @@ pub enum Sample {
 }
 
 impl App {
-    pub fn look_list(&mut self, width: i32, list: Listing) -> Listing {
-        if self.gallery.is_none() {
-            let load = |name: &str| theme::load(name).ok().map(|t| Rc::new(self.dress(t)));
-            let built = theme::builtin().iter().filter_map(|n| load(n)).collect();
-            let own = theme::own().into_iter().map(|n| (n.clone(), load(&n))).collect();
-            let safe_font = self.fonts.pick("Segoe UI, Helvetica Neue, Noto Sans, DejaVu Sans, Liberation Sans");
-            self.gallery = Some(Box::new(Gallery { built, own, safe_font }));
+    fn load_gallery(&mut self) {
+        if self.gallery.is_some() {
+            return;
         }
-        let gallery = self.gallery.as_ref().unwrap();
-        let name = &self.theme.name;
-        let copy = ("Copy", Act::Make(Do::Copy(name.clone())));
-        let follow = self.cfg.follow_system;
-        let note = format!("Theme   {name}");
-        let mut top = vec![("Make", Act::Make(Do::New)), ("Paste", Act::Make(Do::Paste))];
-        let undo = self.can_undo_theme();
-        if width >= self.px(if undo { 460. } else { 370. }) {
-            top.insert(0, copy);
-        }
-        if undo {
-            top.push(("Undo", Act::Make(Do::Undo)));
-        }
-        let [light, dark] = &self.cfg.themes;
-        let mut rows = vec![Line {
-            text: "Follow system".into(),
-            sub: if follow { format!("Light   {light}      Dark   {dark}") } else { String::new() },
-            on: Some(follow),
-            main: Some(Act::Make(Do::Follow)),
-            ..Default::default()
-        }];
-        if follow {
-            rows[0].acts = vec![("Light", Act::Make(Do::ChoosePair(false))), ("Dark", Act::Make(Do::ChoosePair(true)))];
-        }
+        let load = |name: &str| theme::load(name).ok().map(|t| Rc::new(self.dress(t)));
+        let built = theme::builtin().iter().filter_map(|n| load(n)).collect();
+        let own = theme::own().into_iter().map(|n| (n.clone(), load(&n))).collect();
+        let safe_font = self.fonts.pick("Segoe UI, Helvetica Neue, Noto Sans, DejaVu Sans, Liberation Sans");
+        self.gallery = Some(Box::new(Gallery { built, own, safe_font }));
+    }
+
+    /// What stands before the themes.
+    pub fn look_lines(&self) -> Vec<Line> {
         use crate::view::Layout;
-        rows.push(Line {
+        let mut rows = vec![Line {
             text: "Layout".into(),
             acts: vec![("nyxr", Act::Layout(Layout::Nyxr)), ("Fluxer", Act::Layout(Layout::Fluxer))],
             chosen: Some(self.cfg.layout as usize),
             ..Default::default()
-        });
+        }];
         if self.fluxer() {
             rows.push(Line {
-                text: "Matching themes".into(),
+                text: "Themes made for this layout".into(),
                 acts: vec![
                     ("Dark", Act::Theme("familiar-dark".into())),
                     ("Light", Act::Theme("familiar-light".into())),
                 ],
                 ..Default::default()
             });
+        }
+        let follow = self.cfg.follow_system;
+        rows.push(Line {
+            text: "Switch theme with the system".into(),
+            hint: "One theme while the system is light, another while it is dark.".into(),
+            on: Some(follow),
+            main: Some(Act::Make(Do::Follow)),
+            ..Default::default()
+        });
+        if follow {
+            for (text, dark) in [("While it is light", false), ("While it is dark", true)] {
+                rows.push(Line {
+                    text: text.into(),
+                    now: self.cfg.themes[dark as usize].clone(),
+                    acts: vec![("Choose", Act::Make(Do::ChoosePair(dark)))],
+                    ..Default::default()
+                });
+            }
+        }
+        rows
+    }
+
+    pub fn look_list(&mut self, width: i32, list: Listing) -> Listing {
+        self.load_gallery();
+        let gallery = self.gallery.as_ref().unwrap();
+        let name = &self.theme.name;
+        let mut top = vec![
+            ("New theme", Act::Make(Do::New)),
+            ("Paste theme", Act::Make(Do::Paste)),
+            ("Copy theme", Act::Make(Do::Copy(name.clone()))),
+        ];
+        if self.can_undo_theme() {
+            top.push(("Undo", Act::Make(Do::Undo)));
+        }
+        let mut rows = list.2;
+        if !gallery.own.is_empty() {
+            rows.push(heading("Your themes"));
         }
         for (n, t) in &gallery.own {
             let mut acts = Vec::new();
@@ -77,26 +95,26 @@ impl App {
             acts.push(("Delete", Act::Make(Do::Delete(n.clone(), false))));
             rows.push(Line {
                 on: Some(n == name),
+                mark: Mark::One,
                 main: Some(Act::Theme(n.clone())),
-                sub: if t.is_none() { "has a mistake".into() } else { String::new() },
+                sub: if t.is_none() { "Has a mistake".into() } else { String::new() },
                 sample: t.clone().map(Sample::Own),
                 text: n.clone(),
                 acts,
                 ..Default::default()
             });
         }
+        rows.push(heading("Themes"));
         let columns = (width / self.px(158.0)).clamp(1, 4) as usize;
         for start in (0..gallery.built.len()).step_by(columns) {
             rows.push(Line { sample: Some(Sample::Row(start, columns)), ..Default::default() });
         }
         rows.push(Line {
-            text: "Theme files".into(),
-            sub: theme::dir().display().to_string(),
-            col: Some(self.theme.colors.muted),
+            text: "Folder with your themes".into(),
+            now: theme::dir().display().to_string(),
             ..Default::default()
         });
-        rows.extend(list.2);
-        (note, top, rows)
+        (name.clone(), top, rows)
     }
 
     /// A broken local theme must not hide the way back.
@@ -301,6 +319,7 @@ impl App {
     }
 
     pub(super) fn choose_pair(&mut self, dark: bool) {
+        self.load_gallery();
         let Some(g) = &self.gallery else { return };
         let items = g
             .built

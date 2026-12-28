@@ -435,7 +435,7 @@ impl Sign {
             ),
             Sign::Inbox => ("inbox", "Inbox", Some(Cmd::Inbox), INBOX),
             Sign::Find => ("find", "Find a channel or person", Some(Cmd::Find), FIND),
-            Sign::Look => ("look", "Themes and sizes", Some(Cmd::Themes), PALETTE),
+            Sign::Look => ("look", "Themes and layout", Some(Cmd::Themes), PALETTE),
             Sign::Settings => ("settings", "Settings", Some(Cmd::Settings), GEAR),
             Sign::Search => ("search", "Search messages", Some(Cmd::Search), LENS),
             Sign::Threads => ("threads", "Threads", None, TREE),

@@ -209,15 +209,16 @@ impl App {
     pub fn talk_rows(&self) -> Vec<Line> {
         let trying = self.trying();
         let mut v = vec![
-            Line { text: "How loud others hear me".into(), slide: Some(MIC), ..Default::default() },
+            Line { text: "Microphone volume".into(), slide: Some(MIC), ..Default::default() },
             Line {
-                text: "Try the microphone".into(),
+                text: "Test the microphone".into(),
                 level: trying,
                 acts: vec![(if trying.is_some() { "Stop" } else { "Start" }, Act::TryMic)],
                 ..Default::default()
             },
             Line {
-                text: "Only send my voice while I hold a key".into(),
+                text: "Push to talk".into(),
+                hint: "Others hear you only while you hold a key.".into(),
                 on: Some(self.cfg.push),
                 main: Some(Act::Flip(Flip::Push)),
                 ..Default::default()
@@ -226,8 +227,8 @@ impl App {
         if self.cfg.push {
             let choosing = self.talk.choosing;
             v.push(Line {
-                text: "The key to hold".into(),
-                sub: if choosing { "press a key".into() } else { key_name(&self.cfg.talk_key) },
+                text: "Key to hold".into(),
+                now: if choosing { "Press a key".into() } else { key_name(&self.cfg.talk_key) },
                 acts: vec![(if choosing { "Cancel" } else { "Change" }, Act::TalkKey)],
                 ..Default::default()
             });
