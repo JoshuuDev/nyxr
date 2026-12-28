@@ -734,9 +734,9 @@ impl App {
             return false;
         }
         if f.writing {
-            f.title += s;
+            self.line.put(&mut f.title, s);
         } else {
-            f.q += s;
+            self.line.put(&mut f.q, s);
             f.at = Some(Instant::now() + Duration::from_millis(350));
         }
         self.all();
@@ -768,7 +768,7 @@ impl App {
             }
             (writing, _) => {
                 let field = if writing { &mut f.title } else { &mut f.q };
-                if edit_line(field, e) && !writing {
+                if self.line.edit(field, e) && !writing {
                     f.at = Some(Instant::now() + Duration::from_millis(350));
                 }
             }

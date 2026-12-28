@@ -1159,6 +1159,8 @@ pub struct App {
     pub connections: Option<Result<Vec<me::connections::Link>, String>>,
     pub people: Option<People>,
     pub search: Option<Search>,
+    /// The cursor in the one-line field that takes keys.
+    pub line: crate::line::Line,
     /// What the mod view shows, while it is open.
     pub modview: Option<crate::modview::ModView>,
     /// Whether keys go to it. Unlike the keyboard focus, moving the pointer doesn't end that.
@@ -1453,6 +1455,7 @@ impl App {
             profile_badges: None,
             connections: None,
             search: None,
+            line: Default::default(),
             modview: None,
             mod_keyed: false,
             forum: None,
@@ -4845,7 +4848,7 @@ impl App {
     pub fn down(&mut self) {
         self.keyboard_end();
         self.mod_point();
-        if self.movie_down() {
+        if self.movie_down() || self.line_down() {
             return;
         }
         let (x, y) = self.mouse;
@@ -4904,7 +4907,7 @@ impl App {
 
     /// The pointer moved with the left button down.
     pub fn pull(&mut self) {
-        if self.movie_pull() {
+        if self.movie_pull() || self.line_pull() {
             return;
         }
         if let Some(c) = self.film.as_ref().and_then(|p| p.drag) {
@@ -4960,7 +4963,7 @@ impl App {
         if std::mem::take(&mut self.marking) {
             self.all();
         }
-        if self.movie_up() {
+        if self.movie_up() || self.line_up() {
             return;
         }
         if let Some(c) = self.film.as_mut().and_then(|p| p.drag.take()) {
@@ -5159,7 +5162,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.mod_key(&e) || self.navigate(&e) {
+        if self.line_key(&e) || self.mod_key(&e) || self.navigate(&e) {
             return;
         }
         if self.screen != Screen::Main {
@@ -5189,7 +5192,7 @@ impl App {
             match e.k {
                 K::Esc => return self.act(Act::CloseSearch),
                 K::Enter => return self.find(false),
-                _ if edit_line(&mut s.q, &e) => {
+                _ if self.line.edit(&mut s.q, &e) => {
                     self.offer();
                     return self.all();
                 }
@@ -5327,13 +5330,13 @@ impl App {
         let line = t.replace('\n', " ");
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
-            Some(Popup::Ask(a)) => a.q += &line,
+            Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),
             Some(Popup::Note(f)) => f.paste(&t),
             Some(Popup::Profile(_)) if self.cfg.streamer => return,
             Some(Popup::Profile(Sheet { quick: Some(q), .. })) => q.paste(&t),
             Some(Popup::Case(_)) => return self.case_paste(&line),
             Some(Popup::Admin(a)) if a.page.searches() => {
-                a.q += &line;
+                self.line.put(&mut a.q, &line);
                 return self.admin_typed();
             }
             Some(
@@ -5341,12 +5344,12 @@ impl App {
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
-                *q += &line;
+                self.line.put(q, &line);
                 *scroll = 0.0;
             }
-            Some(Popup::Places(p)) => p.paste(&line),
+            Some(Popup::Places(p)) => p.paste(&mut self.line, &line),
             Some(Popup::Switcher { q, sel, .. }) => {
-                *q += &line;
+                self.line.put(q, &line);
                 *sel = 0;
                 let q = q.clone();
                 let found = self.switch_items(&q);
@@ -5354,9 +5357,9 @@ impl App {
                     *items = found;
                 }
             }
-            Some(Popup::Forward(f)) => f.paste(&t),
+            Some(Popup::Forward(f)) => f.paste(&mut self.line, &t),
             Some(Popup::Picker { q, .. }) => {
-                *q += &line;
+                self.line.put(q, &line);
                 self.search_at = soon;
             }
             Some(Popup::Maker(_)) => return self.maker_paste(&line),
@@ -5369,7 +5372,7 @@ impl App {
             }
             None => {
                 if let Some(s) = self.search.as_mut().filter(|s| s.focus) {
-                    s.q += &line;
+                    self.line.put(&mut s.q, &line);
                     self.offer();
                 } else if !self.forum_text(&line) && self.d.silenced(self.chan).is_none() {
                     let link = crate::format::masked_link(&self.ed, &t);
@@ -5474,7 +5477,7 @@ impl App {
                         return self.act(choice.act());
                     }
                 }
-                _ if edit_line(q, &e) => {
+                _ if self.line.edit(q, &e) => {
                     *sel = 0;
                     let q = q.clone();
                     let found = self.switch_items(&q);
@@ -5488,14 +5491,14 @@ impl App {
                 if e.k == K::Enter {
                     return self.answer();
                 }
-                edit_line(&mut a.q, &e);
+                self.line.edit(&mut a.q, &e);
             }
             Some(
                 Popup::Settings { page: me::Page::Keys, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
-                if edit_line(q, &e) {
+                if self.line.edit(q, &e) {
                     *scroll = 0.0;
                 }
             }
@@ -5503,7 +5506,7 @@ impl App {
                 if e.k == K::Enter {
                     return self.fetch_grid(false);
                 }
-                if edit_line(q, &e) {
+                if self.line.edit(q, &e) {
                     *scroll = 0.0;
                     search = true;
                 }
@@ -5830,21 +5833,9 @@ pub fn edit_key(ed: &mut Editor<'static>, fonts: &mut Fonts, e: &KeyIn, many: bo
     Edited::Moved
 }
 
+/// Edits text whose cursor is always at its end.
 pub fn edit_line(q: &mut String, e: &KeyIn) -> bool {
-    match e.k {
-        K::Back if e.ctrl && e.alt => {
-            let left = q.trim_end();
-            let space = left.char_indices().rfind(|c| c.1.is_whitespace());
-            q.truncate(space.map_or(0, |(i, c)| i + c.len_utf8()));
-        }
-        K::Back if e.ctrl => q.clear(),
-        K::Back => {
-            q.pop();
-        }
-        K::Char if !e.ctrl && !e.alt => q.push_str(&e.text),
-        _ => return false,
-    }
-    true
+    crate::line::Line::default().edit(q, e)
 }
 
 pub fn emoji_token(e: &Emoji) -> String {
@@ -5871,7 +5862,7 @@ pub fn press_text(ed: &mut Editor<'static>, fs: &mut FontSystem, (x, y): (i32, i
 }
 
 /// The word around a place in a line, or the run of other signs there.
-fn word_at(s: &str, at: usize) -> (usize, usize) {
+pub fn word_at(s: &str, at: usize) -> (usize, usize) {
     let kind = |c: char| if c.is_alphanumeric() || c == '_' || c == '\'' { 0 } else { 1 + u8::from(c.is_whitespace()) };
     let (left, right) = s.split_at(at.min(s.len()));
     // Between two kinds the word counts, on whichever side it is.

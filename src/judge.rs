@@ -321,11 +321,11 @@ impl App {
         }
         if matches!(c.kind, 0 | 5 | 15 | 16) && self.d.can_in(c.id, admin::ROLES) {
             v.push(if everyone(c).1 & 1 << admin::SEND != 0 {
-                ("Let everyone write again".into(), act(Do::Reopen(c.id)))
+                ("Unlock channel".into(), act(Do::Reopen(c.id)))
             } else {
-                let q = format!("Close {}{} for writing", c.mark(), c.name);
+                let q = format!("Lock {}{}, so members can only read", c.mark(), c.name);
                 let items = vec![(q, act(Do::Shut(c.id))), ("Cancel".into(), Act::Close)];
-                ("Stop everyone from writing".into(), Act::More(items))
+                ("Lock channel".into(), Act::More(items))
             });
         }
         v
@@ -495,8 +495,8 @@ impl App {
                 c.deed = c.can[(i + if e.shift { n - 1 } else { 1 }) % n];
             }
             _ => {
-                edit_line(&mut c.why, e);
-                self.case_paste("");
+                self.line.edit(&mut c.why, e);
+                c.why = c.why.chars().take(LONGEST).collect();
             }
         }
         self.all();
@@ -504,7 +504,8 @@ impl App {
 
     pub fn case_paste(&mut self, s: &str) {
         if let Some(Popup::Case(c)) = &mut self.popup {
-            c.why = (c.why.clone() + s).chars().take(LONGEST).collect();
+            self.line.put(&mut c.why, s);
+            c.why = c.why.chars().take(LONGEST).collect();
         }
     }
 
@@ -1079,7 +1080,7 @@ impl App {
     /// Something was typed into the search field of a settings page.
     pub fn admin_key(&mut self, e: &KeyIn) {
         let Some(Popup::Admin(a)) = &mut self.popup else { return };
-        if !a.page.searches() || !edit_line(&mut a.q, e) {
+        if !a.page.searches() || !self.line.edit(&mut a.q, e) {
             return;
         }
         self.admin_typed();

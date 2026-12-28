@@ -98,6 +98,8 @@ EXPECT = {
     "reactors": [r'PUT /channels/\d+/messages/\d+/reactions/nod:5004/@me',
                  r'REACTORS /channels/\d+/messages/\d+/reactions/nod:5004 .*"me": true, "count": 1',
                  r'DELETE /channels/\d+/messages/\d+/reactions/nod:5004/@me'],
+    "fields": [r'log field typed: "cat memes" at 9, selected ""', r'log field all: .*selected "cat memes"', r'copied "cat memes"', r'log field again: "dogs" at 4', r'log field word: "a dogs" at 2, selected "a "', r'log field cut: "dogs" at 0', r'copied "a "',
+               r'log field switcher: "enral" at 0, selected ""', r'log field fixed: "general" at 4', r'log where found: general', r'log field search: "one three" at 3', r'log field none: no field'],
     "message-box": [r'log count far: None', r'log count near: Some\(500\)', r'log count warm: Some\(300\)', r'log count warmer: Some\(100\)',
                   r'log count over: Some\(-293\)', r'log count kept: Some\(-293\)', r'log count empty: None',
                   r'log composer struck: "~~some words to mark~~"', r'log composer spoiler: "~~\|\|some words to mark\|\|~~"',

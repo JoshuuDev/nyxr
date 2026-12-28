@@ -1,7 +1,7 @@
 //! Polls: what a poll message holds, how its votes are counted and drawn, who
 //! voted, and the form that makes one.
 
-use crate::app::{edit_key, edit_line, press_text, Act, App, Edited, KeyIn, Popup, Sz, K};
+use crate::app::{edit_key, press_text, Act, App, Edited, KeyIn, Popup, Sz, K};
 use crate::canvas::{with_alpha, Canvas, Rect};
 use crate::model::*;
 use crate::net::{enc, Ev};
@@ -1574,7 +1574,7 @@ impl App {
         if d.picking.is_some() {
             if e.k == K::Esc {
                 d.picking = None;
-            } else if edit_line(&mut d.q, &e) {
+            } else if self.line.edit(&mut d.q, &e) {
                 d.scroll = 0.0;
             }
             return self.all();
@@ -1616,9 +1616,10 @@ impl App {
 
     pub fn poll_paste(&mut self, s: &str) {
         let s = s.replace('\n', " ");
-        let Some((_, d)) = self.draft() else { return };
+        let Some(Popup::Polls(Panel::Form(c))) = self.popup else { return };
+        let Some(d) = self.polls.drafts.get_mut(&c) else { return };
         if d.picking.is_some() {
-            d.q += &s;
+            self.line.put(&mut d.q, &s);
         } else {
             d.fields[d.on].insert_string(&s, None);
             (d.follow, d.error) = (true, None);

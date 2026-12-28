@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
-**New**
+**Moderation, search and writing**, mostly by JoshuuDev
 
 - A mod view for servers where you can moderate (Ctrl+Shift+L, or the shield above the
   chat). It shows who joins and leaves, bans, and what other moderators do as it
@@ -40,19 +40,15 @@
   is too much.
 - Select text in the message box for buttons that make it bold, italic, underlined,
   struck through, code or a spoiler. A second press takes that away again.
+- Fields of one line, such as the search for GIFs, emoji, messages and channels, have a
+  real cursor. Click or use the arrows to place it, drag or double-click to select, and
+  Ctrl+A, Ctrl+C and Ctrl+X work there.
+- "Stop everyone from writing" in the menu of a channel is now called "Lock channel".
 
 **Fixes**
 
-- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
-  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
-- Letting everyone write again in a channel you closed brings back exactly what was
-  allowed before, not only what wasn't forbidden.
-- The members in the server settings no longer stay away until you search for someone.
-  Fluxer refuses an empty search.
-- Pictures, videos, sound and files whose name has letters such as é or Ж no longer
-  fail to load, play or save. Pictures said "Preview unavailable".
-
-## 0.6.0
+- Unlocking a channel you locked brings back exactly what was allowed before, not only
+  what wasn't forbidden.
 
 **Getting around**
 
@@ -162,6 +158,16 @@
 
 The new parts for Windows and macOS have not been tried on real desktops yet. Please
 open an issue if something is wrong.
+
+**Fixes**
+
+- A shared screen or camera that you leave and open again no longer stays at “Waiting for the picture”. The same fault could keep its sound away.
+- Emoji are no longer blank on Linux systems whose Noto Color Emoji only comes in the
+  newer COLRv1 format, such as Fedora. Another emoji font, such as Twemoji, is used.
+- The members in the server settings no longer stay away until you search for someone.
+  Fluxer refuses an empty search.
+- Pictures, videos, sound and files whose name has letters such as é or Ж no longer
+  fail to load, play or save. Pictures said "Preview unavailable".
 
 ## 0.5.1
 

@@ -18,6 +18,7 @@
 //! tiles NAME (fill the grid with test pictures), hidden 0|1 (show or hide the window), feeds NAME (requested layers),
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
+//! field NAME (what the one-line field says and what is selected in it),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
@@ -88,6 +89,7 @@ pub fn run(path: &str) {
                 a.pointer(x, y);
             }
             "hint" => println!("log hint {arg}: {}", a.hint_words()),
+            "field" => println!("log field {arg}: {}", a.line_words()),
             "keys" => println!("log keys {arg}: {}", a.mod_keys_words()),
             "click" | "right" => {
                 a.pointer(n[0], n[1]);
@@ -266,6 +268,7 @@ pub fn run(path: &str) {
                     "down" => K::Down,
                     "tab" => K::Tab,
                     "home" => K::Home,
+                    "end" => K::End,
                     "left" => K::Left,
                     "right" => K::Right,
                     "pgup" => K::PgUp,

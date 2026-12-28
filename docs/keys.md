@@ -64,5 +64,5 @@ written by hand. An empty value takes a key away:
 Middle-click or Ctrl+click a channel to open it in a tab. Middle-click a tab to close it.
 
 Click a name or avatar for the profile. Double-click a word or drag to select
-text. Right-click messages, people, channels, categories, servers, GIFs and
+text, also in search fields. Right-click messages, people, channels, categories, servers, GIFs and
 waiting files for more.

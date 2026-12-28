@@ -601,6 +601,34 @@ async def film(exe, url, name, codec, secret, **env):
     await peer.stop()
 
 
+async def again(exe, url, name, secret):
+    """Leaving a shared screen and coming back to it, after a while or at once."""
+    peer = Sharer(url, name, "user_77_a", secret, 700)
+    await peer.start()
+    await peer.share(H264)
+    n = Nyxr(exe, url, name, "user_55_b", secret, 440, seconds=90)
+    await asyncio.sleep(4)
+    n.say("watch a")
+    await asyncio.sleep(3)
+    for i, away in enumerate((3, 1, 0.3, 0.1, 0.03, 0, 0.5, 0.2)):
+        n.say("unwatch")
+        await asyncio.sleep(away)
+        n.say("watch a")
+        peer.colour = [(40, 180, 60), (30, 60, 200), (220, 220, 220)][i % 3]
+        await asyncio.sleep(2.5)
+        at = n.mark()
+        await asyncio.sleep(1)
+        got = await asyncio.to_thread(n.look)
+        check(f"{name}: shows it again after {away} s", got[0] == "Playing" and near(got[3], peer.colour), str(got))
+        a = share(n.since(at), 1100)
+        check(f"{name}: and is heard again after {away} s", a > 0.25, f"{a:.3f}")
+    out = n.stop()
+    check(f"{name}: nothing went wrong", "Trouble" not in out and "Again" not in out and "Failed" not in out)
+    if BAD or "-v" in sys.argv:
+        print(name, out[-6000:])
+    await peer.stop()
+
+
 async def key(exe, url):
     """Push to talk, and the sounds of the program itself."""
     peer, n = await pair(exe, url, "key", None, None, hold=True)
@@ -827,12 +855,13 @@ async def main():
              case(stage, exe, url), case(key, exe, url), case(restart, exe, 17890, other),
              case(film, exe, url, "h264", H264, None), case(film, exe, url, "h264 locked", H264, "s"),
              case(film, exe, url, "vp8 locked", VP8, "s"), case(film, exe, url, "h264 with losses", H264, "s", NYXR_LOSE="4"),
+             case(again, exe, url, "again", None), case(again, exe, url, "again locked", "s"),
              case(eyes, url), case(sending, exe, url, None), case(sending, exe, url, "s"), case(cameras, exe, url)]
     # -o NAME runs one of them.
     one = sys.argv[sys.argv.index("-o") + 1] if "-o" in sys.argv else None
     try:
         # Not all at once: a computer that is too busy sounds bad.
-        for some in (cases[:4], cases[4:9], cases[9:13], cases[13:14], cases[14:15], cases[15:16], cases[16:]):
+        for some in (cases[:4], cases[4:9], cases[9:13], cases[13:15], cases[15:16], cases[16:17], cases[17:18], cases[18:]):
             await asyncio.gather(*[c() for c in some if one in (None, c.func.__name__)])
     finally:
         for p in SERVERS:
