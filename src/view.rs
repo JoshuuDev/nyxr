@@ -30,6 +30,8 @@ mod embeds;
 pub mod found;
 mod long;
 mod menu;
+mod metrics;
+pub use metrics::Layout;
 mod sidebar;
 mod topic;
 

@@ -154,7 +154,9 @@ builtin!(
     "soundings",
     "gelato",
     "cabaret",
-    "print"
+    "print",
+    "familiar-dark",
+    "familiar-light"
 );
 
 /// A theme file is far smaller than this.

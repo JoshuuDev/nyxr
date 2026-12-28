@@ -11,9 +11,8 @@ use crate::view::Face;
 use std::time::{Duration, Instant};
 use winit::window::CursorIcon;
 
-/// The least and the most a list can be wide, and what it is to begin with.
+/// The least and the most a list can be wide, inclusive.
 const WIDTHS: (i32, i32) = (150, 440);
-pub const LISTS: [i32; 2] = [232, 224];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Load {
@@ -104,7 +103,8 @@ impl App {
             // A busy test machine may take longer between two presses.
             let twice = Duration::from_millis(if self.headless { 4000 } else { 400 });
             if self.haul.edge.take().is_some_and(|t| t.elapsed() < twice) {
-                self.cfg.lists[e] = LISTS[e];
+                self.cfg.lists[e] = self.metrics().lists[e];
+                self.cfg.resized[e] = false;
                 self.cfg.save();
                 self.all();
                 return true;
@@ -152,6 +152,7 @@ impl App {
             let w = ((w as f32 / scale) as i32).clamp(WIDTHS.0, WIDTHS.1);
             if self.cfg.lists[e] != w {
                 self.cfg.lists[e] = w;
+                self.cfg.resized[e] = true;
                 self.all();
             }
             return true;

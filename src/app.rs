@@ -196,6 +196,7 @@ pub enum Act {
     SkinTone(usize),
     FavSticker(Id),
     Faces(Faces),
+    Layout(crate::view::Layout),
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
@@ -846,6 +847,8 @@ pub struct Config {
     pub folders: HashSet<i64>,
     /// How wide the channel list and the member list are.
     pub lists: [i32; 2],
+    pub resized: [bool; 2],
+    pub layout: crate::view::Layout,
     pub keys: crate::keys::Keys,
     pub tabs: Option<Box<crate::tabs::Tabs>>,
     pub tab_bar: bool,
@@ -875,6 +878,13 @@ impl Config {
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
         let raw = s("instance").unwrap_or_else(|| crate::instance::HOME.into());
         let instance = crate::instance::origin(&raw).unwrap_or(raw);
+        use crate::view::Layout;
+        let layout = if s("layout").as_deref() == Some("fluxer") { Layout::Fluxer } else { Layout::Nyxr };
+        let defaults = layout.metrics().lists;
+        let lists = [0, 1].map(|i| {
+            let v = t.get("lists").and_then(|v| v.get(i)).and_then(|v| v.as_integer());
+            v.map_or(defaults[i], |v| v.clamp(150, 440) as i32)
+        });
         Config {
             settings_unreadable: false,
             allow_http: s("allow_http").as_ref() == Some(&instance),
@@ -927,9 +937,10 @@ impl Config {
             folders: (t.get("folders").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_integer())
                 .collect(),
-            lists: [0, 1].map(|i| {
-                let v = t.get("lists").and_then(|v| v.get(i)).and_then(|v| v.as_integer());
-                v.map_or(crate::haul::LISTS[i], |v| v.clamp(150, 440) as i32)
+            layout,
+            lists,
+            resized: [0, 1].map(|i| {
+                t.get("resized").and_then(|v| v.get(i)).and_then(|v| v.as_bool()).unwrap_or(lists[i] != defaults[i])
             }),
             reasons: (t.get("reasons").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_str().map(str::to_string))
@@ -990,6 +1001,10 @@ impl Config {
         }
         t.insert("inbox_off".into(), i64::from(self.inbox_off).into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
+        if self.layout == crate::view::Layout::Fluxer {
+            t.insert("layout".into(), "fluxer".into());
+        }
+        t.insert("resized".into(), self.resized.to_vec().into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
         t.insert("mod_view".into(), self.mod_view.into());
@@ -4039,6 +4054,19 @@ impl App {
             }
             Act::FavEmoji(e) => self.fav_emoji(e),
             Act::FavSticker(id) => self.fav_sticker(id),
+            Act::Layout(layout) => {
+                self.cfg.layout = layout;
+                for (i, width) in layout.metrics().lists.into_iter().enumerate() {
+                    if !self.cfg.resized[i] {
+                        self.cfg.lists[i] = width;
+                    }
+                }
+                self.cfg.save();
+                self.lay.clear();
+                self.bar = None;
+                self.reveal_channel = true;
+                self.all();
+            }
             Act::Faces(f) => {
                 self.cfg.faces = f;
                 self.cfg.save();

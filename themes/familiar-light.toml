@@ -1,0 +1,51 @@
+# Familiar light. Fluxer desktop colours with stronger contrast for small labels.
+[colors]
+bg = "#fbfbfc"
+sidebar = "#ebecef"
+rail = "#ebecef"
+raised = "#dee0e4"
+input = "#f0f1f3"
+hover = "#17191c0d"
+selected = "#17191c1a"
+selected_text = "#22252a"
+border = "#c9cbd0"
+bright = "#22252a"
+text = "#30343b"
+muted = "#454b59"
+faint = "#666e7d"
+accent = "#413cdd"
+on_accent = "#ffffff"
+link = "#065e86"
+mention = "#724e00"
+mention_bg = "#eac5321a"
+code_bg = "#ebecef"
+code_text = "#30343b"
+code_keyword = "#5135a0"
+code_string = "#146241"
+code_number = "#88461a"
+code_comment = "#515967"
+danger = "#b51b19"
+on_danger = "#ffffff"
+online = "#1fad6b"
+idle = "#daa60b"
+avatar_text = "#ffffff"
+avatars = ["#413cdd", "#90501c", "#1a6855", "#9d3e56", "#62489f", "#505965"]
+
+[fonts]
+ui = "Inter, Segoe UI, Helvetica Neue, Noto Sans, Adwaita Sans, DejaVu Sans, Liberation Sans"
+names = "Inter, Segoe UI, Helvetica Neue, Noto Sans, Adwaita Sans, DejaVu Sans, Liberation Sans"
+code = "Cascadia Mono, Menlo, Noto Sans Mono, DejaVu Sans Mono, Liberation Mono"
+size = 16.0
+name_size = 16.0
+
+[shape]
+radius = 6
+avatar_radius = 50
+border = 1
+rule = "single"
+author_prefix = ""
+author_suffix = ""
+lowercase_categories = false
+bold_names = true
+contrast = 4.5
+message_gap = 16
