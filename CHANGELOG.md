@@ -11,6 +11,13 @@
 - Clearer words, such as "Copy theme", "Push to talk" and "Switch theme with the system".
 - Server settings and other lists have the same rows. In a narrow window, buttons move
   below the text or into a menu instead of covering it.
+- Right-click a link in a message to copy or open that link. The link to the message
+  itself is now called "Copy message link".
+- Private channels have the lock in their sign, announcements a megaphone, and tabs the
+  same signs as the channel list.
+- The Fluxer layout is closer to Fluxer again: banners, the buttons at the top, headings
+  of the member list, people in voice channels, reactions, and channels you can't write
+  in. Long messages are shown whole unless they are very long.
 
 ## 0.7.1
 
