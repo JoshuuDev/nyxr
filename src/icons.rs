@@ -695,8 +695,7 @@ impl App {
             }
             return;
         }
-        if ch.kind == 2 && self.cfg.icons {
-            let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
+        if ch.is_voice() && self.cfg.icons {
             return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
         }
         self.mark_txt(cv, ch.mark(), r, col);

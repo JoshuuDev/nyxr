@@ -1667,10 +1667,10 @@ impl App {
             }
             x += s + self.px(12.);
             self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
-        } else if flux && right - x > self.px(68.) {
-            let w = self.px(24.);
+        } else if right - x > self.px(68.) && (flux || !ch.is_dm()) {
+            let w = self.px(if flux { 24. } else { m.icon });
             self.chan_mark(cv, &ch, Rect::new(x, 0, w, hh), c.muted);
-            x += w + self.px(12.);
+            x += if flux { w + self.px(12.) } else { self.px(m.step) };
             self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
         } else {
             self.marked(cv, ch.mark(), &name, Rect::new(x, 0, right - x, hh), c.bright)
