@@ -27,14 +27,15 @@ Open Look with Ctrl+T. Picking a theme saves it immediately. While Settings
 is open, **Undo** or Ctrl+Z on Look restores the theme and light/dark choices
 you had when you opened Settings. Closing Settings keeps your choice.
 
-**Follow system** uses one theme while your desktop is light and another
-while it is dark. Pick a theme to change the current one. The Light and Dark
-buttons let you choose either one without changing the desktop.
+**Switch theme with the system** uses one theme while your desktop is light and
+another while it is dark. Pick a theme to change the current one. The two
+**Choose** buttons below set either one without changing the desktop.
 
-"Make" there builds a theme from a background, a text
+**New theme** builds a theme from a background, a text
 colour and an accent, and starts with the fonts of the theme you use. The other
-colours are worked out so that everything stays readable. "Copy" puts a theme on
-the clipboard as text, and "Paste" or Ctrl+V on that page adds one from a friend.
+colours are worked out so that everything stays readable. **Copy theme** puts a theme on
+the clipboard as text, and **Paste theme** or Ctrl+V on that page adds one from a friend.
+Your own themes are listed above the others, where you can edit, rename and delete them.
 
 Themes are files, `~/.config/nyxr/themes/NAME.toml`. You can also write one by
 hand. It only needs what it changes. Saved edits show up when you focus the

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.2
+
+- Settings are easier to read: more room, groups with headings, and larger text for what
+  you can choose. Buttons look like buttons, the chosen option is filled, and switches
+  look different from lists where you pick one.
+- Settings are sorted into "You" and "App". Sizes, icons and movement have a page of their
+  own, Interface, so the list of themes no longer hides them.
+- Search all settings with "Find a setting".
+- Clearer words, such as "Copy theme", "Push to talk" and "Switch theme with the system".
+- Server settings and other lists have the same rows. In a narrow window, buttons move
+  below the text or into a menu instead of covering it.
+
 ## 0.7.1
 
 - Clicking a theme saves it at once. Undo in Settings, Look brings back what you had when
