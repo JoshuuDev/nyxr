@@ -495,6 +495,10 @@ pub fn run(path: &str) {
                 });
                 println!("log watching {arg}: {}", what.unwrap_or("nothing".into()));
             }
+            "standing" => {
+                let said = a.sheet().map(|s| a.standing(s).words());
+                println!("log standing {arg}: {}", said.unwrap_or("no profile"));
+            }
             "tally" => println!("log tally {arg}: {}", a.poll_tally()),
             "slow" => println!("log slow {arg}: {:?}", a.slow_words(a.chan)),
             "text" => {

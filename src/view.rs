@@ -11,7 +11,7 @@ use crate::haul::Load;
 use crate::icons::{Caption, Sign};
 use crate::images::{ImgReq, Pic};
 use crate::keep::Keep;
-use crate::mark::Mark;
+use crate::mark::{Mark, Standing};
 use crate::model::*;
 use crate::net::At;
 use crate::system::{self, Tap};
@@ -76,7 +76,7 @@ pub(crate) enum Pk {
     Pic(ImgReq, i32),
     Avatar(Box<User>),
     /// Whether someone is here, on their picture, and the colour below it.
-    Here(Mark, Color),
+    Here(Standing, Color),
     /// A server's picture, its name and ID.
     Icon(Option<String>, String, Id),
     Label(String, Face, Color),
@@ -2592,7 +2592,7 @@ impl App {
                 }
                 Pk::Avatar(u) => self.avatar(cv, pr, u, guild),
                 Pk::Bend(col) => cv.bend(pr, self.px(7.0), self.px(2.0), *col),
-                Pk::Here(m, under) => self.mark_view(cv, pr, *m, *under),
+                Pk::Here(m, under) => self.standing_view(cv, pr, *m, *under),
                 Pk::Icon(url, name, id) => {
                     let rad = self.px(self.theme.shape.radius as f32);
                     self.icon(cv, pr, url.clone(), name, *id, rad)
@@ -4249,7 +4249,7 @@ impl App {
         };
         out.push(Part { r: ar, k: Pk::Avatar(Box::new(known.clone())), act });
         if !preview {
-            out.push(Part { r: ar, k: Pk::Here(self.mark_of(user), bg), act: None });
+            out.push(Part { r: ar, k: Pk::Here(self.standing(s), bg), act: None });
         }
 
         let mut y = ar.bottom() + self.px(10.0);
@@ -4271,6 +4271,16 @@ impl App {
         out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(under, Face::Small, c.muted), act: None });
         y += line;
         if !preview {
+            let here = self.standing(s);
+            if let Standing::Asked(Some(at)) = here {
+                self.minute = Some(self.minute.map_or(at, |t| t.min(at)));
+            }
+            out.push(Part {
+                r: Rect::new(ix, y, iw, line),
+                k: Pk::Label(here.words().into(), Face::Small, c.text),
+                act: None,
+            });
+            y += line;
             if let Some(status) = self.d.friend_status(user) {
                 let s = self.veil(&status).into_owned();
                 out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(s, Face::Ui, c.text), act: None });
