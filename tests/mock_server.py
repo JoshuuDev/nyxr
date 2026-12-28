@@ -174,7 +174,7 @@ if opt.layout:
         g["properties"]["banner"] = "skyline"
         g["roles"][0]["icon"] = "operator"
         for c in g["channels"]:
-            if c["name"] in ("off-topic", "Lounge"):
+            if c["name"] in ("off-topic", "Lounge", "news"):
                 c["permission_overwrites"] = [{"id": g["id"], "type": 0, "allow": "0", "deny": str(1 << (20 if c["type"] == 2 else 10))}]
 
 for c in [c for g in GUILDS for c in g["channels"] if c["type"] in (0, 5, 2)] + DMS:

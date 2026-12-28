@@ -624,3 +624,104 @@ fn a_long_channel_name_leaves_the_topic_clickable() {
     assert!(topic.w > 40);
     assert!(matches!(d.a.hit(topic.right() - 1, topic.h / 2).unwrap().act, Act::Topic));
 }
+
+#[test]
+fn private_signs_stay_in_the_icon_column_at_fractional_zoom() {
+    use crate::icons::Sign;
+    use crate::view::Layout;
+    let mut d = desk();
+    let mut ch = d.a.d.channels[&GENERAL].clone();
+    ch.permission_overwrites = vec![Overwrite { id: TEA, deny: 1 << 10, ..Default::default() }];
+    for layout in [Layout::Nyxr, Layout::Fluxer] {
+        d.a.act(Act::Layout(layout));
+        for scale in [1., 1.25, 1.5, 2.] {
+            d.a.resize(1200, 800, scale);
+            let metrics = d.a.metrics();
+            let slot = Rect::new(4, 4, d.a.px(metrics.icon), d.a.px(metrics.channel));
+            assert!(slot.w < d.a.px(metrics.step));
+            for (kind, sign) in [(0, Sign::LockedText), (2, Sign::LockedVoice), (5, Sign::LockedAnnouncement)] {
+                ch.kind = kind;
+                assert_eq!(d.a.channel_sign(&ch), Some(sign));
+                let mut pixels = vec![0; 96 * 96];
+                let mut cv = Canvas { buf: &mut pixels, w: 96, clip: Rect::new(0, 0, 96, 96) };
+                d.a.chan_mark(&mut cv, &ch, slot, 0xffff_ffff);
+                assert!(pixels.iter().any(|&v| v != 0));
+                for (i, &v) in pixels.iter().enumerate() {
+                    assert!(v == 0 || slot.contains(i as i32 % 96, i as i32 / 96));
+                }
+            }
+        }
+    }
+    d.a.cfg.icons = false;
+    assert!(d.a.channel_sign(&ch).is_none());
+}
+
+#[test]
+fn switching_servers_resets_an_unrelated_scroll_but_reveals_a_distant_channel() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().banner = Some("skyline".into());
+    for id in 300..340 {
+        d.a.d.channels.insert(id, Channel { id, guild_id: TEA, ..Default::default() });
+    }
+    d.open(QUARTZ, 990..1001);
+    d.a.side_scroll = 800.;
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    assert_eq!(d.a.side_scroll, 0.);
+    let list = d.a.area_side;
+    let top = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(GENERAL))).unwrap().r.y;
+    assert!(top > list.y + 100);
+    d.open(339, 990..1001);
+    d.paint();
+    let row = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(339))).unwrap().r;
+    assert_eq!(row.h, d.a.px(d.a.metrics().channel) - 1);
+    assert!(row.bottom() <= list.bottom());
+}
+
+#[test]
+fn desktop_reaction_button_wraps_and_disappears_during_a_timeout() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.resize(350, 600, 1.);
+    d.open(GENERAL, 1000..1001);
+    d.a.log().msgs[0].reactions = (1..=3)
+        .map(|count| Reaction { emoji: Emoji { name: count.to_string(), ..Default::default() }, count, me: false })
+        .collect();
+    d.paint();
+    let add = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Picker(Tab::Emoji, Some(1000)))).map(|h| h.r);
+    let r = add(&d).unwrap();
+    let last = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::React(1000, _))).unwrap().r;
+    assert!(r.y >= last.bottom());
+    assert_eq!(r.intersect(&d.a.area_msgs), r);
+    let bottom = d.a.area_msgs.bottom();
+    let guild = d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap();
+    guild.members.insert(ME, Mem { quiet: crate::now() + 600, ..Default::default() });
+    d.a.all();
+    d.paint();
+    assert!(add(&d).is_none());
+    assert!(d.a.area_ed.empty());
+    assert_eq!(d.a.area_msgs.bottom(), bottom);
+    assert!(d.a.hush.is_some());
+}
+
+#[test]
+fn desktop_long_messages_only_fold_at_the_safety_limit() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.open(GENERAL, 1000..1001);
+    for code in [false, true] {
+        for (lines, folded) in [(44, false), (160, true)] {
+            let body = "one line\n".repeat(lines);
+            d.a.log().msgs[0].content = if code { format!("```\n{body}```") } else { body };
+            d.a.lay.clear();
+            d.a.all();
+            d.paint();
+            let more = d.a.hits.iter().find(|h| matches!(h.act, Act::ShowMore(1000)));
+            assert_eq!(more.is_some(), folded, "code {code}, lines {lines}");
+            if let Some(hit) = more {
+                assert_eq!(hit.r.x, d.a.area_msgs.x + d.a.px(d.a.metrics().text));
+            }
+        }
+    }
+}

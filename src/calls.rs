@@ -1506,7 +1506,8 @@ impl App {
         let user = self.d.users.get(&v.user_id).cloned().unwrap_or(User { id: v.user_id, ..Default::default() });
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == v.channel_id);
         let talks = ours && self.voice.talking.contains(&v.user_id);
-        if self.hot(&r) {
+        let hot = self.hot(&r);
+        if hot {
             cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
         }
         let cy = r.y + r.h / 2;
@@ -1555,8 +1556,16 @@ impl App {
         }
         let name = self.d.user_name(v.user_id, v.guild_id);
         let x = av.right() + self.px(if self.fluxer() { 6. } else { 8. });
-        let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
-        let col = own.unwrap_or(if talks { c.bright } else { c.muted });
+        let col = if self.fluxer() {
+            if talks || hot {
+                c.bright
+            } else {
+                c.muted
+            }
+        } else {
+            let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
+            own.unwrap_or(if talks { c.bright } else { c.muted })
+        };
         self.txt(cv, &name, x, cy, right - x, if self.fluxer() { Face::Small } else { Face::Ui }, col);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });

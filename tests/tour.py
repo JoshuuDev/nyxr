@@ -17,6 +17,8 @@ EXPECT = {
                    r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
     "layout": [r'GET /banners/\d+/skyline\.webp .*"animated": "false"', r'GET /role-icons/\d+/operator\.webp ',
+               r'log where private text: off-topic', r'log where private voice: Lounge',
+               r'log where announcement: news', r'log where read only: news',
                r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
                r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses familiar-dark, shows familiar-dark',
                r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log where direct: Mira', r'log lists restored: \[232, 224\]'],
