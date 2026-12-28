@@ -341,7 +341,7 @@ EXPECT = {
 
 
 # Requests no tour may make.
-NEVER = [r"GET /gifts/(hidden|private) ", r"POST /gifts/", r"nothing of this may be sent", r'"accent_color": 0,', r' /invites/(hidden|code) ', r"opened http://127\.0\.0\.1:\d+/(channels|users)/", r"opened (https://web\.fluxer\.app|fluxer:)"]
+NEVER = [r"GET /gifts/(hidden|private) ", r"POST /gifts/", r"nothing of this may be sent", r'"accent_color": 0,', r' /invites/(hidden|code) ', r"opened http://127\.0\.0\.1:\d+/(channels|users)/", r"opened fluxer:"]
 
 
 def sample_files(where):

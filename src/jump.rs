@@ -233,6 +233,7 @@ mod tests {
         assert_eq!(at("/channels/@favorites/2/3"), chan(0, 2, 3));
         assert_eq!(at("/users/7"), Some(Target::User(7)));
         assert_eq!(parse("HTTPS://Fluxer.COM:443/channels/1/2", &h), chan(1, 2, 0));
+        assert_eq!(parse("https://web.fluxer.app/channels/1/2/3", &h), chan(1, 2, 3));
         assert_eq!(parse("fluxer://channels/1/2/3", &h), chan(1, 2, 3));
         assert_eq!(parse("fluxer://-/channels/@me/2", &h), chan(0, 2, 0));
         assert_eq!(parse("fluxer://users/7", &h), Some(Target::User(7)));
