@@ -64,6 +64,8 @@ shot sticker-star.png
 check star
 faces sticker
 key esc
+press Settings(Look
+wait 200
 press Settings(Interface
 wait 200
 press Flip(QuickReactions
