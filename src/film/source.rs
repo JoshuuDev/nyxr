@@ -1,6 +1,8 @@
 //! Seekable, bounded input. A thread loads ahead of the player, so that waiting for the
 //! server is neither seen nor heard. A server ignoring Range is read sequentially,
 //! restarting only if a backwards seek leaves what is kept.
+//! Some files have the sound far from the pictures it belongs to. Two parts of the file are
+//! kept for them, or each step from one to the other would wait for a new answer.
 use super::Shared;
 use crate::net::{spawn, Http};
 use std::collections::VecDeque;
@@ -18,7 +20,7 @@ const FEW: usize = 512 << 10;
 const MANY: usize = 16 << 20;
 const CHUNK: usize = 64 << 10;
 
-/// The part of the file that is in memory.
+/// One part of the file that is in memory.
 #[derive(Default)]
 struct Kept {
     bytes: VecDeque<u8>,
@@ -38,6 +40,10 @@ impl Kept {
     fn end(&self) -> usize {
         self.len.unwrap_or(LIMIT)
     }
+    fn reserve(&mut self) {
+        let most = self.end().min(AHEAD + BEHIND + CHUNK);
+        self.bytes.reserve_exact(most);
+    }
     /// Starts over at the player's place, or at the beginning if that is all the server can do.
     fn restart(&mut self) {
         self.start = if self.ranges { self.pos } else { 0 };
@@ -52,13 +58,21 @@ struct Line {
 }
 
 pub struct Source {
-    line: Arc<Line>,
+    /// One, and a second one once the player goes back and forth.
+    lines: Vec<Arc<Line>>,
+    /// The line used last.
+    now: usize,
+    pos: usize,
+    /// What a second line is opened with.
+    from: Option<(Arc<Http>, String)>,
     shared: Arc<Shared>,
 }
 impl Drop for Source {
     fn drop(&mut self) {
-        self.line.kept.lock().unwrap().stop = true;
-        self.line.wake.notify_all();
+        for line in &self.lines {
+            line.kept.lock().unwrap().stop = true;
+            line.wake.notify_all();
+        }
     }
 }
 
@@ -95,6 +109,10 @@ fn range(s: &str, at: usize, length: Option<usize>, most: usize) -> Result<(usiz
 }
 
 impl Loader {
+    fn new(http: Arc<Http>, url: String, line: Arc<Line>) -> Self {
+        Self { http, url, line, reader: None, at: 0, end: 0, size: FEW, requests: 0 }
+    }
+
     /// Says how long the file is, if the server does, and whether it can start anywhere.
     fn request(&mut self, at: usize) -> Result<(Option<usize>, bool), ()> {
         self.requests += 1;
@@ -196,22 +214,21 @@ impl Loader {
 impl Source {
     pub(super) fn fetch(http: Arc<Http>, url: String, shared: Arc<Shared>) -> Result<Self, ()> {
         let line = Arc::new(Line::default());
-        let mut l = Loader { http, url, line: line.clone(), reader: None, at: 0, end: 0, size: FEW, requests: 0 };
+        let mut l = Loader::new(http.clone(), url.clone(), line.clone());
         let (len, ranges) = l.request(0)?;
         {
             let mut k = line.kept.lock().unwrap();
             (k.len, k.ranges) = (len, ranges);
-            let most = k.end().min(AHEAD + BEHIND + CHUNK);
-            k.bytes.reserve_exact(most);
+            k.reserve();
         }
         spawn("film-load", move || l.run());
-        Ok(Self { line, shared })
+        Ok(Self { lines: vec![line], now: 0, pos: 0, from: Some((http, url)), shared })
     }
     /// A file that is in memory as a whole.
     pub fn whole(bytes: Vec<u8>) -> Self {
         let kept = Kept { len: Some(bytes.len()), bytes: bytes.into(), ..Kept::default() };
         let line = Line { kept: Mutex::new(kept), wake: Condvar::new() };
-        Self { line: Arc::new(line), shared: Arc::default() }
+        Self { lines: vec![Arc::new(line)], now: 0, pos: 0, from: None, shared: Arc::default() }
     }
     #[cfg(test)]
     pub fn test(bytes: &[u8]) -> Self {
@@ -227,43 +244,81 @@ impl Source {
         }
         Ok(())
     }
+    /// Finds the line that has the player's place or soon will, and tells it to go on from there.
+    fn place(&mut self) -> usize {
+        let pos = self.pos;
+        let mut best = None;
+        for (i, line) in self.lines.iter().enumerate() {
+            let k = line.kept.lock().unwrap();
+            // A short way ahead, what is on its way arrives sooner than a new answer.
+            if !k.ranges || (k.start..=k.next() + FEW).contains(&pos) {
+                // Both may have it. The one read closest to it keeps the other free for the other track.
+                let key = (pos >= k.next(), pos.abs_diff(k.pos), i);
+                best = Some(best.map_or(key, |b| key.min(b)));
+            }
+        }
+        let i = match best {
+            Some((_, _, i)) => i,
+            None if self.lines.len() < 2 => self.open(),
+            None => 1 - self.now,
+        };
+        let line = &self.lines[i];
+        let mut k = line.kept.lock().unwrap();
+        k.pos = pos;
+        if pos < k.start || k.ranges && pos > k.next() + FEW {
+            k.restart();
+            k.moved = true;
+        }
+        line.wake.notify_all();
+        self.now = i;
+        i
+    }
+    /// Loads a second part of the file, from the player's place on.
+    fn open(&mut self) -> usize {
+        let Some((http, url)) = self.from.clone() else { return 0 };
+        let len = self.lines[0].kept.lock().unwrap().len;
+        let mut k = Kept { start: self.pos, pos: self.pos, len, ranges: true, ..Kept::default() };
+        k.reserve();
+        let line = Arc::new(Line { kept: Mutex::new(k), wake: Condvar::new() });
+        let l = Loader::new(http, url, line.clone());
+        spawn("film-load", move || l.run());
+        self.lines.push(line);
+        self.lines.len() - 1
+    }
     pub fn read(&mut self, b: &mut [u8]) -> Result<usize, ()> {
-        let mut k = self.line.kept.lock().unwrap();
         loop {
             if self.shared.state.lock().unwrap().stop {
                 return Err(());
             }
-            if k.pos >= k.end() {
+            if self.pos >= self.lines[0].kept.lock().unwrap().end() {
                 return Ok(0);
             }
-            if (k.start..k.next()).contains(&k.pos) {
-                let at = k.pos - k.start;
+            let i = self.place();
+            let line = &self.lines[i];
+            let mut k = line.kept.lock().unwrap();
+            if (k.start..k.next()).contains(&self.pos) {
+                let at = self.pos - k.start;
                 let (front, back) = k.bytes.as_slices();
                 let from = front.get(at..).filter(|f| !f.is_empty()).unwrap_or_else(|| &back[at - front.len()..]);
                 let n = b.len().min(from.len());
                 b[..n].copy_from_slice(&from[..n]);
-                k.pos += n;
-                self.line.wake.notify_all();
+                self.pos += n;
+                k.pos = self.pos;
+                line.wake.notify_all();
                 return Ok(n);
             }
             if k.failed {
                 return Err(());
             }
-            // A short way ahead, what is on its way arrives sooner than a new answer.
-            if k.pos < k.start || k.ranges && k.pos > k.next() + FEW {
-                k.restart();
-                k.moved = true;
-            }
-            self.line.wake.notify_all();
             // Closing the movie doesn't wake this.
-            k = self.line.wake.wait_timeout(k, Duration::from_millis(100)).unwrap().0;
+            drop(line.wake.wait_timeout(k, Duration::from_millis(100)).unwrap());
         }
     }
     pub fn seek(&mut self, n: i64, how: i32) -> Result<i64, ()> {
-        let mut k = self.line.kept.lock().unwrap();
+        let k = self.lines[0].kept.lock().unwrap();
         let base = match how {
             0 => 0,
-            1 => k.pos as i64,
+            1 => self.pos as i64,
             2 => k.len.ok_or(())? as i64,
             65536 => return Ok(k.len.ok_or(())? as i64),
             _ => return Err(()),
@@ -272,7 +327,8 @@ impl Source {
         if !(0..=k.end() as i64).contains(&pos) {
             return Err(());
         }
-        k.pos = pos as usize;
+        drop(k);
+        self.pos = pos as usize;
         Ok(pos)
     }
 }
@@ -301,32 +357,40 @@ mod tests {
     /// With `hangs`, every other answer ends halfway.
     fn serve(body: Vec<u8>, ranges: bool, hangs: bool) -> (Source, Asked) {
         use std::io::Write;
+        let body = Arc::new(body);
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let host = format!("http://{}", l.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let log = seen.clone();
         std::thread::spawn(move || {
             for mut s in l.incoming().flatten() {
-                let (mut request, mut b) = (vec![], [0; 1024]);
-                while !request.ends_with(b"\r\n\r\n") {
-                    let n = s.read(&mut b).unwrap();
-                    request.extend(&b[..n]);
-                }
-                let request = String::from_utf8(request).unwrap().to_lowercase();
-                let asked = request.split_once("range: bytes=").unwrap().1.lines().next().unwrap();
-                let (lo, hi) = asked.split_once('-').unwrap();
-                let (lo, hi) = (number(lo).unwrap(), number(hi).unwrap() + 1);
-                let count = log.lock().unwrap().len();
-                log.lock().unwrap().push((lo, hi - lo));
-                let (lo, hi) = if ranges { (lo, hi.min(body.len())) } else { (0, body.len()) };
-                let head = if ranges {
-                    format!("206 Partial Content\r\nContent-Range: bytes {lo}-{}/{}", hi - 1, body.len())
-                } else {
-                    "200 OK".into()
-                };
-                let _ = write!(s, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", hi - lo);
-                let end = if hangs && count % 2 == 0 { lo + (hi - lo) / 2 } else { hi };
-                let _ = s.write_all(&body[lo..end]);
+                let (body, log) = (body.clone(), log.clone());
+                // One that isn't read to its end must not keep the next one waiting.
+                std::thread::spawn(move || {
+                    let (mut request, mut b) = (vec![], [0; 1024]);
+                    while !request.ends_with(b"\r\n\r\n") {
+                        let n = s.read(&mut b).unwrap();
+                        request.extend(&b[..n]);
+                    }
+                    let request = String::from_utf8(request).unwrap().to_lowercase();
+                    let asked = request.split_once("range: bytes=").unwrap().1.lines().next().unwrap();
+                    let (lo, hi) = asked.split_once('-').unwrap();
+                    let (lo, hi) = (number(lo).unwrap(), number(hi).unwrap() + 1);
+                    let count = {
+                        let mut log = log.lock().unwrap();
+                        log.push((lo, hi - lo));
+                        log.len() - 1
+                    };
+                    let (lo, hi) = if ranges { (lo, hi.min(body.len())) } else { (0, body.len()) };
+                    let head = if ranges {
+                        format!("206 Partial Content\r\nContent-Range: bytes {lo}-{}/{}", hi - 1, body.len())
+                    } else {
+                        "200 OK".into()
+                    };
+                    let _ = write!(s, "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", hi - lo);
+                    let end = if hangs && count % 2 == 0 { lo + (hi - lo) / 2 } else { hi };
+                    let _ = s.write_all(&body[lo..end]);
+                });
             }
         });
         let url = format!("{host}/film");
@@ -357,7 +421,7 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 4);
         // A slow player leaves all of it in memory, because nothing more is loaded.
         {
-            let mut k = s.line.kept.lock().unwrap();
+            let mut k = s.lines[0].kept.lock().unwrap();
             let old = near - k.start;
             k.bytes.drain(..old);
             k.start = near;
@@ -372,7 +436,8 @@ mod tests {
         let (mut s, _) = serve(body, true, false);
         for at in [0, 12 << 20] {
             part(&mut s, at, 2 << 20);
-            let full = || s.line.kept.lock().unwrap().next() >= at + (2 << 20) + AHEAD;
+            let i = s.place();
+            let full = || s.lines[i].kept.lock().unwrap().next() >= at + (2 << 20) + AHEAD;
             for _ in 0..500 {
                 if full() {
                     break;
@@ -380,7 +445,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert!(full(), "it loads ahead");
-            let k = s.line.kept.lock().unwrap();
+            let k = s.lines[i].kept.lock().unwrap();
             assert!(k.bytes.len() <= AHEAD + BEHIND + CHUNK && k.bytes.capacity() <= AHEAD + BEHIND + CHUNK);
         }
     }
@@ -393,13 +458,31 @@ mod tests {
             let at = i * 100_000;
             part(&mut s, at, 100_000);
             for _ in 0..500 {
-                if s.line.kept.lock().unwrap().next() >= at + 100_000 + AHEAD {
+                if s.lines[0].kept.lock().unwrap().next() >= at + 100_000 + AHEAD {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let room = s.line.kept.lock().unwrap().bytes.capacity();
+            let room = s.lines[0].kept.lock().unwrap().bytes.capacity();
             assert!(room <= AHEAD + BEHIND + CHUNK, "{room} after {i}");
+        }
+    }
+
+    #[test]
+    fn sound_far_from_its_pictures_needs_no_new_requests() {
+        let body: Vec<u8> = (0..24 << 20).map(|i: usize| (i * 7 + i / 251) as u8).collect();
+        // Out of reach of each other from the start, or only later on.
+        for apart in [12 << 20, 300 << 10] {
+            let (mut s, seen) = serve(body.clone(), true, false);
+            for i in 0..100 {
+                let (sound, picture) = (i * 400, apart + i * 100_000);
+                assert!(part(&mut s, sound, 400) == body[sound..][..400]);
+                assert!(part(&mut s, picture, 100_000) == body[picture..][..100_000]);
+            }
+            // Only a jump asks for few bytes, the rest is reading on.
+            let jumps = seen.lock().unwrap().iter().filter(|r| r.1 == FEW).count();
+            assert!(jumps <= 3, "{jumps} jumps at {apart}");
+            assert_eq!(s.lines.len(), 2);
         }
     }
 
@@ -425,7 +508,7 @@ mod tests {
     #[test]
     fn closing_a_movie_ends_a_wait() {
         let mut s = Source::test(b"abc");
-        s.line.kept.lock().unwrap().len = Some(9);
+        s.lines[0].kept.lock().unwrap().len = Some(9);
         s.seek(5, 0).unwrap();
         s.shared.state.lock().unwrap().stop = true;
         assert!(s.read(&mut [0; 2]).is_err());
