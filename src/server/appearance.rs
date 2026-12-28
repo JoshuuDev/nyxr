@@ -86,13 +86,14 @@ impl App {
         };
         let patch = |body| req("PATCH", format!("/guilds/{id}"), body, "");
         let rename = ask("Rename server".into(), &g.name, "Server name", "name", patch(json!({})));
-        let mut rows = vec![Line { text: g.name.clone(), acts: vec![("Rename", rename)], ..Default::default() }];
+        let name = Line { text: "Name".into(), now: g.name.clone(), ..Default::default() };
+        let mut rows = vec![Line { acts: vec![("Rename", rename)], ..name }];
         for kind in ALL.into_iter().filter(|k| k.offered(o)) {
             let (title, key, _) = kind.parts();
             let mut acts = vec![("Choose picture", Act::ServerArt(kind))];
             if !kind.hash(o).is_empty() {
                 let question = format!("Remove the {} from {}?", title.to_lowercase(), g.name);
-                acts.push(("Remove", sure(question, patch(json!({key:null})))));
+                acts.insert(0, ("Remove", sure(question, patch(json!({key:null})))));
             }
             rows.push(Line { text: title.into(), acts, ..Default::default() });
         }

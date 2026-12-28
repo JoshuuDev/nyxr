@@ -217,7 +217,7 @@ impl App {
             v.push(head("The server's own invite link"));
             let path = format!("/guilds/{g}/vanity-url");
             let link = format!("{}/{}", self.net.http.invite, o.vanity);
-            let (text, some) = match o.vanity.as_str() {
+            let (now, some) = match o.vanity.as_str() {
                 "" => ("None".to_string(), false),
                 _ if self.cfg.streamer => ("Hidden invite".to_string(), false),
                 _ => (link.clone(), true),
@@ -234,7 +234,7 @@ impl App {
                 let name = self.d.guild(g).map_or("", |guild| guild.name.as_str());
                 acts.push(("Remove", sure(format!("Remove the invite link for {name}?"), r)));
             }
-            v.push(Line { text, acts, ..Default::default() });
+            v.push(Line { text: "Link".into(), now, acts, ..Default::default() });
         }
         let mut top =
             vec![("Appearance", Act::Admin(g, Page::Appearance)), ("Advanced", Act::Admin(g, Page::Advanced))];

@@ -70,16 +70,10 @@ impl App {
         self.say("Copied the address. Anyone who has it can post here.");
     }
 
-    /// Asks which picture to use, or offers to drop the one there is.
+    /// Asks which picture to use, from the page or from a menu over it.
     pub fn hook_picture(&mut self, id: Id, choose: bool) {
-        let Some(hook) = self.hooks().iter().find(|w| w.id == id) else { return };
-        if !hook.avatar.is_empty() && !choose {
-            let drop = req("PATCH", format!("/webhooks/{id}"), json!({"avatar": null}), "");
-            let items = vec![
-                ("Choose a picture".into(), Act::HookPicture(id, true)),
-                ("Remove the picture".into(), sure(format!("Remove the picture from {}?", hook.name), drop)),
-            ];
-            return self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
+        if !self.hooks().iter().any(|w| w.id == id) {
+            return;
         }
         if choose {
             self.popup = self.under.take().map(|p| *p);
@@ -140,9 +134,18 @@ impl App {
                 } else if self.d.can_in(w.channel_id, WEBHOOKS) {
                     let rename = req("PATCH", path.clone(), json!({}), "");
                     let title = format!("Rename {}", w.name);
-                    let del = req("DELETE", path, Value::Null, "");
+                    let del = req("DELETE", path.clone(), Value::Null, "");
                     acts.push(("Rename", ask(title, &w.name, "Webhook name", "name", rename)));
-                    acts.push(("Picture", Act::HookPicture(w.id, false)));
+                    let picture = if w.avatar.is_empty() {
+                        Act::HookPicture(w.id, false)
+                    } else {
+                        let drop = req("PATCH", path.clone(), json!({"avatar": null}), "");
+                        Act::More(vec![
+                            ("Choose a picture".into(), Act::HookPicture(w.id, true)),
+                            ("Remove the picture".into(), sure(format!("Remove the picture from {}?", w.name), drop)),
+                        ])
+                    };
+                    acts.push(("Picture", picture));
                     acts.push(("Move", Act::Admin(g, Page::HookTo(w.id, chan))));
                     acts.push(("Delete", sure(format!("Delete the webhook {}", w.name), del)));
                 }

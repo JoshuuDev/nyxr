@@ -30,12 +30,12 @@ key enter
 wait 600
 press HookPicture(
 wait 700
-press HookPicture(
+press More(*Choose a picture
 wait 100
 shot hook-picture.png
 press Sure("Remove the picture from Trail notes?
 key esc
-press HookPicture(
+press More(*Choose a picture
 press Sure("Remove the picture from Trail notes?
 press Do(*avatar
 wait 600
