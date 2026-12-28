@@ -610,3 +610,17 @@ fn large_reply_text_has_its_own_line_and_click_target() {
         d.a.hits.iter().find(|h| matches!(h.act, Act::Profile(MIRA)) && h.r.x >= d.a.area_msgs.x + 64).unwrap().r;
     assert!(preview.h >= 40 && preview.bottom() <= author.y, "{preview:?} {author:?}");
 }
+
+#[test]
+fn a_long_channel_name_leaves_the_topic_clickable() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let ch = d.a.d.channels.get_mut(&GENERAL).unwrap();
+    ch.name = "long-channel-name".repeat(12);
+    ch.topic = "Guidelines and links".into();
+    d.a.resize(600, 500, 1.);
+    d.paint();
+    let topic = d.a.hits.iter().find(|h| matches!(h.act, Act::Topic)).unwrap().r;
+    assert!(topic.w > 40);
+    assert!(matches!(d.a.hit(topic.right() - 1, topic.h / 2).unwrap().act, Act::Topic));
+}

@@ -1671,12 +1671,15 @@ impl App {
             let w = self.px(if flux { 24. } else { m.icon });
             self.chan_mark(cv, &ch, Rect::new(x, 0, w, hh), c.muted);
             x += if flux { w + self.px(12.) } else { self.px(m.step) };
-            self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
+            // A long name must leave a way to open the full topic.
+            let room = right - x;
+            let reserved = if !flux && !topic.is_empty() && room >= self.px(148.) { self.px(76.) } else { 0 };
+            self.txt(cv, &name, x, hh / 2, room - reserved, Face::Name, c.bright)
         } else {
             self.marked(cv, ch.mark(), &name, Rect::new(x, 0, right - x, hh), c.bright)
         };
-        let tx = x + nw + self.px(16.0);
-        if !topic.is_empty() && right - tx > self.px(40.0) {
+        let tx = x + nw + self.px(if flux { 16. } else { 12. });
+        if !topic.is_empty() && right - tx > self.px(if flux { 40. } else { 32. }) {
             let r = Rect::new(tx, 0, right - tx, hh);
             self.txt(cv, &topic, tx, hh / 2, r.w, Face::Small, if self.hot(&r) { c.bright } else { c.muted });
             tool_hits.push(Hit { r, act: Act::Topic, alt: Some(Act::ChanMenu(ch.id)) });
