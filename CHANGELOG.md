@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.0
+
+**New**
+
+- A second layout, close to Fluxer's own app: wider lists, round servers, a search field
+  above the chat, and your controls below both lists. Choose it in Settings, Look. Two
+  matching themes, Familiar dark and Familiar light, come with it. nyxr's own layout
+  stays the default.
+- Choose the fonts for the interface, for names and for code in Settings, Chat. The list
+  can be searched and shows each font in its own letters. Your choice stays when you
+  change themes.
+- Sign in to a self-hosted Fluxer server and switch between servers without signing in
+  again. Each server keeps its own settings, drafts and recent searches. If you had set
+  another server by hand before, sign in to it once more.
+
+If you go back to an older version, you have to sign in again.
+
 ## 0.6.0
 
 **Moderation, search and writing**, mostly by JoshuuDev
