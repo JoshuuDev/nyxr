@@ -165,8 +165,12 @@ fn short_settings_keep_the_pages_and_their_contents_in_reach() {
         d.a.open_settings(crate::me::Page::Look);
         d.paint();
         on_screen(&d);
-        assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Make(crate::maker::Do::New))));
-        if let Some(menu) = d.a.hits.iter().find(|h| matches!(h.act, Act::More(_))) {
+        // What doesn't fit is in a menu.
+        let holds = |a: &Act, f: fn(&Act) -> bool| matches!(a, Act::More(v) if v.iter().any(|(_, a)| f(a)));
+        let new = |a: &Act| matches!(a, Act::Make(crate::maker::Do::New));
+        assert!(d.a.hits.iter().any(|h| new(&h.act) || holds(&h.act, new)));
+        let status = |a: &Act| matches!(a, Act::Settings(crate::me::Page::Status));
+        if let Some(menu) = d.a.hits.iter().find(|h| holds(&h.act, status)) {
             d.a.act(menu.act.clone());
             d.paint();
             on_screen(&d);
