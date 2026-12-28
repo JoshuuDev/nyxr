@@ -7,7 +7,7 @@ settings. A tour fails if the client crashes, a partial repaint differs from a
 full one, a request is wrong or missing, or the session reaches the media host.
 `--only screens --out docs` makes the pictures in the README.
 """
-import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, concurrent.futures, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
@@ -164,8 +164,13 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
+    "accounts": [r'log account first: accounts/\S+/1000, \S+ of \[".* on 127.0.0.1:\d+"\]', r'log account second: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]',
+                 r'log composer second: ""', r'log account back: accounts/\S+/1000, (?!dice)', r'log composer back: "draft of the first"', r'log composer again: "draft of Dice"', r'WS 4 .*"channel_id": "\d+"', r'WS 4 .*"channel_id": null', r'log account after-call: accounts/\S+/1000, dice',
+                 r'log account expired: .*"Dice on 127.0.0.1:\d+ \(sign in again\)"', r'log session expired: gone', r'log account other: accounts/\S+/1000, (?!dice)', r'log session other: there',
+                 r'log account renewed: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]', r'log account left: accounts/\S+/1000, (?!dice)\S+ of \["[^"]*"\]', r'log session left: there',
+                 r'log account restarted: accounts/\S+/1000, (?!dice)', r'log composer restarted: "draft of the first"'],
     "leaving": [r'POST /auth/logout ', r'log session before: there, pictures there, goes on', r'log session unheard: gone, pictures gone, goes on',
-                r'log session after: gone, pictures gone, ends'],
+                r'log session after: gone, pictures gone, goes on'],
     "search-tools": [r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "asc"', r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "desc"',
                      r'POST /search/messages .*"sort_by": "relevance".*"sort_order": "desc"', r'POST /search/messages .*"author_id": \["1000"\].*"channel_ids": \["\d+"\]', r'log where opened: general'],
     "tabs": [r'log where second: off-topic', r'log where first: general', r'log where reverse: off-topic', r'log where reordered: welcome',
@@ -454,7 +459,8 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem != "first-look":
             (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
         def session(url):
-            return conf / "servers" / hashlib.sha256(url.encode()).hexdigest() / "session"
+            # User 1000, as on every fake server.
+            return conf / "accounts" / (url.removeprefix("http://").replace(":", "+") + "+http") / "1000" / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
         if tour.stem == "first-look":
@@ -483,27 +489,28 @@ def run(tour, binary, out, verbose=False, server_args=()):
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
             server.stdout.readline()
-            if tour.stem == "servers":
+            if tour.stem in ("servers", "accounts"):
                 second = f"http://127.0.0.1:{free_port()}"
-                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1],
-                                          "--instance", "second"], stdout=subprocess.PIPE, text=True)
+                kind = ["--instance", "second"] if tour.stem == "servers" else ["--token", "dice-token", "--name", "Dice"]
+                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1], *kind],
+                                         stdout=subprocess.PIPE, text=True)
                 other.stdout.readline()
                 steps = tour.read_text().replace("$first", base).replace("$second", second)
-                tour = pathlib.Path(d, "servers.txt")
+                tour = pathlib.Path(d, tour.name)
                 tour.write_text(steps)
             time.sleep(.2)
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
-            if other:
-                log2 = json.load(urllib.request.urlopen(second + "/log"))
-                for url, requests in [(base, log), (second, log2)]:
+            others = json.load(urllib.request.urlopen(second + "/log")) if other else []
+            if tour.stem == "servers":
+                for url, requests, token in [(base, log, "mock-token"), (second, others, "other-token")]:
                     if sum(x[:2] == ["POST", "/auth/handoff/initiate"] for x in requests) != 1:
                         bad.append("expected exactly one sign-in per server")
-                    if not session(url).is_file() or json.loads(session(url).read_text())["origin"] != url:
+                    if not session(url).is_file() or session(url).read_text() != token:
                         bad.append("missing or misplaced session")
                 if sum(x[:2] == ["WS", 2] for x in log) != 3:
                     bad.append("the original session did not resume")
-                log += log2
+                log += others
         except subprocess.TimeoutExpired:
             return tour.stem, ["took longer than 90 seconds"], time.monotonic() - t0
         finally:
@@ -528,6 +535,24 @@ def run(tour, binary, out, verbose=False, server_args=()):
             bad += mock_network.check(log, p.stdout)
         elif tour.stem != "leaving" and not session(base).exists():
             bad.append("the session was not saved")
+        if tour.stem == "accounts":
+            for name, l, signed_in in (("first", log, 1), ("second", others, 2)):
+                if any("Foreign" in x for x in l if isinstance(x, str)) or ["WS", 2, "identify"] not in l:
+                    bad.append(f"the {name} server got the session of the other")
+                if sum(isinstance(x, list) and x[1] == "/auth/handoff/initiate" for x in l if len(x) > 1) != signed_in:
+                    bad.append(f"expected {signed_in} sign-ins at the {name} server")
+                if any("LEAKED" in x for x in l if isinstance(x, str)):
+                    bad.append("a session went to the media host")
+            if any("draft of" in json.dumps(l) for l in (log, others)):
+                bad.append("a draft was sent")
+            if sum(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in log) or not any(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in others):
+                bad.append("the wrong account was signed out")
+            if len(list(conf.glob("accounts/*/*/session"))) != 1 or list(conf.glob("session*")):
+                bad.append("a session was left behind")
+            if any(t in p.stdout + p.stderr + (conf / "accounts.toml").read_text() + (conf / "config.toml").read_text() for t in ("mock-token", "dice-token")):
+                bad.append("a session was printed or kept in the settings")
+            if os.name == "posix":
+                bad += [f"others can read {f.name}" for f in [conf / "accounts.toml", *conf.glob("accounts/**/*")] if f.stat().st_mode & 0o77]
     if p.returncode:
         bad.append(f"exit {p.returncode}: {p.stderr.strip()[-600:]}")
     bad += [x for x in p.stderr.splitlines() if "skipped an event" in x]
@@ -539,7 +564,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append(f"only {len(checks)} checks ran")
     bad += [f"{name}: {n} stale pixels" for name, n in checks if n != "0"]
     bad += [x for x in log if isinstance(x, str)]
-    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list)]
+    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list) and len(x) > 2]
     sent += re.findall("^(?:copied |opened |log ).*", p.stdout, re.M)
     bad += [f"no request like {e}" for e in EXPECT.get(tour.stem, []) if not any(re.search(e, s) for s in sent)]
     bad += [f"must not be sent: {s}" for s in sent if any(re.search(n, s) for n in NEVER)]

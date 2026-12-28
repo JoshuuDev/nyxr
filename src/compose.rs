@@ -109,14 +109,6 @@ pub struct Pending {
     pub error: Option<String>,
 }
 
-fn path(origin: &str) -> std::path::PathBuf {
-    crate::instance::config(origin).join("drafts")
-}
-
-pub fn forget_saved(origin: &str) {
-    let _ = std::fs::remove_file(path(origin));
-}
-
 /// Both POST and PATCH return the saved message. A broken response proves
 /// nothing about delivery. Keep the nonce in case the person tries again.
 pub(crate) fn receipt(data: Vec<u8>) -> Result<Box<Message>, String> {
@@ -191,7 +183,7 @@ impl App {
         if std::mem::replace(&mut self.drafts_read, true) {
             return;
         }
-        let Ok(text) = std::fs::read_to_string(path(&self.net.http.origin)) else { return };
+        let Ok(text) = std::fs::read_to_string(self.cfg.accounts.home().join("drafts")) else { return };
         let saved: Saved = serde_json::from_str(&text).unwrap_or_default();
         if saved.user != self.d.me.id {
             return;
@@ -234,7 +226,7 @@ impl App {
         let ordered: std::collections::BTreeMap<_, _> = drafts.into_iter().collect();
         let text = json!({"user": self.d.me.id, "drafts": ordered}).to_string();
         if text != self.drafts_written {
-            if crate::instance::write(&path(&self.net.http.origin), text.as_bytes()).is_err() {
+            if crate::instance::write(&self.cfg.accounts.home().join("drafts"), text.as_bytes()).is_err() {
                 return false;
             }
             self.drafts_written = text;
@@ -242,12 +234,12 @@ impl App {
         true
     }
 
+    // ---- slow mode ----
+
     /// Whether there is more text than the message box shows at once.
     pub fn box_scrolls(&self) -> bool {
         self.area_ed.h > self.area_box.h
     }
-
-    // ---- slow mode ----
 
     /// Seconds until this person may write there again.
     pub fn slow_left(&self, chan: Id) -> u64 {

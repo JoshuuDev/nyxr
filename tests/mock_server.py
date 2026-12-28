@@ -8,7 +8,8 @@ Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
 "!film" brings a film from another site, and a page with one, "!stir" has people
-come, leave and be banned, "!crowd" has strangers come and leave.
+come, leave and be banned, "!expire" ends the session, "!crowd" has strangers come and leave, "!everyone" lets
+everyone write in a channel.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -28,12 +29,16 @@ ap.add_argument("--faults", action="store_true", help="drop connections and inte
 ap.add_argument("--speed", action="store_true", help="large server for tests/speed.py")
 ap.add_argument("--lose", action="store_true", help="drop the first question about members, as Fluxer does under load")
 ap.add_argument("--voice", metavar="URL KEY SECRET", nargs=3, help="a real LiveKit server for calls")
+ap.add_argument("--token", help="the session this server gives and takes")
+ap.add_argument("--name", help="what you are called here")
 opt = ap.parse_args()
 BASE = f"http://127.0.0.1:{opt.port}"
-SESSION = "other-token" if opt.instance == "second" else "mock-token"
+opt.token = opt.token or ("other-token" if opt.instance == "second" else "mock-token")
 rnd = random.Random(4)
 lock = threading.RLock()
 EPOCH = 1420070400000
+# Sessions that this server gave and that are over.
+ENDED = []
 _n = 0
 
 
@@ -62,6 +67,8 @@ USERS[4]["bot"] = True
 USERS[3]["avatar"] = "a_3"
 ME = USERS[0]
 ME["nsfw_allowed"] = True
+if opt.name:
+    ME.update(username=opt.name.lower(), global_name=opt.name)
 MINE = {"hidden_profile_badges": ["custom:99", "partner"], "bio": "Night shift at the relay.", "pronouns": None, "accent_color": 0x9cbfae, "banner": None, "traits": ["premium"]}
 # The own profile in single servers.
 THERE = {}
@@ -830,7 +837,7 @@ class H(BaseHTTPRequestHandler):
                 h = max(1, h * int(q["width"]) // w); w = int(q["width"])
             return self.out(picture(path, w, h, q.get("animated") == "true"), kind="image/webp")
         path = path[7:]
-        if self.headers.get("Authorization") not in (None, SESSION):
+        if self.headers.get("Authorization") not in (None, opt.token, *ENDED):
             LOG.append("Foreign session at API")
         if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels,view_channel_members_permission":
             LOG.append("NO THREADS HEADER " + path)
@@ -874,8 +881,8 @@ class H(BaseHTTPRequestHandler):
         if path.startswith("/auth/handoff/"):
             if opt.first and (status := next(first_codes, None)):
                 return self.out({"status": status})
-            return self.out({"status": "completed", "token": SESSION})
-        if self.headers.get("Authorization") != SESSION:
+            return self.out({"status": "completed", "token": opt.token})
+        if self.headers.get("Authorization") != opt.token:
             return self.out({"message": "Unauthorized"}, 401)
         if m := re.fullmatch(r"/reports/flows/(message|user|guild)(/submissions)?", path):
             if method == "POST" and m[2]:
@@ -1080,6 +1087,15 @@ class H(BaseHTTPRequestHandler):
                     noted(g, 72, spam["id"], by=USERS[1], options={"channel_id": m[1]})
                 threading.Timer(.2, lambda: self.post(spam)).start()
                 threading.Timer(.6, erase).start()
+            if text == "!expire":
+                ENDED.append(opt.token)
+                opt.token += "-again"
+                for s in list(SOCKS.values()):
+                    with s.wl:
+                        s.wfile.write(b"\x88\x02" + struct.pack(">H", 4004))
+                    s.close()
+                SOCKS.clear()
+                return self.out({"code": "UNAUTHORIZED"}, 401)
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
             if text == "!everyone":
@@ -1318,7 +1334,7 @@ class H(BaseHTTPRequestHandler):
             return self.out(b"", 204)
         if path == "/auth/logout":
             # The first time it takes too long. The account can't be signed in to again then.
-            if ME.get("claimed", True):
+            if ME.get("claimed", True) and not opt.name:
                 ME["claimed"] = False
                 time.sleep(7)
             return self.out(b"", 204)
@@ -1765,8 +1781,9 @@ class H(BaseHTTPRequestHandler):
             SOCKS.pop(id(self), None)
 
     def op(self, f):
-        if f["op"] in (2, 6) and f["d"].get("token") != SESSION:
-            LOG.append("Foreign session at gateway")
+        if f["op"] in (2, 6) and f["d"].get("token") != opt.token:
+            if f["d"].get("token") not in ENDED:
+                LOG.append("Foreign session at gateway")
             return self.close()
         LOG.append(["WS", f["op"], "identify" if f["op"] in (2, 6) else f["d"]])
         if f["op"] == 1:

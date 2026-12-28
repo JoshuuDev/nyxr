@@ -2,6 +2,20 @@
 
 ## Not released
 
+**Several accounts**
+
+- Right-click your name at the bottom left and choose "Switch account" to change to another
+  account or add one, also on another server. nyxr stays open and doesn't ask you to sign in
+  again.
+- Every account has its own session, drafts, recent searches, tabs and open channels. Only
+  the one in use is connected, so the others send no notifications.
+- When a session ends, only that account has to sign in again. Signing out goes on with
+  another account, or with the sign-in screen, instead of closing nyxr.
+- nyxr asks first if switching would end a call or lose something that isn't sent yet.
+- "Switch server" goes on with the account you have there. To add a second one on the same
+  server, use "Add account".
+- The login you have now is kept.
+
 **Calls and moderation**
 
 - Someone who is in a voice channel with several devices has one row there, with how many

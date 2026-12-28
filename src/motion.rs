@@ -128,6 +128,12 @@ impl Motion {
         self.panel = Rect::default();
     }
 
+    /// What is known about the screen and the person's wishes, for another account.
+    pub fn like(&self) -> Motion {
+        let (reduced, pending, test, paced, step) = (self.reduced, self.pending, self.test, self.paced, self.step);
+        Motion { reduced, pending, test, paced, step, ..Default::default() }
+    }
+
     /// A window can move between screens without being resized.
     pub fn refresh(&mut self, rate: Option<u32>) {
         if let Some(hz) = rate.filter(|hz| (30_000..=1_000_000).contains(hz)) {

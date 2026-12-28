@@ -562,6 +562,10 @@ impl App {
             let bw = self.px(220.0).min(w);
             let line = self.px(36.0).min(h / 4);
             self.button(cv, Rect::new((w - bw) / 2, h / 2 + line, bw, line), "Change server", Act::ChangeServer, false);
+            // Nobody should be stuck with a server that is gone.
+            if self.offline.is_some() || self.screen == Screen::Incompatible {
+                self.others_view(cv, Rect::new((w - bw) / 2, h / 2 + 2 * line + self.px(8.0), bw, line));
+            }
         }
         self.popup_moves();
         if self.popup.is_some() {
@@ -646,7 +650,7 @@ impl App {
         }
         r.y += line + line / 5;
         self.button(cv, r, "Use fluxer.com", Act::HomeServer, false);
-        if self.cfg.instance != crate::instance::HOME {
+        if self.back.is_some() || self.cfg.instance != crate::instance::HOME {
             r.y += line;
             self.button(cv, r, "Back", Act::BackServer, false);
         }
@@ -695,6 +699,8 @@ impl App {
         }
         r.y += line + line / 5;
         self.button(cv, btn(r), "Change server", Act::ChangeServer, false);
+        r.y += line + self.px(8.0);
+        self.others_view(cv, btn(r));
     }
 
     /// The call panel and the user strip share the same left edge.

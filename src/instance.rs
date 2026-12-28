@@ -1,5 +1,6 @@
 //! An instance is the origin the person chose, never a name from discovery.
 
+use crate::accounts::{Accounts, Do, Key, Next};
 use crate::app::{Act, App, Config, KeyIn, Screen, K};
 use crate::net::{Http, Net, Tx};
 use ring::digest::{digest, SHA256};
@@ -108,8 +109,9 @@ pub fn dir(root: PathBuf, origin: &str) -> PathBuf {
     }
 }
 
-pub fn config(origin: &str) -> PathBuf {
-    dir(crate::config_dir(), origin)
+/// Tells servers apart in notifications.
+pub fn mark(origin: &str) -> u128 {
+    u128::from_be_bytes(digest(&SHA256, origin.as_bytes()).as_ref()[..16].try_into().unwrap())
 }
 
 pub fn pictures(origin: &str) -> PathBuf {
@@ -124,7 +126,7 @@ pub fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut file = crate::os::private_file(&tmp)?;
     let saved = (|| {
         file.write_all(data)?;
-        if path.file_name().is_some_and(|s| s == "session" || s == "places.toml") {
+        if path.file_name().is_some_and(|s| s == "session" || s == "places.toml" || s == "accounts.toml") {
             file.sync_all()?;
         }
         drop(file);
@@ -136,41 +138,22 @@ pub fn write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     saved
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 struct Session<'a> {
     origin: &'a str,
     token: &'a str,
 }
 
-impl Http {
-    pub fn session_path(&self) -> PathBuf {
-        config(&self.origin).join("session")
+/// The session that a version without accounts left for a server.
+pub fn saved(path: &Path, server: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let text = raw.trim();
+    if text.starts_with('{') {
+        let session: Session<'_> = serde_json::from_str(text).ok()?;
+        return (session.origin == server && !session.token.is_empty()).then(|| session.token.to_owned());
     }
-
-    pub fn save_session(&self, path: &Path, token: &str) -> std::io::Result<()> {
-        let session = Session { origin: &self.origin, token };
-        // A multiline file can't be used as an Authorization header by an older client.
-        write(path, &serde_json::to_vec_pretty(&session)?)
-    }
-
-    pub fn saved(&self, path: &Path) -> Option<String> {
-        let raw = std::fs::read_to_string(path).ok()?;
-        let text = raw.trim();
-        if text.is_empty() {
-            return None;
-        }
-        if text.starts_with('{') {
-            let session: Session<'_> = serde_json::from_str(text).ok()?;
-            return (session.origin == self.origin && !session.token.is_empty()).then(|| session.token.to_owned());
-        }
-        // The old file had no server field. Never infer one from config.toml.
-        // Atomic replacement leaves the original intact if saving fails.
-        if self.origin != HOME || !text.bytes().all(|b| b.is_ascii_graphic()) {
-            return None;
-        }
-        let _ = self.save_session(path, text);
-        Some(text.into())
-    }
+    // The oldest file had no server field. Never infer one from config.toml.
+    (server == HOME && !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())).then(|| text.to_owned())
 }
 
 /// A hand-edited installation may once have put a different server's token
@@ -212,6 +195,7 @@ fn take_places(t: &mut toml::Table) -> toml::Table {
         "folders",
         "tab_account",
         "channel_tabs",
+        "closed",
     ]
     .into_iter()
     .filter_map(|k| Some((k.to_owned(), t.remove(k)?)))
@@ -244,16 +228,48 @@ fn save_places(root: &Path, server: &str, mut t: toml::Table) -> io::Result<()> 
     write(&places(root, server), t.to_string().as_bytes())
 }
 
+impl Accounts {
+    /// The settings that belong to the account in use, or to a server without one.
+    fn read_places(&self, server: &str) -> io::Result<Option<toml::Table>> {
+        match &self.active {
+            Some(k) => Ok(settings(&self.dir(k).join("state.toml"))?.map(|mut t| take_places(&mut t))),
+            // What is there belongs to an account that is known by now.
+            None if self.known(server) => Ok(Some(toml::Table::new())),
+            None => read_places(self.root(), server),
+        }
+    }
+
+    fn save_places(&self, server: &str, t: toml::Table) -> io::Result<()> {
+        match &self.active {
+            Some(k) => write(&self.dir(k).join("state.toml"), t.to_string().as_bytes()),
+            None if self.known(server) => Ok(()),
+            None => save_places(self.root(), server, t),
+        }
+    }
+}
+
 impl Config {
     pub fn load() -> Self {
         Self::load_in(&crate::config_dir())
     }
 
-    fn load_in(root: &Path) -> Self {
+    pub(crate) fn load_in(root: &Path) -> Self {
         let file = settings(&root.join("config.toml"));
         let mut failed = file.is_err();
         let mut t = file.ok().flatten().unwrap_or_default();
-        let legacy = take_places(&mut t);
+        let mut legacy = take_places(&mut t);
+        let accounts = Accounts::load(root.to_owned());
+        if !accounts.list.is_empty() {
+            // Each has its own by now, also the one that these were from.
+            legacy.clear();
+        }
+        if let Some(k) = &accounts.active {
+            t.insert("instance".into(), k.instance.clone().into());
+            if k.instance.starts_with("http://") {
+                // Agreed to before signing in there.
+                t.insert("allow_http".into(), k.instance.clone().into());
+            }
+        }
         let owner = t.get("state_for").and_then(|v| v.as_str()).unwrap_or(HOME);
         let raw = t.get("instance").and_then(|v| v.as_str()).unwrap_or(HOME);
         let server = origin(raw).unwrap_or_else(|_| raw.into());
@@ -266,7 +282,7 @@ impl Config {
                 Err(_) => true,
             };
         }
-        let local = match read_places(root, &server) {
+        let local = match accounts.read_places(&server) {
             Ok(Some(saved)) => saved,
             Ok(None) if owner == server => legacy,
             Ok(None) => toml::Table::new(),
@@ -278,50 +294,102 @@ impl Config {
         t.extend(local);
         let mut cfg = Self::from_table(t);
         cfg.settings_unreadable = failed;
+        cfg.accounts = accounts;
         cfg
     }
 
     /// Keep the previous config intact until its local settings are safe.
-    fn split_settings(&self, root: &Path) -> io::Result<toml::Table> {
+    fn split_settings(&self) -> io::Result<toml::Table> {
         if self.settings_unreadable {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut t = self.table();
-        save_places(root, &self.instance, take_places(&mut t))?;
+        self.accounts.save_places(&self.instance, take_places(&mut t))?;
         Ok(t)
     }
 
+    /// Writes what is the same for every account.
+    fn write_shared(&self, root: &Path, mut t: toml::Table) -> io::Result<()> {
+        let path = root.join("config.toml");
+        if self.accounts.unbound() {
+            // The oldest versions send their session to whichever server this names.
+            let was = settings(&path).ok().flatten().and_then(|t| t.get("instance").cloned());
+            t.insert("instance".into(), was.unwrap_or_else(|| HOME.into()));
+        }
+        write(&path, t.to_string().as_bytes())
+    }
+
     fn save_in(&self, root: &Path) -> io::Result<()> {
-        let t = self.split_settings(root)?;
-        write(&root.join("config.toml"), t.to_string().as_bytes())
+        self.write_shared(root, self.split_settings()?)
     }
 
     pub fn save(&self) {
-        let _ = self.save_in(&crate::config_dir());
+        let _ = self.save_in(self.accounts.root());
     }
 
-    fn select(&mut self, root: &Path, server: &str) -> io::Result<()> {
-        let plain = server.starts_with("http://");
-        if self.instance == server && self.allow_http == plain {
-            return Ok(());
+    /// Everything but the accounts comes from here.
+    fn renew(&mut self, t: toml::Table) {
+        let (accounts, failed) = (std::mem::take(&mut self.accounts), self.settings_unreadable);
+        *self = Self::from_table(t);
+        (self.accounts, self.settings_unreadable) = (accounts, failed);
+    }
+
+    /// Takes over what belongs to an account.
+    pub fn settle(&mut self, places: toml::Table) {
+        let mut t = self.table();
+        take_places(&mut t);
+        t.extend(places);
+        self.renew(t);
+    }
+
+    /// An account has signed in and is in use now. The `first` one at a server goes on
+    /// with what was there.
+    pub fn arrive(&mut self, first: bool) {
+        match self.accounts.read_places(&self.instance) {
+            Ok(Some(t)) => self.settle(t),
+            Ok(None) if first => {}
+            Ok(None) => self.settle(Default::default()),
+            Err(_) => self.settings_unreadable = true,
         }
-        let mut t = self.split_settings(root)?;
-        let local = read_places(root, server)?.unwrap_or_default();
+    }
+
+    /// Goes on with an account, or with a sign-in at a server. If anything can't be
+    /// saved or read, all stays as it was.
+    pub fn enter(&mut self, server: &str, key: Option<Key>) -> io::Result<()> {
+        let root = self.accounts.root().to_owned();
+        let mut t = self.split_settings()?;
         t.insert("instance".into(), server.into());
-        if plain {
+        if server.starts_with("http://") {
             t.insert("allow_http".into(), server.into());
         } else {
             t.remove("allow_http");
         }
-        write(&root.join("config.toml"), t.to_string().as_bytes())?;
-        t.extend(local);
-        *self = Self::from_table(t);
-        Ok(())
+        let was = std::mem::replace(&mut self.accounts.active, key);
+        let read = self.accounts.read_places(server);
+        match read.and_then(|local| self.write_shared(&root, t.clone()).map(|()| local)) {
+            Ok(local) => {
+                t.extend(local.unwrap_or_default());
+                self.renew(t);
+                Ok(())
+            }
+            Err(e) => {
+                self.accounts.active = was;
+                Err(e)
+            }
+        }
+    }
+
+    fn select(&mut self, server: &str) -> io::Result<()> {
+        if self.instance == server && self.allow_http == server.starts_with("http://") {
+            return Ok(());
+        }
+        let key = self.accounts.active.clone().filter(|k| k.instance == server);
+        self.enter(server, key)
     }
 }
 
 fn first_install(root: &Path) -> bool {
-    ["config.toml", "session", "servers", "themes", "places.toml"]
+    ["config.toml", "session", "servers", "themes", "places.toml", "accounts.toml"]
         .iter()
         .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
 }
@@ -337,38 +405,29 @@ impl App {
         a
     }
 
-    /// Start with the same window and preferences but no account state. In
-    /// particular a user ID, channel ID or notification can exist on both.
+    /// Asks for another server. Where an account is signed in, it goes on with that.
     pub fn change_server(&mut self) {
-        if !self.save_drafts() {
-            return self.say("Couldn't save drafts. Check the settings folder.");
+        if !matches!(self.screen, Screen::Server { .. }) {
+            return self.accounts_act(Do::Add(false));
         }
-        self.give_up();
-        self.stop_camera();
-        self.stop_sharing();
-        self.leave();
-        self.stop_audio();
-        self.net.disconnected();
-        if !self.headless {
-            crate::os::clear_notifications();
-        }
-        let net = Net::opening(self.net.desktop.clone());
-        let mut next = Self::new(net, std::mem::take(&mut self.cfg), self.base);
-        next.headless = self.headless;
-        next.focused = self.focused;
-        next.voice.hidden = self.voice.hidden;
-        next.mouse = self.mouse;
-        next.size = self.size;
-        next.system_dark = self.system_dark;
-        next.first_look = self.first_look.take();
-        next.updates = std::mem::take(&mut self.updates);
-        next.motion.paced = self.motion.paced;
-        next.motion.step = self.motion.step;
-        next.motion.test = self.motion.test;
-        next.ask_motion();
-        next.screen = Screen::Server { address: String::new(), error: None, warn: false, busy: false };
-        *self = next;
+        // Cancels a lookup.
+        self.net = Net::opening(self.net.desktop.clone());
+        self.ask_server();
+    }
+
+    pub fn ask_server(&mut self) {
+        self.line = Default::default();
+        self.screen = Screen::Server { address: String::new(), error: None, warn: false, busy: false };
         self.all();
+    }
+
+    /// Goes back from choosing a server to where that began.
+    pub fn leave_server(&mut self) {
+        let list = &self.cfg.accounts.list;
+        match self.back.as_ref().and_then(|k| list.iter().position(|a| a.key == *k)) {
+            Some(i) => self.next = Some(Next::Known(i)),
+            None => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
+        }
     }
 
     pub fn server_key(&mut self, e: KeyIn) {
@@ -425,12 +484,24 @@ impl App {
         match result {
             Err(e) => self.screen = Screen::Server { address, error: Some(e), warn: false, busy: false },
             Ok(http) => {
-                if address == HOME && self.cfg.instance != HOME && set_aside(&crate::config_dir()).is_err() {
+                let a = &self.cfg.accounts;
+                if a.active.is_none() && !self.adding {
+                    let there = |k: &Key| k.instance == address;
+                    let known = |k: &Key| a.list.iter().position(|a| a.key == *k && !a.ended);
+                    let back = self.back.as_ref().filter(|k| there(k)).and_then(known);
+                    if let Some(i) = back.or_else(|| a.list.iter().position(|a| there(&a.key) && !a.ended)) {
+                        self.next = Some(Next::Known(i));
+                        return;
+                    }
+                }
+                // With accounts, it is known whose the old session is.
+                let unsure = address == HOME && self.cfg.instance != HOME && a.list.is_empty();
+                if unsure && set_aside(a.root()).is_err() {
                     let error = Some("Couldn't keep the old session safe.".into());
                     self.screen = Screen::Server { address, error, warn: false, busy: false };
                     return self.all();
                 }
-                if self.cfg.select(&crate::config_dir(), &address).is_err() {
+                if self.cfg.select(&address).is_err() {
                     let error = Some("Couldn't save or load server settings.".into());
                     self.screen = Screen::Server { address, error, warn: false, busy: false };
                     return self.all();
@@ -453,7 +524,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("nyxr-first-look-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         assert!(first_install(&root));
-        for file in ["config.toml", "session", "servers", "themes", "places.toml"] {
+        for file in ["config.toml", "session", "servers", "themes", "places.toml", "accounts.toml"] {
             let path = root.join(file);
             std::fs::write(&path, "").unwrap();
             assert!(!first_install(&root));
@@ -547,19 +618,19 @@ mod tests {
         let expected = take_places(&mut cfg.table());
         assert_eq!(cfg.last, 20);
         assert_eq!(cfg.volumes.get(&5), Some(&85));
-        assert_eq!(expected.len(), 11);
+        assert_eq!(expected.len(), 12);
         // Block the temporary file first for the private copy and then for
         // the shared settings. Neither failure should commit the switch.
         for path in [places(&root, HOME), global.clone()] {
             let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
             fs::create_dir(&tmp).unwrap();
-            assert!(cfg.select(&root, other).is_err());
+            assert!(cfg.select(other).is_err());
             assert_eq!(cfg.instance, HOME);
             assert_eq!(fs::read(&global).unwrap(), legacy);
             assert_eq!(take_places(&mut Config::load_in(&root).table()), expected);
             fs::remove_dir(tmp).unwrap();
         }
-        cfg.select(&root, other).unwrap();
+        cfg.select(other).unwrap();
         assert_eq!(cfg.last, 0);
         assert!(cfg.volumes.is_empty() && cfg.tabs.is_none() && cfg.reasons.is_empty());
         cfg.last = 42;
@@ -569,12 +640,28 @@ mod tests {
         let mut restored = Config::load_in(&root);
         assert_eq!(restored.instance, other);
         assert_eq!(restored.last, 42);
-        restored.select(&root, HOME).unwrap();
+        restored.select(HOME).unwrap();
         assert_eq!(take_places(&mut restored.table()), expected);
         assert_eq!(take_places(&mut Config::load_in(&root).table()), expected);
-        restored.select(&root, other).unwrap();
+        restored.select(other).unwrap();
         assert_eq!(restored.volumes.get(&5), Some(&120));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_saved_session_only_goes_to_its_own_server() {
+        let root = std::env::temp_dir().join(format!("nyxr-saved-{}", std::process::id()));
+        crate::os::own_dir(&root).unwrap();
+        let path = root.join("session");
+        let other = "https://chat.example.org";
+        assert_eq!(saved(&path, HOME), None);
+        write(&path, b"legacy\n").unwrap();
+        assert_eq!((saved(&path, HOME).as_deref(), saved(&path, other)), (Some("legacy"), None));
+        // Files written during development also contained the endpoints.
+        let made = serde_json::json!({"origin": other, "token": "custom", "api": "https://chat.example.org/api"});
+        write(&path, &serde_json::to_vec_pretty(&made).unwrap()).unwrap();
+        assert_eq!((saved(&path, HOME), saved(&path, other).as_deref()), (None, Some("custom")));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

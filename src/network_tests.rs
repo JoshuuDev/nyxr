@@ -179,8 +179,12 @@ fn signing_in_again_leaves_nothing_waiting_for_the_old_session() {
 #[test]
 fn an_old_server_cannot_open_a_chat_or_restore_a_login() {
     let mut d = desk();
+    // Other tests write to the usual folder at the same time.
+    let root = std::env::temp_dir().join(format!("nyxr-old-server-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    d.a.cfg = Config::load_in(&root);
     d.open(GENERAL, 990..1001);
-    d.a.drafts_read = false; // This desk has no directory on disk.
+    d.a.drafts_read = false;
     d.a.typed("private draft");
     d.a.d.hosts.push("previous.example".into());
     let scope = d.a.net.lifetime();
@@ -193,7 +197,8 @@ fn an_old_server_cannot_open_a_chat_or_restore_a_login() {
         can_reply: true,
     };
     d.a.act(Act::ChangeServer);
-    assert!(matches!(d.a.screen, Screen::Server { .. }));
+    assert!(d.a.change_over());
+    assert!(matches!(d.a.screen, Screen::Server { .. }), "{:?}", d.a.toast.map(|t| t.0));
     assert!(d.a.logs.is_empty() && d.a.d.hosts.is_empty() && d.a.ed_string().is_empty());
     assert!(d.a.d.channels.is_empty() && d.a.drafts.is_empty() && d.a.voice.call.is_none());
     assert_eq!(d.a.title(), ("nyxr".into(), 0));
@@ -207,4 +212,5 @@ fn an_old_server_cannot_open_a_chat_or_restore_a_login() {
     d.on(Ev::ReplyNotice(old, "old reply".into()));
     assert_eq!(d.a.chan, GENERAL);
     assert!(d.a.pending.is_empty());
+    let _ = std::fs::remove_dir_all(root);
 }

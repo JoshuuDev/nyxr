@@ -270,6 +270,7 @@ pub enum Act {
     RetryHistory,
     CancelCtx,
     Login,
+    Accounts(crate::accounts::Do),
     ChangeServer,
     CheckServer,
     AllowHttp,
@@ -877,6 +878,7 @@ pub struct Config {
     pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
+    pub accounts: crate::accounts::Accounts,
 }
 
 impl Config {
@@ -975,6 +977,7 @@ impl Config {
                     Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
                 })
                 .collect(),
+            accounts: Default::default(),
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1267,6 +1270,12 @@ pub struct App {
     pub picks: Option<crate::judge::Picks>,
     /// Whether Shift is down.
     pub shift: bool,
+    /// The account to go back to while another is added.
+    pub back: Option<crate::accounts::Key>,
+    /// Whether the server that is chosen is for another account, even if one is signed in there.
+    pub adding: bool,
+    /// The account to change to as soon as nothing else is going on.
+    pub next: Option<crate::accounts::Next>,
     pub offline: Option<String>,
     pub typing: Vec<(Id, Id, Instant)>,
     /// The moving dots on screen, which one is lit, and when the next one is.
@@ -1434,6 +1443,9 @@ impl App {
             undo: Vec::new(),
             picks: None,
             shift: false,
+            back: None,
+            adding: false,
+            next: None,
             offline: None,
             typing: Vec::new(),
             dots: Vec::new(),
@@ -1549,17 +1561,35 @@ impl App {
         a
     }
 
+    /// Starts over with another connection. Only what belongs to the window and the
+    /// program goes on, so that nothing of one account can reach another.
+    pub fn succeed(&mut self, net: Net, cfg: Config) {
+        let mut a = App::new(net, cfg, self.base);
+        a.updates = std::mem::take(&mut self.updates);
+        a.motion = self.motion.like();
+        a.save_to = self.save_to.take();
+        a.voice.hidden = self.voice.hidden;
+        (a.headless, a.focused, a.mouse, a.shift) = (self.headless, self.focused, self.mouse, self.shift);
+        a.system_dark = self.system_dark;
+        a.first_look = self.first_look.take();
+        a.resize(self.size.0, self.size.1, self.base);
+        *self = a;
+    }
+
     pub(crate) fn sign_in(&mut self) {
         self.offline = None;
         self.screen = Screen::Connecting;
-        match self.net.http.saved(&self.net.http.session_path()) {
+        match self.cfg.accounts.token(&self.cfg.instance) {
             Some(t) => self.net.connect(t),
-            _ => {
+            None => {
                 if self.first_look.is_some() {
                     // Leaving sign-in unanswered keeps the defaults on the next launch.
                     self.cfg.save();
                 }
-                self.screen = Screen::Login { code: None, error: None, busy: false };
+                let a = &self.cfg.accounts;
+                let ended = a.list.iter().find(|k| k.ended && Some(&k.key) == a.active.as_ref());
+                let error = ended.map(|k| format!("The session of {} ended. Sign in again.", k.name));
+                self.screen = Screen::Login { code: None, error, busy: false };
             }
         }
     }
@@ -2614,6 +2644,7 @@ impl App {
             Ev::Zone(saved) => self.zone_saved(saved),
             Ev::Verified(at, result) => self.verified(at, result),
             Ev::LoggedOut => {
+                self.save_drafts();
                 self.confirmed = None;
                 self.zone_pending = None;
                 self.devices = None;
@@ -2634,12 +2665,12 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                let _ = std::fs::remove_file(self.net.http.session_path());
+                self.cfg.accounts.ended(&self.cfg.instance);
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
             }
-            Ev::SignedOut(Ok(())) => self.quit = true,
+            Ev::SignedOut(Ok(())) => self.after_sign_out(),
             Ev::SignedOut(Err(e)) => {
                 let e = format!("Signed out here, but not at Fluxer ({e}). End this session in Fluxer's settings.");
                 self.screen = Screen::Login { code: None, error: Some(e), busy: false };
@@ -2654,7 +2685,7 @@ impl App {
                 self.all();
             }
             Ev::LoggedIn(t) => {
-                if let Err(e) = self.net.http.save_session(&self.net.http.session_path(), &t) {
+                if let Err(e) = self.cfg.accounts.signed_in(&self.cfg.instance, &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -3395,6 +3426,7 @@ impl App {
     }
 
     fn ready(&mut self, r: Ready) {
+        self.account_came(&r.user);
         self.typing.clear();
         self.offline = None;
         self.stars = Kept::default();
@@ -3797,7 +3829,7 @@ impl App {
         }
         let title = text::line(&title).into_owned();
         let body: String = text::line(body).chars().take(200).collect();
-        let tx: Tx = self.net.tx.clone();
+        let tx: Tx = self.net.desktop.clone();
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
@@ -4354,7 +4386,7 @@ impl App {
             Act::CheckServer => self.check_server(false),
             Act::AllowHttp => self.check_server(true),
             Act::HomeServer => self.try_server(crate::instance::HOME.into(), false),
-            Act::BackServer => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
+            Act::BackServer => self.leave_server(),
             Act::Login => {
                 if !matches!(self.screen, Screen::Login { busy: false, .. }) {
                     return;
@@ -4363,6 +4395,7 @@ impl App {
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
+            Act::Accounts(d) => self.accounts_act(d),
             Act::Logout => {
                 self.confirmed = None;
                 self.zone_pending = None;
@@ -4370,12 +4403,9 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                let _ = std::fs::remove_file(self.net.http.session_path());
-                crate::compose::forget_saved(&self.net.http.origin);
-                crate::recent::forget(&self.net.http.origin);
-                if self.cfg.tabs.take().is_some() {
-                    self.cfg.save();
-                }
+                self.cfg.accounts.forget(&self.cfg.instance);
+                self.cfg.settle(Default::default());
+                self.cfg.save();
                 self.search = None;
                 self.drafts_read = false;
                 self.drafts_written.clear();
