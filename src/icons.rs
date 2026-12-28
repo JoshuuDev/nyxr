@@ -16,7 +16,13 @@ pub enum Sign {
     Dashed,
     Explore,
     Folder,
-    Lock,
+    TextChannel,
+    Announcement,
+    LockedText,
+    LockedAnnouncement,
+    LockedVoice,
+    LockedForum,
+    Notifications,
     Favourites,
     Messages,
     Add,
@@ -255,6 +261,12 @@ const MONITOR: &[(f32, f32)] = &[(3., 4.), (21., 4.), (21., 17.), (3., 17.), (3.
 const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
 const SHARE: &[S] =
     &[Line(MONITOR), Line(FOOT), Line(&[(8., 11.), (12., 7.), (16., 11.)]), Line(&[(12., 7.), (12., 14.)])];
+// Keep the upper right of private channel signs clear for the shackle.
+const SHACKLE: S = Arc(17.5, 6.5, 2.5, 180., 360.);
+const LOCK: S = Full(&[(13.5, 6.5), (21.5, 6.5), (21.5, 12.), (13.5, 12.), (13.5, 6.5)]);
+const HASH_LEFT: S = Line(&[(9., 3.5), (6.5, 20.5)]);
+const HASH_BOTTOM: S = Line(&[(3., 15.5), (19., 15.5)]);
+const HORN: S = Line(&[(6., 14.), (8., 20.), (11., 20.), (9., 14.)]);
 const SPEAKER: &[S] = &[
     Line(&[(3., 9.), (7., 9.), (12., 5.), (12., 19.), (7., 15.), (3., 15.), (3., 9.)]),
     Arc(12., 12., 5., -40., 40.),
@@ -413,11 +425,83 @@ impl Sign {
                     Line(&[(3., 11.), (21., 11.)]),
                 ],
             ),
-            Sign::Lock => (
-                "private",
-                "Private channel",
+            Sign::TextChannel => (
+                "#",
+                "Text channel",
                 None,
-                &[Arc(12., 10., 5., 180., 360.), Full(&[(5., 10.), (19., 10.), (19., 20.), (5., 20.), (5., 10.)])],
+                &[HASH_LEFT, HASH_BOTTOM, Line(&[(16.5, 3.5), (14., 20.5)]), Line(&[(5., 8.5), (21., 8.5)])],
+            ),
+            Sign::LockedText => (
+                "#",
+                "Private text channel",
+                None,
+                &[
+                    HASH_LEFT,
+                    HASH_BOTTOM,
+                    Line(&[(15., 14.), (14., 20.5)]),
+                    Line(&[(4., 8.5), (11., 8.5)]),
+                    SHACKLE,
+                    LOCK,
+                ],
+            ),
+            Sign::Announcement => (
+                "!",
+                "Announcements",
+                None,
+                &[Line(&[(3., 9.), (9., 9.), (19., 4.), (19., 18.), (9., 14.), (3., 14.), (3., 9.)]), HORN],
+            ),
+            Sign::LockedAnnouncement => (
+                "!",
+                "Private announcements",
+                None,
+                &[
+                    Line(&[
+                        (3., 9.),
+                        (8., 9.),
+                        (11., 6.),
+                        (11., 14.),
+                        (17., 14.),
+                        (17., 18.),
+                        (9., 14.),
+                        (3., 14.),
+                        (3., 9.),
+                    ]),
+                    HORN,
+                    SHACKLE,
+                    LOCK,
+                ],
+            ),
+            Sign::LockedVoice => (
+                "~",
+                "Private voice channel",
+                None,
+                &[
+                    Line(&[(3., 10.), (6., 10.), (11., 6.), (11., 20.), (6., 16.), (3., 16.), (3., 10.)]),
+                    Arc(11., 12., 5., 30., 57.),
+                    Arc(11., 12., 9., 17., 52.),
+                    SHACKLE,
+                    LOCK,
+                ],
+            ),
+            Sign::LockedForum => (
+                "=",
+                "Private forum",
+                None,
+                &[
+                    Line(&[(10., 5.), (3., 5.), (3., 17.), (6., 17.), (6., 21.), (11., 17.), (20., 17.), (20., 15.)]),
+                    SHACKLE,
+                    LOCK,
+                ],
+            ),
+            Sign::Notifications => (
+                "alerts",
+                "Notifications",
+                None,
+                &[
+                    Arc(12., 10., 6., 180., 360.),
+                    Line(&[(6., 10.), (6., 13.), (3.5, 17.), (20.5, 17.), (18., 13.), (18., 10.)]),
+                    Arc(12., 18.5, 2., 10., 170.),
+                ],
             ),
             Sign::Favourites => ("★", "Favourites", None, STAR),
             Sign::Messages => ("@", "Direct messages", None, BUBBLE),
@@ -674,28 +758,30 @@ impl App {
             && ch.permission_overwrites.iter().any(|o| o.id == ch.guild_id && o.deny & bits != 0)
     }
 
-    /// What stands before a channel in a list. A sound shows where people talk.
-    pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
-        let flux = self.fluxer();
+    pub(crate) fn channel_sign(&self, ch: &crate::model::Channel) -> Option<Sign> {
         if !self.cfg.icons {
-            return self.mark_txt(cv, ch.mark(), r, col);
+            return None;
         }
-        let sign = match ch.kind {
-            2 | 13 => Some(Sign::Sound),
-            10..=12 if flux => Some(Sign::Threads),
-            15 | 16 if flux => Some(Sign::Messages),
+        match (ch.kind, self.channel_lock(ch)) {
+            (0, false) => Some(Sign::TextChannel),
+            (0 | 998, true) => Some(Sign::LockedText),
+            (5, false) => Some(Sign::Announcement),
+            (5, true) => Some(Sign::LockedAnnouncement),
+            (2 | 13, false) => Some(Sign::Sound),
+            (2 | 13, true) => Some(Sign::LockedVoice),
+            (15 | 16, true) => Some(Sign::LockedForum),
+            (15 | 16, false) if self.fluxer() => Some(Sign::Messages),
+            (10..=12, _) if self.fluxer() => Some(Sign::Threads),
             _ => None,
-        };
-        if let Some(s) = sign {
-            self.drawing(cv, s, r, if flux { r.w } else { self.px(14.) }, col);
+        }
+    }
+
+    /// The lock and the channel share one mask, including at fractional scales.
+    pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
+        if let Some(sign) = self.channel_sign(ch) {
+            self.drawing(cv, sign, r, r.w.min(r.h), col);
         } else {
             self.mark_txt(cv, ch.mark(), r, col);
-        }
-        if (flux || r.w >= self.px(12.)) && self.channel_lock(ch) {
-            let d = self.px(if flux { 12. } else { 10. });
-            let y = if flux { r.y + (r.h - r.w) / 2 - self.px(2.) } else { r.y + r.h / 2 - self.px(13.) };
-            let lock = Rect::new(r.right() - d / 2 - self.px(1.), y, d, d);
-            self.drawing(cv, Sign::Lock, lock, d, col);
         }
     }
 
@@ -831,11 +917,17 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 73] = [
+    const ALL: [Sign; 79] = [
         Sign::Notes,
         Sign::Explore,
         Sign::Folder,
-        Sign::Lock,
+        Sign::TextChannel,
+        Sign::Announcement,
+        Sign::LockedText,
+        Sign::LockedAnnouncement,
+        Sign::LockedVoice,
+        Sign::LockedForum,
+        Sign::Notifications,
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,

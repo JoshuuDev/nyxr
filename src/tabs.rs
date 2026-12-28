@@ -64,7 +64,7 @@ impl Tabs {
 }
 
 impl App {
-    fn tab_title(&self, id: Id) -> String {
+    fn tab_title(&self, id: Id, has_icon: bool) -> String {
         if !self.d.sees(id) {
             return "Unavailable".into();
         }
@@ -76,7 +76,11 @@ impl App {
         if let Some(g) = self.d.guild(c.guild_id).filter(|_| same) {
             return format!("{name} · {}", g.name);
         }
-        format!("{}{name}", c.mark())
+        if has_icon {
+            name
+        } else {
+            format!("{}{name}", c.mark())
+        }
     }
 
     pub fn check_tabs(&mut self) {
@@ -104,7 +108,7 @@ impl App {
         match action {
             Action::List => {
                 let Some(t) = &self.cfg.tabs else { return };
-                let rows = t.ids.iter().map(|&id| (self.tab_title(id), Act::Tab(Action::Select(id)))).collect();
+                let rows = t.ids.iter().map(|&id| (self.tab_title(id, false), Act::Tab(Action::Select(id)))).collect();
                 self.act(Act::More(rows));
             }
             Action::Add(id) | Action::Select(id) => {
@@ -280,8 +284,7 @@ impl App {
             cv.rrect(r, rad, bg);
             self.on(r, Act::Tab(Action::Select(id)));
             let pad = 2 * gap;
-            let x = r.x + pad;
-            let text = self.tab_title(id);
+            let mut x = r.x + pad;
             let mut end = r.right() - pad;
             if n > 1 && r.w > 2 * h {
                 let button = Rect::new(r.right() - h + gap, y + gap, h - 2 * gap, h - 2 * gap);
@@ -301,6 +304,13 @@ impl App {
                 self.badge(cv, end, y + h / 2, count);
                 end -= self.px(34.0);
             }
+            let side = self.px(16.);
+            let icon = self.d.channels.get(&id).filter(|_| self.d.sees(id)).and_then(|ch| self.channel_sign(ch));
+            if let Some(sign) = icon.filter(|_| end - x >= side + gap) {
+                self.drawing(cv, sign, Rect::new(x, y, side, h), side, fg);
+                x += side + gap;
+            }
+            let text = self.tab_title(id, icon.is_some());
             self.txt(cv, &text, x, y + h / 2, end - x, Face::Ui, fg);
         }
         if more {

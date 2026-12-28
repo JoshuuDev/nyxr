@@ -103,7 +103,7 @@ impl App {
         let c = self.theme.colors.clone();
         let ch = self.d.channels.get(&chan).cloned().unwrap_or_default();
         let name = self.d.chan_name(chan);
-        let sign = Rect::new(r.x, r.y, self.px(12.0), r.h);
+        let sign = Rect::new(r.x, r.y, self.px(if self.cfg.icons { 16. } else { 12. }), r.h);
         let x = sign.right() + self.px(5.0);
         let w = self.tw(&name, Face::Name).min(r.right() - x);
         let seen = Rect::new(r.x, r.y, x + w - r.x, r.h).intersect(&view);

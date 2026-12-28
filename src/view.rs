@@ -1659,10 +1659,17 @@ impl App {
             right -= w + self.px(12.0);
         }
         if let Some(p) = self.d.channels.get(&ch.parent_id).filter(|_| ch.is_thread()) {
-            let (m, s, id) = (p.mark(), p.name.clone(), p.id);
-            let r = Rect::new(x, 0, (self.tw(m, Face::Name) + self.tw(&s, Face::Name)).min((right - x) / 3), hh);
+            let (m, s, id, sign) = (p.mark(), p.name.clone(), p.id, self.channel_sign(p));
+            let side = self.px(16.);
+            let step = if sign.is_some() { side + self.px(4.) } else { self.tw(m, Face::Name) };
+            let r = Rect::new(x, 0, (step + self.tw(&s, Face::Name)).min((right - x) / 3), hh);
             let col = if self.hot(&r) { c.bright } else { c.muted };
-            self.marked(cv, m, &s, r, col);
+            if let Some(sign) = sign {
+                self.drawing(cv, sign, Rect { w: side, ..r }, side.min(r.w).max(1), col);
+                self.txt(cv, &s, x + step, hh / 2, r.w - step, Face::Name, col);
+            } else {
+                self.marked(cv, m, &s, r, col);
+            }
             tool_hits.push(Hit { r, act: Act::Open(id), alt: Some(Act::ChanMenu(id)) });
             x = r.right() + self.px(8.0);
         }
@@ -1674,7 +1681,7 @@ impl App {
             }
             x += s + self.px(12.);
             self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
-        } else if right - x > self.px(68.) && (flux || !ch.is_dm()) {
+        } else if (right - x > self.px(68.) || self.cfg.icons && right - x >= self.px(40.)) && (flux || !ch.is_dm()) {
             let w = self.px(if flux { 24. } else { m.icon });
             self.chan_mark(cv, &ch, Rect::new(x, 0, w, hh), c.muted);
             x += if flux { w + self.px(12.) } else { self.px(m.step) };
@@ -4597,7 +4604,7 @@ impl App {
                 }
             };
             let col = if on { c.selected_text } else { c.text };
-            let sign = Rect::new(row.x + p, y, self.px(8.0), rh);
+            let sign = Rect::new(row.x + p, y, self.px(if self.cfg.icons { 16. } else { 8. }), rh);
             let ink = if on { col } else { c.faint };
             match choice {
                 Choice::Channel(id) if self.d.sees(id) => {
