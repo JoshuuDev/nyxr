@@ -203,7 +203,7 @@ pub enum Ev {
     Counts(Vec<crate::counts::Count>),
     Pins(Instant, Res<Pins>),
     Found {
-        q: String,
+        key: String,
         page: u32,
         res: Res<Box<Found>>,
     },

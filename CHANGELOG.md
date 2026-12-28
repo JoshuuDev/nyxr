@@ -16,6 +16,18 @@
   server, use "Add account".
 - The login you have now is kept.
 
+**Less waiting**
+
+- Going back to another server, or to a channel after a lost connection, shows its messages
+  at once, where you were reading. What changed meanwhile follows a moment later. The last
+  20 conversations are kept, in memory only.
+- Searching for the same again shows what was found last time until the new answer is there.
+- Forums, profiles, names of linked threads and previews of text files are kept for a while,
+  too, instead of being loaded each time.
+- Pictures you see often stay on the disk. Before, the oldest were deleted first, even if
+  they were in use. The folder may take 256 MB instead of 64, and large files at most half
+  of that. Voice messages and other sound up to 8 MB are kept there as well.
+
 **Finding out what is wrong**
 
 - Settings, About has two new switches, both off. One keeps a debug log: requests, errors

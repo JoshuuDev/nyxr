@@ -344,6 +344,7 @@ impl App {
     }
 
     pub fn user_up(&mut self, u: User) {
+        self.shelf.forget_profile(u.id);
         if u.id == self.d.me.id {
             let known = self.d.me.nsfw_allowed;
             self.d.me = u.clone();

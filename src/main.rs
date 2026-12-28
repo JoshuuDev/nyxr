@@ -68,6 +68,7 @@ mod report;
 mod save;
 mod script;
 mod server;
+mod shelf;
 mod shorthand;
 mod slash;
 mod snippet;
