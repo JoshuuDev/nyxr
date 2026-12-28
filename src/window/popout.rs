@@ -185,25 +185,27 @@ impl VideoWindow {
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
-                pop_key(app, &event.logical_key, self.mods)
+                app.pop_key(&event.logical_key, self.mods)
             }
             _ => {}
         }
     }
 }
 
-fn pop_key(app: &mut App, key: &Key, mods: ModifiersState) {
-    let ctrl = primary(mods);
-    let alt = mods.alt_key();
-    match key {
-        Key::Named(NamedKey::Escape) => app.pop_set_full(false),
-        Key::Named(NamedKey::F11) => app.pop_set_full(app.pop_full() == Some(false)),
-        Key::Character(c) if !ctrl && !alt && c.eq_ignore_ascii_case("f") => {
-            app.pop_set_full(app.pop_full() == Some(false));
+impl App {
+    pub(crate) fn pop_key(&mut self, key: &Key, mods: ModifiersState) {
+        let ctrl = primary(mods);
+        let alt = mods.alt_key();
+        match key {
+            Key::Named(NamedKey::Escape) => self.pop_set_full(false),
+            Key::Named(NamedKey::F11) => self.pop_set_full(self.pop_full() == Some(false)),
+            Key::Character(c) if !ctrl && !alt && c.eq_ignore_ascii_case("f") => {
+                self.pop_set_full(self.pop_full() == Some(false));
+            }
+            Key::Character(c) => {
+                self.pop_shortcut(&KeyIn { k: K::Char, text: c.to_string(), ctrl, shift: mods.shift_key(), alt })
+            }
+            _ => {}
         }
-        Key::Character(c) => {
-            app.pop_shortcut(&KeyIn { k: K::Char, text: c.to_string(), ctrl, shift: mods.shift_key(), alt })
-        }
-        _ => {}
     }
 }

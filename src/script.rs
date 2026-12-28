@@ -16,6 +16,7 @@
 //! cues NAME (the sounds that would have been heard since the last time), talk-key NAME 0|1 (a key goes up or down),
 //! voice-settings NAME (as they are saved, and how loud the microphone is that is being tried),
 //! tiles NAME (fill the grid with test pictures), hidden 0|1 (show or hide the window), feeds NAME (requested layers),
+//! pop-size W H, pop-move X Y, pop-hidden 0|1, pop-full 0|1, pop-close, pop-shot FILE, check pop NAME (second window),
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! field NAME (what the one-line field says and what is selected in it),
@@ -49,6 +50,8 @@ pub fn run(path: &str) {
     let started = Instant::now();
     let (mut a, mut rx) = start();
     let mut buf: Vec<u32> = Vec::new();
+    let mut video = Vec::new();
+    let mut room = Rect::new(0, 0, 960, 540);
     let mut cpu = 0.0;
     let mut writing = false;
     for line in std::fs::read_to_string(path).expect("script").lines() {
@@ -300,8 +303,30 @@ pub fn run(path: &str) {
             "shot" => {
                 a.all();
                 paint(&mut a, &mut buf);
-                let px: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
-                image::save_buffer(arg, &px, a.size.0 as u32, a.size.1 as u32, image::ColorType::Rgb8).expect("png");
+                shot(arg, &buf, a.size);
+            }
+            "pop-size" => {
+                room = Rect::new(0, 0, n[0], n[1]);
+                a.pop_redraw();
+            }
+            "pop-move" => a.pop_move(n[0], n[1]),
+            "pop-hidden" => a.pop_hidden(n[0] != 0),
+            "pop-full" => a.pop_set_full(n[0] != 0),
+            "pop-close" => a.watch_pop(false),
+            "pop-shot" => {
+                println!(
+                    "log pop {arg}: full {:?}, controls {}",
+                    a.pop_full().expect("pop-out"),
+                    a.pop_cursor().is_some()
+                );
+                shot(arg, &video, (room.w, room.h));
+            }
+            "check" if arg.starts_with("pop ") => {
+                assert!(a.pop_full().is_some() && !video.is_empty());
+                let mut fresh = vec![0xdeadbeef; video.len()];
+                a.paint_pop(&mut Canvas { buf: &mut fresh, w: room.w, clip: room }, 1.);
+                let bad = video.iter().zip(&fresh).filter(|(a, b)| a != b).count();
+                println!("check {arg}: {bad} stale pixels");
             }
             "check" => {
                 // Partial repaints must leave exactly what a full one draws.
@@ -440,6 +465,7 @@ pub fn run(path: &str) {
                     }
                     tile.show(p);
                 }
+                a.watch_news();
                 a.all();
             }
             // Stands in for a picture of the screen being watched.
@@ -516,6 +542,12 @@ pub fn run(path: &str) {
                 break;
             }
         }
+        if a.pop_dirty() {
+            video.resize((room.w * room.h) as usize, 0);
+            a.paint_pop(&mut Canvas { buf: &mut video, w: room.w, clip: room }, 1.);
+        } else if a.pop_full().is_none() {
+            video.clear();
+        }
         // A slow machine doesn't turn a double click into two clicks.
         if let Some(c) = &mut a.clicked {
             c.0 += began.elapsed().saturating_sub(Duration::from_millis(wait));
@@ -584,6 +616,11 @@ fn named(a: &crate::app::Act, arg: &str) -> bool {
     let s = format!("{a:?}");
     let mut parts = arg.split('*');
     s.starts_with(parts.next().unwrap_or("")) && parts.all(|p| s.contains(p))
+}
+
+fn shot(path: &str, buf: &[u32], (w, h): (i32, i32)) {
+    let px: Vec<u8> = buf.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]).collect();
+    image::save_buffer(path, &px, w as u32, h as u32, image::ColorType::Rgb8).expect("png");
 }
 
 fn paint(a: &mut App, buf: &mut Vec<u32>) {

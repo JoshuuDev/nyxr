@@ -306,3 +306,193 @@ impl App {
         self.request_video();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Config;
+    use crate::model::{Channel, VoiceState};
+
+    fn peer(conn: &str, user: Id, live: bool) -> VoiceState {
+        VoiceState { user_id: user, channel_id: 7, self_stream: live, connection_id: conn.into(), ..Default::default() }
+    }
+
+    fn watching() -> App {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::from_table(Default::default()), 1.);
+        a.headless = true;
+        a.d.me.id = 42;
+        a.resize(1000, 700, 1.);
+        a.d.channels.insert(7, Channel { id: 7, kind: 1, ..Default::default() });
+        a.join(7);
+        a.pretend(vec![]);
+        a.voice_state(peer("one", 43, true));
+        a.watch("one");
+        a.watch.as_ref().unwrap().screen.show(Picture::sample(320, 180));
+        a
+    }
+
+    fn draw(a: &mut App, w: i32, h: i32) -> Vec<u32> {
+        let mut buf = vec![0xdeadbeef; (w * h) as usize];
+        a.paint_pop(&mut Canvas { buf: &mut buf, w, clip: Rect::new(0, 0, w, h) }, 1.25);
+        buf
+    }
+
+    #[test]
+    fn closing_returns_the_same_picture_and_ending_the_share_closes_the_window() {
+        let mut a = watching();
+        let first = a.watch.as_ref().unwrap().screen.clone();
+        a.watch_float(true);
+        a.watch_size(true);
+        a.act(Act::WatchPop(true));
+        assert!(!a.watch_fills() && a.floats.is_none());
+        assert_eq!(a.pop_size(), [960, 540]);
+        a.pop_set_full(true);
+        assert!(!a.watch_size(false));
+        a.watch_pop(false);
+        assert!(!a.quit && a.pop_full().is_none());
+        assert!(Arc::ptr_eq(&a.watch.as_ref().unwrap().screen, &first));
+        a.watch_pop(true);
+        a.pop_set_full(true);
+        a.voice_state(peer("two", 44, true));
+        a.watch("two");
+        assert_eq!(a.pop_full(), Some(true));
+        assert_eq!(a.watch_keys(), json!(["dm:7:two"]));
+        a.voice_state(peer("two", 44, false));
+        assert!(a.watch.is_none() && a.pop_full().is_none());
+        a.watch("one");
+        a.watch_pop(true);
+        a.leave();
+        assert!(a.pop_full().is_none() && a.watch.is_none());
+    }
+
+    #[test]
+    fn frames_and_pointer_events_stay_in_the_video_window() {
+        let mut a = watching();
+        a.watch_pop(true);
+        a.mouse = (250, 140);
+        a.focused = false;
+        a.on(Rect::new(0, 0, 500, 300), Act::Leave);
+        a.dirty = Rect::default();
+        let with_bar = draw(&mut a, 500, 300);
+        assert!(!with_bar.contains(&0xdeadbeef));
+        assert!(!a.pop_dirty());
+        a.watch_news();
+        assert!(a.pop_dirty() && a.dirty.empty());
+        a.pop_tick(a.pop_deadline().unwrap());
+        assert!(a.pop_cursor().is_none() && a.pop_deadline().is_none());
+        let alone = draw(&mut a, 500, 300);
+        assert!(alone[..500 * 38] != with_bar[..500 * 38]);
+        assert!(alone[500 * 38..] == with_bar[500 * 38..]);
+        assert!(!a.watch_wheel(60.) && !a.watch_down());
+        a.pop_move(250, 150);
+        assert!(a.pop_cursor().is_some() && a.pop_dirty());
+        for _ in 0..2 {
+            a.pop_down();
+            a.pop_up(false);
+        }
+        assert_eq!(a.pop_full(), Some(true));
+        a.pop_wheel(2.);
+        draw(&mut a, 500, 300);
+        a.pop_down();
+        a.pop_move(280, 170);
+        a.pop_up(false);
+        let w = a.watch.as_ref().unwrap();
+        assert!(w.zoom > 1. && w.mid.0 < 0.5);
+        assert!(!a.focused && a.dirty.empty());
+        assert_eq!((a.mouse, a.scale, a.size), ((250, 140), 1., (1000, 700)));
+        assert!(matches!(a.hit(250, 140).unwrap().act, Act::Leave));
+    }
+
+    #[test]
+    fn video_keys_do_not_type_in_chat_or_open_its_search() {
+        use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
+        let mut a = watching();
+        a.watch_pop(true);
+        let letter = |s: &str| Key::Character(s.into());
+        a.pop_key(&letter("f"), Mods::CONTROL);
+        assert!(a.popup.is_none() && a.pop_full() == Some(false));
+        a.pop_key(&letter("f"), Mods::empty());
+        assert_eq!(a.pop_full(), Some(true));
+        a.pop_key(&Key::Named(NamedKey::Escape), Mods::empty());
+        assert_eq!(a.pop_full(), Some(false));
+        a.pop_key(&Key::Named(NamedKey::F11), Mods::empty());
+        assert_eq!(a.pop_full(), Some(true));
+        let before = a.voice.muted;
+        a.pop_key(&letter("m"), Mods::CONTROL | Mods::SHIFT);
+        assert_ne!(a.voice.muted, before);
+        a.pop_key(&letter("d"), Mods::CONTROL | Mods::SHIFT);
+        assert!(a.voice.deaf && a.ed_string().is_empty());
+    }
+
+    #[test]
+    fn the_volume_slider_and_mute_only_change_the_share() {
+        let mut a = watching();
+        a.watch_pop(true);
+        let press = |a: &mut App, action: fn(&Act) -> bool| {
+            draw(a, 640, 360);
+            let r = a.pop().unwrap().hits.iter().find(|h| action(&h.act)).unwrap().r;
+            a.pop_move(r.x + r.w / 2, r.y + r.h / 2);
+            a.pop_down();
+            r
+        };
+        press(&mut a, |act| matches!(act, Act::WatchVolume));
+        let r = press(&mut a, |act| matches!(act, Act::Volume(_)));
+        a.pop_move(r.right(), r.y);
+        a.pop_up(false);
+        assert_eq!(a.volume(43 | SCREEN), 200);
+        a.pop_move(100, 160);
+        a.pop_down();
+        press(&mut a, |act| matches!(act, Act::LocalMute(_)));
+        assert_eq!((a.volume(43 | SCREEN), a.volume(43)), (0, 100));
+        assert!(a.popup.is_none() && a.slide.is_none());
+        press(&mut a, |act| matches!(act, Act::WatchPop(false)));
+        assert!(a.pop_full().is_none() && a.watch.is_some());
+    }
+
+    #[test]
+    fn only_the_surface_showing_video_chooses_the_layer_and_can_pause_it() {
+        let mut a = watching();
+        a.watch_pop(true);
+        let layers = |a: &App| a.watch.as_ref().unwrap().wanted().iter().map(|(_, q)| *q).collect::<Vec<_>>();
+        draw(&mut a, 360, 202);
+        assert_eq!(layers(&a), [0]);
+        a.video_hidden(true);
+        draw(&mut a, 640, 360);
+        assert_eq!(layers(&a), [1]);
+        a.video_hidden(false);
+        a.watch_covers();
+        a.request_video();
+        assert_eq!(layers(&a), [1]);
+        a.pop_hidden(true);
+        a.watch_news();
+        assert!(!a.pop_dirty() && layers(&a).is_empty());
+        assert!(draw(&mut a, 640, 360).iter().all(|&p| p == 0xdeadbeef));
+        a.pop_hidden(false);
+        assert!(a.pop_dirty());
+        draw(&mut a, 960, 540);
+        assert_eq!(layers(&a), [2]);
+        a.video_hidden(true);
+        a.watch_pop(false);
+        assert!(layers(&a).is_empty());
+    }
+
+    #[test]
+    fn selecting_a_camera_and_returning_to_the_grid_stays_in_the_same_window() {
+        let mut a = watching();
+        a.voice_state(VoiceState { self_video: true, ..peer("one", 43, true) });
+        a.show_cameras();
+        a.watch_pop(true);
+        draw(&mut a, 720, 260);
+        assert_eq!(a.watch.as_ref().unwrap().wanted().len(), 2);
+        a.pop_move(540, 130);
+        a.pop_down();
+        a.pop_up(false);
+        assert!(a.watch.as_ref().unwrap().screen.camera);
+        draw(&mut a, 720, 260);
+        let grid = a.pop().unwrap().hits.iter().find(|h| matches!(h.act, Act::Cameras)).unwrap().r;
+        a.pop_move(grid.x + grid.w / 2, grid.y + grid.h / 2);
+        a.pop_down();
+        assert!(a.watch.as_ref().unwrap().grid && a.pop_dirty());
+    }
+}

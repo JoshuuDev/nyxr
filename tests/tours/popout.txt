@@ -1,0 +1,72 @@
+size 1180 820
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+press Voice(
+wait 900
+talking 1003
+press Watch(
+screen 960 540
+press WatchPop(true
+check away
+shot pop-chat-wired.png
+pop-size 1120 480
+pop-move 400 180
+check pop wide
+pop-shot pop-wide-wired.png
+feeds wide
+hidden 1
+feeds tray
+wait 2200
+check pop quiet
+pop-shot pop-quiet-wired.png
+pop-hidden 1
+feeds paused
+hidden 0
+feeds still paused
+pop-hidden 0
+screen 960 540
+check resumed
+check pop resumed
+theme plain
+pop-size 360 204
+pop-move 180 120
+check pop small
+pop-shot pop-small-plain.png
+feeds small
+shot pop-chat-plain.png
+pop-size 1280 720
+pop-full 1
+pop-move 480 180
+check pop full
+pop-shot pop-full-plain.png
+screen 480 640
+check pop portrait
+check portrait in other window
+pop-close
+watching closed
+check brought back
+screen 960 540
+press-right WatchMenu
+press WatchPop(true
+check menu
+press WatchPop(false
+check back
+type !cameras
+key enter
+wait 600
+press Cameras
+press WatchPop(true
+pop-size 960 540
+tiles popped
+pop-move 400 150
+check pop grid
+pop-shot pop-grid-plain.png
+press StopWatching
+watching stopped
+check stopped
+press Leave
