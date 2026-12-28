@@ -314,6 +314,7 @@ impl App {
                 b.set_metrics(Metrics::new(size, lh as f32));
                 b.set_size(Some(f.at.w as f32), Some(f.at.h as f32));
             });
+            crate::text::color_emoji(&mut f.comment);
             f.comment.shape_as_needed(&mut self.fonts.fs, false);
             let used = f.text().encode_utf16().count() as u64;
             if used == 0 {

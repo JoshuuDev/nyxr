@@ -90,6 +90,7 @@ impl App {
             b.set_metrics(Metrics::new(size, size * 1.4));
             b.set_size(Some(text.w as f32), Some(text.h as f32));
         });
+        crate::text::color_emoji(&mut f.ed);
         f.ed.shape_as_needed(&mut self.fonts.fs, false);
         f.at = (text.x, text.y);
         let old = cv.push_clip(text);

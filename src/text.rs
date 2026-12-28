@@ -4,8 +4,8 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{Emoji, Id};
 use crate::view::display::Display;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Color as CtColor, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem, Metrics,
-    PlatformFallback, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
+    fontdb, Attrs, AttrsList, Buffer, Color as CtColor, Edit, Editor, Ellipsize, EllipsizeHeightLimit, Fallback,
+    Family, FontSystem, Metrics, PlatformFallback, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
 };
 use std::collections::{HashMap, HashSet};
 use unicode_script::Script;
@@ -588,6 +588,32 @@ pub fn split_emoji(s: &str) -> Vec<(&str, bool)> {
         out.push((&s[start..], cur));
     }
     out
+}
+
+/// Shows the emoji in what is being written in colour. Text typed after one would go on in
+/// its font, and other fonts have them in black and white.
+pub fn color_emoji(ed: &mut Editor<'static>) {
+    ed.with_buffer_mut(|b| {
+        for line in &mut b.lines {
+            let plain = line.attrs_list().spans_iter().next().is_none();
+            let parts = split_emoji(line.text());
+            if plain && parts.iter().all(|p| !p.1) {
+                continue;
+            }
+            let base = line.attrs_list().defaults();
+            let mut attrs = AttrsList::new(&base);
+            let color = base.clone().family(Family::Name(EMOJI_FONT));
+            let mut at = 0;
+            for (part, emoji) in parts {
+                if emoji {
+                    attrs.add_span(at..at + part.len(), &color);
+                }
+                at += part.len();
+            }
+            // Changes nothing if it is the same as before.
+            line.set_attrs_list(attrs);
+        }
+    });
 }
 
 /// Text without the marks that turn the direction of what comes after them. With those,

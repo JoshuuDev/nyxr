@@ -964,6 +964,7 @@ impl App {
                 b.set_metrics(Metrics::new(size, lh as f32));
                 b.set_size(Some(text.w as f32), None);
             });
+            crate::text::color_emoji(ed);
             ed.shape_as_needed(&mut self.fonts.fs, false);
             // Keep the cursor in view.
             let (_, cy) = ed.cursor_position().unwrap_or((0, 0));

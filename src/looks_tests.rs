@@ -822,3 +822,29 @@ fn desktop_long_messages_only_fold_at_the_safety_limit() {
         }
     }
 }
+
+#[test]
+fn emoji_being_written_have_the_colour_font_and_what_follows_does_not() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let fonts = |a: &App| -> Vec<(String, bool)> {
+        let line = a.ed.with_buffer(|b| {
+            let l = &b.lines[0];
+            let list = l.attrs_list();
+            let is = |i| list.get_span(i).family == cosmic_text::Family::Name(text::EMOJI_FONT);
+            l.text().char_indices().map(|(i, c)| (c.to_string(), is(i))).collect::<Vec<_>>()
+        });
+        line
+    };
+    for c in ["a", "\u{1f389}", "b"] {
+        d.a.typed(c);
+    }
+    let want = [("a", false), ("\u{1f389}", true), ("b", false)].map(|(s, on)| (s.to_string(), on));
+    assert_eq!(fonts(&d.a), want);
+    d.a.restyle();
+    assert_eq!(fonts(&d.a), want);
+    d.a.set_editor("\u{1f389}");
+    d.press_key(K::Back, false);
+    d.a.typed("x");
+    assert_eq!(fonts(&d.a), [("x".to_string(), false)]);
+}

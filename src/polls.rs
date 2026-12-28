@@ -1736,6 +1736,7 @@ impl App {
                 b.set_metrics(Metrics::new(size, lh as f32));
                 b.set_size(Some((bw - 2 * inset - cw).max(40) as f32), None);
             });
+            crate::text::color_emoji(ed);
             ed.shape_as_needed(&mut self.fonts.fs, false);
             let lines = ed.with_buffer(|b| b.layout_runs().count().max(1) as i32);
             let bh = (lines * lh + 2 * inset).max(side);

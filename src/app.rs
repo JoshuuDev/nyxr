@@ -1825,6 +1825,7 @@ impl App {
         self.ed.with_buffer_mut(|b| b.set_text(s, &a, Shaping::Advanced, None));
         self.ed.set_selection(Selection::None);
         self.ed.action(&mut self.fonts.fs, Action::Motion(Motion::BufferEnd));
+        text::color_emoji(&mut self.ed);
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = s.into();
@@ -1841,6 +1842,7 @@ impl App {
     }
 
     pub(crate) fn edited(&mut self) {
+        text::color_emoji(&mut self.ed);
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = self.ed_string();
