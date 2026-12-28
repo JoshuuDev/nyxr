@@ -1460,7 +1460,7 @@ impl App {
             }
             let bot = ch.kind == 1 && ch.recipients.first().is_some_and(|u| u.bot);
             let room = if bot { right - x - self.px(38.0) } else { right - x };
-            let face = if flux && guild && !on && !unread { Face::Regular } else { Face::Name };
+            let face = if guild && !on && !unread { Face::Regular } else { Face::Name };
             let nw = self.txt(cv, &name, x, cy, room, face, col);
             if bot {
                 let mut v = Vec::new();
