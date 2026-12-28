@@ -18,7 +18,8 @@
 - Pointing at a server shows its name, how many people are there and online, and who is in
   voice or live.
 - Messages that mention you stand out in a colour of their own.
-- Role icons beside names. The settings can hide them.
+- Role icons beside names, also in search results, pins and the inbox. The settings can hide
+  them.
 - Replies to pictures and other messages without text say what is in them. Forwarded messages
   look as they do in Fluxer and say where they are from.
 - Who started a thread is marked, and the first message of a post has buttons to react, follow

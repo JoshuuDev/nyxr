@@ -848,3 +848,17 @@ fn emoji_being_written_have_the_colour_font_and_what_follows_does_not() {
     d.a.typed("x");
     assert_eq!(fonts(&d.a), [("x".to_string(), false)]);
 }
+
+#[test]
+fn cards_show_role_icons_like_the_chat() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let g = &mut d.a.d.guilds[0];
+    g.members.insert(MIRA, Mem { roles: vec![77], ..Default::default() });
+    g.roles.insert(77, Role { id: 77, unicode_emoji: Some("\u{1f389}".into()), ..Default::default() });
+    let m = msg(990, GENERAL, MIRA);
+    let guild = d.a.guild_of(GENERAL);
+    assert!(d.a.role_icon(&m, guild, 18).is_some());
+    d.a.cfg.display.role_icons = false;
+    assert!(d.a.role_icon(&m, guild, 18).is_none());
+}

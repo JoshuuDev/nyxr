@@ -195,6 +195,12 @@ impl App {
         }
         out.push(Part { r: Rect::new(nx, y, nw + 1, h), k: Pk::Label(name, Face::MsgName, col), act });
         let mut right = nx + nw;
+        let side = self.px(18.0 * self.cfg.size(Sz::Text));
+        if let Some(k) = self.role_icon(m, guild, side).filter(|_| right + gap + side < x + inner) {
+            let r = Rect::new(right + self.px(4.0), y + (h - side) / 2, side, side);
+            right = r.right();
+            out.push(Part { r, k, act: None });
+        }
         let tag = match (person, m.author.bot) {
             (false, _) => "WEBHOOK",
             (_, true) => "BOT",

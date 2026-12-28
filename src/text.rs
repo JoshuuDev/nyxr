@@ -1242,6 +1242,22 @@ impl Fonts {
         w
     }
 
+    /// One emoji as large as fits in a square, whatever the font makes of its size.
+    pub fn emoji_in(&mut self, cv: &mut Canvas, s: &str, r: Rect, c: Color) {
+        let mut size = r.h as f32;
+        let mut k = self.label(s, EMOJI_FONT, size, false, i32::MAX, false);
+        let w = self.labels[&k].w;
+        if w > r.w {
+            size *= r.w as f32 / w as f32;
+            k = self.label(s, EMOJI_FONT, size, false, i32::MAX, false);
+        }
+        let t = &self.labels[&k];
+        let (x, y) = (r.x + (r.w - t.w) / 2, r.y + (r.h - t.h) / 2);
+        if cv.visible(&r) {
+            t.draw(&mut self.fs, &mut self.cache, cv, x, y, c);
+        }
+    }
+
     pub fn draw(&mut self, cv: &mut Canvas, b: &Buffer, x: i32, y: i32, c: Color, show: &dyn Fn(usize) -> bool) {
         glyphs(&mut self.fs, &mut self.cache, cv, b, x, y, c, show);
         if self.cache.image_cache.len() > 2500 {

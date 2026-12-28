@@ -87,6 +87,8 @@ pub(crate) enum Pk {
     CopyCode,
     AddReaction,
     Centre(String, Face, Color),
+    /// One emoji that fills its place.
+    Emoji(String),
     /// The star on a picture, which shows while the pointer is there.
     Star(Box<Keep>),
     Audio(Box<crate::audio::Clip>),
@@ -2721,6 +2723,7 @@ impl App {
                         cv.fill(Rect::new(pr.x, pr.bottom() - self.px(2.0), pr.w, self.px(1.0)), *col);
                     }
                 }
+                Pk::Emoji(s) => self.fonts.emoji_in(cv, s, pr, c.text),
                 Pk::Centre(s, face, col) => self.centre(cv, s, pr, *face, *col),
                 Pk::LoadText(id, url) => {
                     if !pr.intersect(&area).empty() && msg != 0 {
@@ -3666,19 +3669,8 @@ impl App {
             let separate = tag_w > 0 && tag_w + gap + self.px(40.0) > w;
             let mut name_w = if separate || tag_w == 0 { w } else { w - tag_w - gap };
             let icon_size = self.px(18. * self.cfg.size(Sz::Text));
-            let icon = if self.cfg.display.role_icons
-                && m.webhook_id == 0
-                && f & display::SAMPLE == 0
-                && name_w > self.px(72.) + icon_size + gap
-            {
-                self.d.guild(guild).and_then(|g| g.icon_role(m.author.id)).and_then(|role| {
-                    self.role_picture(role, icon_size)
-                        .map(|req| Pk::Pic(req, 0))
-                        .or_else(|| role.unicode_emoji.as_deref().map(|s| Pk::Centre(s.into(), Face::Msg, c.text)))
-                })
-            } else {
-                None
-            };
+            let wide = f & display::SAMPLE == 0 && name_w > self.px(72.) + icon_size + gap;
+            let icon = if wide { self.role_icon(m, guild, icon_size) } else { None };
             if icon.is_some() {
                 name_w -= icon_size + gap;
             }
@@ -4147,6 +4139,16 @@ impl App {
         chan.guild_id != 0 && !chan.is_thread() && !self.d.can_in(chan.id, crate::admin::PEOPLE)
     }
 
+    /// The icon of the highest role with one, beside the name of who wrote a message.
+    pub(crate) fn role_icon(&self, m: &Message, guild: Id, side: i32) -> Option<Pk> {
+        if !self.cfg.display.role_icons || m.webhook_id != 0 {
+            return None;
+        }
+        let role = self.d.guild(guild)?.icon_role(m.author.id)?;
+        let emoji = || role.unicode_emoji.clone().filter(|s| !s.is_empty()).map(|s| Pk::Emoji(s.into()));
+        self.role_picture(role, side).map(|req| Pk::Pic(req, 0)).or_else(emoji)
+    }
+
     fn role_picture(&self, role: &Role, side: i32) -> Option<ImgReq> {
         let hash = role.icon.as_deref().filter(|s| !s.is_empty())?;
         let size = side.clamp(16, 512);
@@ -4228,7 +4230,7 @@ impl App {
                             self.pic(cv, icon, &req, 0);
                             x += d + self.px(4.);
                         } else if let Some(emoji) = role.unicode_emoji.clone() {
-                            self.centre(cv, &emoji, icon, Face::Ui, c.text);
+                            self.fonts.emoji_in(cv, &emoji, icon, c.text);
                             x += d + self.px(4.);
                         }
                     }

@@ -181,8 +181,10 @@ for g in range(opt.guilds):
     if opt.instance and not g:
         # Same account and channel IDs on two unrelated instances.
         chans[2]["id"] = "900000000000000001"
-    roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True},
-             {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0"},
+    roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True,
+              "icon": "operator" if g == 0 else None},
+             {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0", "hoist": g == 0,
+              "unicode_emoji": "\U0001f6e1\ufe0f" if g == 0 else None},
              {"id": gid, "name": "@everyone", "color": 0, "position": 0, "permissions": "70368745245760"}]
     features = ["VANITY_URL", "CHANNEL_THREADS", "SELF_ASSIGNABLE_ROLES", "SELF_ASSIGNABLE_ROLES_ENABLED", "BANNER", "INVITE_SPLASH"]
     GUILDS.append({"id": gid, "properties": {"features": features + (["MEMBER_DMS_DISABLED"] if g == 1 else []),
