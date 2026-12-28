@@ -86,6 +86,11 @@ for contrast.
 | Messages | 40 pictures, text starts at 64 | 40 pictures, text starts at 68, taller names and reactions |
 | Members | 224 wide, 28 pictures | 264 wide, 32 pictures and more space between rows |
 
+In the Fluxer layout the first button opens direct messages. Quick switcher,
+Friends and Personal notes (when available) are above the conversations.
+Scroll past the last server to explore public servers or add one. Message
+headers show the day and time, or just the time in compact and narrow views.
+
 Both group messages within seven minutes. Dragged list widths carry over.
 Double-click a divider to use the current layout's width again. A narrow
 window gives priority to the chat. The channel switcher and call controls

@@ -457,3 +457,33 @@ impl App {
         self.popup.is_none() && matches!(self.place, Place::Guild(g) if self.d.can(g, CHANNELS))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Config;
+
+    #[test]
+    fn dropping_over_rail_actions_comes_after_the_last_open_folder() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.);
+        a.cfg.layout = crate::view::Layout::Fluxer;
+        a.d.guilds = (1..=4).map(|id| Guild { id, ..Default::default() }).collect();
+        a.d.set.guild_folders = serde_json::from_value(serde_json::json!([
+            {"guild_ids":[1,2]}, {"id":7,"guild_ids":[3,4]}
+        ])).unwrap();
+        let list = Rect::new(0, 0, 72, 240);
+        a.haul.rail = list;
+        for y in [100, -50] {
+            a.haul.spots.clear();
+            let last = Rect::new(14, y, 44, 44);
+            a.haul_spot(last, list, Load::Server(What::Server(4)), true);
+            a.mouse = (36, last.bottom() + 32);
+            let Some((Aim::Server(to), mark)) = a.server_aim(What::Server(1)) else { panic!("no drop") };
+            assert_eq!(to, To::Beside(What::Folder(7), true));
+            assert!(!mark.intersect(&list).empty());
+            a.mouse.1 = last.bottom();
+            assert!(matches!(a.server_aim(What::Server(1)), Some((Aim::Server(To::Beside(What::Server(4), true)), _))));
+        }
+    }
+}

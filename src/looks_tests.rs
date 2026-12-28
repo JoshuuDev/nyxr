@@ -453,3 +453,53 @@ fn changing_layout_preserves_the_reading_position() {
         assert_eq!((now, y), (id, offset));
     }
 }
+
+#[test]
+fn desktop_server_actions_scroll_after_servers_and_never_become_drag_targets() {
+    use crate::join::Do;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    for flux in [false, true] {
+        d.a.act(Act::Layout(if flux { crate::view::Layout::Fluxer } else { crate::view::Layout::Nyxr }));
+        d.paint();
+        let order: Vec<_> = d.a.hits.iter().filter_map(|h| match h.act {
+            Act::View(p) => Some(p),
+            _ => None,
+        }).collect();
+        let front = if flux { [Place::Dms, Place::Favs] } else { [Place::Favs, Place::Dms] };
+        assert_eq!(&order[..2], &front);
+    }
+    d.a.resize(900, 245, 1.);
+    d.a.rail_scroll = 10000.;
+    d.paint();
+    let action = |want: fn(&Do) -> bool| d.a.hits.iter().find(|h| matches!(&h.act, Act::Servers(s) if want(s))).unwrap().r;
+    let add = action(|a| matches!(a, Do::Open));
+    let explore = action(|a| matches!(a, Do::Explore));
+    assert!(add.y > explore.bottom());
+    assert_eq!(add.intersect(&d.a.haul.rail), add);
+    for spot in &d.a.haul.spots {
+        assert!(spot.seen.intersect(&add).empty() && spot.seen.intersect(&explore).empty());
+    }
+}
+
+#[test]
+fn desktop_direct_navigation_counts_notes_once_when_revealing_a_chat() {
+    let mut d = desk();
+    for id in 300..320 {
+        let kind = if id == 300 { 999 } else { 1 };
+        d.a.d.channels.insert(id, Channel { id, kind, last_message_id: id + 1000, ..Default::default() });
+    }
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.resize(940, 400, 1.);
+    d.open(301, 990..1001);
+    d.paint();
+    assert!(d.a.side_scroll > 0.);
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Open(301)) && h.r.h > 30));
+    d.a.step_channel(false, false);
+    d.paint();
+    assert_eq!(d.a.chan, 300);
+    assert_eq!(d.a.side_scroll, 0.);
+    assert_eq!(d.a.hits.iter().filter(|h| matches!(h.act, Act::Open(300))).count(), 1);
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Friends(_))));
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Group(crate::group::Do::Pick(0)))));
+}

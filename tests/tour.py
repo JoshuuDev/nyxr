@@ -15,7 +15,7 @@ EXPECT = {
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
     "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
                r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses wired, shows familiar-dark',
-               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log lists restored: \[232, 224\]'],
+               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log where direct: Mira', r'log lists restored: \[232, 224\]'],
     "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
                 r'log composer second: "" reply false edit false files 0', r'log composer first: "First draft"',
                 r'log where away: off-topic', r'log where restored: general', r'log composer restart: "First draft"'],
