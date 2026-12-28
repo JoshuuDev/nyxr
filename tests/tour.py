@@ -16,7 +16,8 @@ EXPECT = {
                    r'log theme chosen: .*uses familiar-light, shows familiar-light', r'log lists chosen: \[320, 264\]',
                    r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
-    "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
+    "layout": [r'GET /banners/\d+/skyline\.webp .*"animated": "false"', r'GET /role-icons/\d+/operator\.webp ',
+               r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
                r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses familiar-dark, shows familiar-dark',
                r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log where direct: Mira', r'log lists restored: \[232, 224\]'],
     "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
@@ -447,6 +448,8 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem in ("drafts", "files"):
             sample_files(pathlib.Path(out or d))
         args = {"returning": ["--lose"], "first": ["--first"], "network": ["--faults"]}.get(tour.stem, [])
+        if tour.stem == "layout":
+            args = ["--layout"]
         if tour.stem == "devices":
             args = ["--devices"]
         if tour.stem in ("uploads", "forum-upload"):
