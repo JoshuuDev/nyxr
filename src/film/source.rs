@@ -349,6 +349,13 @@ mod tests {
         let near = body.len() - BEHIND;
         assert!(part(&mut s, near, 5000) == body[near..][..5000]);
         assert_eq!(seen.lock().unwrap().len(), 4);
+        // A slow player leaves all of it in memory, because nothing more is loaded.
+        {
+            let mut k = s.line.kept.lock().unwrap();
+            let old = near - k.start;
+            k.bytes.drain(..old);
+            k.start = near;
+        }
         assert!(part(&mut s, 1000, 5000) == body[1000..][..5000]);
         assert_eq!(seen.lock().unwrap()[4], (1000, FEW));
     }
