@@ -12,6 +12,7 @@ const REST: Duration = Duration::from_millis(400);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Sign {
+    Notes,
     Favourites,
     Messages,
     Add,
@@ -371,6 +372,7 @@ impl Sign {
     /// The word for it, what it does, its key, and the drawing.
     fn row(self) -> (&'static str, &'static str, Option<Cmd>, &'static [S]) {
         match self {
+            Sign::Notes => ("notes", "Personal notes", None, &[Line(&[(13.,4.),(4.,4.),(4.,20.),(20.,20.),(20.,11.)]),Line(&[(10.,14.),(11.,10.),(18.,3.),(21.,6.),(14.,13.),(10.,14.)])]),
             Sign::Favourites => ("★", "Favourites", None, STAR),
             Sign::Messages => ("@", "Direct messages", None, BUBBLE),
             Sign::Add => ("add", "Join or create a server", None, PLUS),
@@ -763,7 +765,8 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 69] = [
+    const ALL: [Sign; 70] = [
+        Sign::Notes,
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,

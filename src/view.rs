@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 mod activity;
 mod blocks;
 pub mod display;
+mod direct;
 mod edges;
 mod embeds;
 pub mod fonts;
@@ -1068,7 +1069,10 @@ impl App {
         };
         let edge = self.px(EDGE);
         let mut tw = area.w - 2 * edge;
-        if place == Place::Dms {
+        let direct = flux && place == Place::Dms;
+        if direct {
+            self.quick_switcher(cv, Rect::new(area.x, 0, area.w - line, hh));
+        } else if place == Place::Dms {
             let n = self.d.requests();
             let circle = if n > 0 { Circle::Requests } else { Circle::Friends };
             let mut right = area.right() - self.px(9.0);
@@ -1105,10 +1109,13 @@ impl App {
             let s = crate::counts::label(online, members);
             self.txt(cv, &s, area.x + edge, hh / 2 + self.px(10.0), tw, Face::Small, c.muted);
         }
-        self.txt(cv, &title, area.x + edge, mid, tw, Face::Name, c.bright);
+        if !direct {
+            self.txt(cv, &title, area.x + edge, mid, tw, Face::Name, c.bright);
+        }
         self.rule(cv, area.x, hh, area.w - line);
 
-        let chans = self.side_channels();
+        let mut chans = self.side_channels().into_iter().peekable();
+        let notes = if direct { chans.next_if(|id| self.d.channels[id].kind == 999) } else { None };
         // People are listed below the voice channel they are in.
         let mut rows: Vec<(Id, Option<String>)> = Vec::new();
         for id in chans {
@@ -1129,7 +1136,8 @@ impl App {
         self.voice.spots.clear();
         let guild = matches!(place, Place::Guild(1..));
         let rh = self.px(if guild { m.channel } else { m.member });
-        let start = self.px(if flux { 4. } else { 7. });
+        let start = self.px(if direct { 8. } else if flux { 4. } else { 7. });
+        let nav = if direct { (2 + i32::from(notes.is_some())) * rh } else { 0 };
         let height = |a: &App, id, person| {
             if !flux || !guild {
                 rh
@@ -1142,24 +1150,30 @@ impl App {
             }
         };
         let mut reveal = std::mem::take(&mut self.reveal_channel);
+        if reveal && notes == Some(self.chan) {
+            self.side_scroll = 0.;
+        }
         let mut total = rows.len() as i32 * rh;
         if reveal || flux && guild {
             total = 0;
             for (id, who) in &rows {
                 let h = height(self, *id, who.is_some());
                 if reveal && *id == self.chan {
-                    let top = start + total;
+                    let top = start + nav + total;
                     self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
                     reveal = false;
                 }
                 total += h;
             }
         }
-        total += self.px(16.0);
+        total += nav + self.px(16.0);
         self.side_scroll = self.side_scroll.min((total - list.h).max(0) as f32);
         let old = cv.push_clip(list);
         let mut y = list.y + start - self.side_scroll as i32;
-        if rows.is_empty() {
+        if direct {
+            self.direct_nav(cv, list, y, rh, notes);
+            y += nav;
+        } else if rows.is_empty() {
             let s = match place {
                 Place::Favs => "Right-click a channel to add it here.",
                 Place::Dms => "Open Friends to start a chat.",
@@ -1302,18 +1316,7 @@ impl App {
             if ch.is_dm() {
                 let s = self.px(m.picture);
                 let av = Rect::new(x, cy - s / 2, s, s);
-                match ch.recipients.first() {
-                    Some(u) if ch.kind == 1 => {
-                        let (m, under) = (self.mark_of(u.id), if on { c.selected } else { c.sidebar });
-                        self.avatar_in(cv, &r, av, &u.clone(), 0);
-                        self.mark_view(cv, av, m, under);
-                    }
-                    _ => {
-                        let rad = s * self.round() / 100;
-                        let url = self.group_picture(&ch);
-                        self.icon(cv, av, url, &name, id, rad)
-                    }
-                }
+                self.direct_picture(cv, &ch, av, &r, &name, if on { c.selected } else { c.sidebar });
                 x += s + self.px(8.0);
             } else {
                 if ch.is_thread() && place != Place::Favs {
@@ -1534,7 +1537,13 @@ impl App {
             tool_hits.push(Hit { r, act: Act::Open(id), alt: Some(Act::ChanMenu(id)) });
             x = r.right() + self.px(8.0);
         }
-        let nw = if flux && right - x > self.px(68.) {
+        let nw = if flux && matches!(ch.kind, 1 | 3) {
+            let s = self.px(m.picture).min((right - x).max(0));
+            let av = Rect::new(x, (hh - s) / 2, s, s);
+            if s > 0 { self.direct_picture(cv, &ch, av, &av, &name, c.bg); }
+            x += s + self.px(12.);
+            self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
+        } else if flux && right - x > self.px(68.) {
             let w = self.px(24.);
             self.chan_mark(cv, &ch, Rect::new(x, 0, w, hh), c.muted);
             x += w + self.px(12.);
@@ -1751,7 +1760,12 @@ impl App {
             let s = if self.in_forum() {
                 "What do you want to say?".into()
             } else {
-                format!("Message {}", self.d.chan_name(self.chan))
+                let prefix = match self.d.channels.get(&self.chan).filter(|_| flux) {
+                    Some(ch) if ch.guild_id != 0 => "#",
+                    Some(ch) if ch.kind == 1 => "@",
+                    _ => "",
+                };
+                format!("Message {prefix}{}", self.d.chan_name(self.chan))
             };
             // Beside the cursor, not under it.
             self.txt(cv, &s, ex + small, vis.y + lh / 2, ew - small, Face::Msg, c.faint);
