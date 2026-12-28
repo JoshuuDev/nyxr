@@ -1137,6 +1137,7 @@ impl App {
             col: role.map(|r| self.theme.readable(r)),
             face: Some(self.d.users.get(&u).cloned().unwrap_or(made)),
             on: over.then(|| a.marked.contains(&u)),
+            mark: admin::Mark::Many,
             main: over.then(|| act(Do::Mark(u))),
             acts,
             ..Default::default()

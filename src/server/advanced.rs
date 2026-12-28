@@ -64,7 +64,7 @@ impl App {
             );
             rows.push(Line {
                 text: "Warning text".into(),
-                sub: if text.is_empty() { "Default".into() } else { text.clone() },
+                now: if text.is_empty() { "Default".into() } else { text.clone() },
                 acts: vec![("Edit", edit)],
                 ..Default::default()
             });
@@ -84,8 +84,8 @@ impl App {
             let reset = patch(json!({"message_history_cutoff":null}));
             acts.push(("Clear", sure("Hide all history from members without history permission?".into(), reset)));
         }
-        let sub = cutoff.map_or_else(|| "No history".into(), |t| format!("After {}", self.cfg.display.full_time(t)));
-        rows.push(Line { text: "Message history".into(), sub, acts, ..Default::default() });
+        let now = cutoff.map_or_else(|| "No history".into(), |t| format!("After {}", self.cfg.display.full_time(t)));
+        rows.push(Line { text: "Message history".into(), now, acts, ..Default::default() });
         rows.push(heading("Names and appearance"));
         rows.push(flag(
             "Allow spaces and capitals in text channel names",
@@ -116,7 +116,7 @@ impl App {
             rows.push(heading("Moderation"));
             rows.push(Line {
                 text: "Require two-factor authentication".into(),
-                sub: "Change in Fluxer".into(),
+                hint: "Change it in Fluxer.".into(),
                 on: Some(o.mfa_level == 1),
                 ..Default::default()
             });

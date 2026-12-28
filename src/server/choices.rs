@@ -135,6 +135,7 @@ impl App {
                     text: r.name.clone(),
                     sub: choice.description.clone(),
                     on: Some(m.roles.contains(&r.id)),
+                    mark: if s.max_roles == 1 { Mark::One } else { Mark::Many },
                     col: (main.is_some() && r.color != 0).then(|| self.theme.readable(r.color)),
                     main,
                     ..Default::default()

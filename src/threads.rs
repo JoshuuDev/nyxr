@@ -1,7 +1,7 @@
 //! Threads, and the forums whose posts are threads. A thread is a channel like
 //! any other here; it only takes its permissions from the one it is in.
 
-use crate::admin::{ask, req, sure, Line, Listing, Req, PRIVATE, PUBLIC, THREADS};
+use crate::admin::{ask, req, sure, Line, Listing, Mark, Req, PRIVATE, PUBLIC, THREADS};
 use crate::app::*;
 use crate::canvas::{Canvas, Rect};
 use crate::images::ImgReq;
@@ -500,6 +500,7 @@ impl App {
                 let row = |text, on, body| Line {
                     text,
                     on: Some(on),
+                    mark: Mark::One,
                     main: (!on).then(|| self.patch(c.id, body)),
                     ..Default::default()
                 };
@@ -529,7 +530,7 @@ impl App {
                     }
                     let ok = self.d.tag_ok(c.parent_id, tag) && to.len() <= MOST_TAGS;
                     let main = ok.then(|| self.patch(c.id, json!({"applied_tags": to})));
-                    Line { text: tag.name.clone(), on: Some(on), main, ..Default::default() }
+                    Line { text: tag.name.clone(), on: Some(on), mark: Mark::Many, main, ..Default::default() }
                 });
                 (format!("Up to {MOST_TAGS} tags."), vec![], rows.collect())
             }
@@ -550,6 +551,7 @@ impl App {
                     Line {
                         text: t.name.clone(),
                         on: Some(t.moderated),
+                        mark: Mark::Many,
                         main: Some(Act::Do(Box::new(req("PUT", path.clone(), whole(!t.moderated), "")))),
                         acts: vec![
                             ("Rename", ask(format!("Rename {}", t.name), &t.name, "Tag name", "name", name)),
