@@ -41,6 +41,7 @@
 - The settings can turn off "Show more" for long messages.
 - Emoji are in colour in the message box and other text fields, also if a font with black and
   white ones is installed.
+- What a server notifies of is in one menu, "Notifications".
 - The moderator panel can be made wider by dragging its edge.
 - Clicking an action in the moderator panel shows its details, with buttons to who did it and
   whom it was about.

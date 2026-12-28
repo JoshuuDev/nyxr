@@ -2552,7 +2552,11 @@ fn the_notification_menu_explains_what_will_be_inherited() {
     assert!(items.iter().any(|(s, _)| s == "Category · Only mentions"));
     d.a.act(Act::GuildMenu(TEA));
     let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!() };
-    assert!(items.iter().any(|(_, a)| matches!(a, Act::Notify(TEA, 0, crate::notify::Change::Level(3)))));
+    let items = items.iter().find_map(|(s, a)| match a {
+        Act::More(items) if s == "Notifications" => Some(items),
+        _ => None,
+    });
+    assert!(items.unwrap().iter().any(|(_, a)| matches!(a, Act::Notify(TEA, 0, crate::notify::Change::Level(3)))));
 }
 
 #[test]

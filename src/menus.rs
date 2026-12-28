@@ -350,24 +350,26 @@ impl App {
         v
     }
 
+    /// What a server notifies of, which of it is on, and the rest of its alerts.
+    fn notice_items(&self, g: Id) -> Vec<Item> {
+        let now = self.d.gset.get(&g).map_or(3, |s| s.message_notifications);
+        let level = |(n, name): (i32, &str)| {
+            let text = if n == now { format!("{name} (current)") } else { name.into() };
+            (text, Act::Notify(g, 0, crate::notify::Change::Level(n)))
+        };
+        let mut v: Vec<Item> =
+            [(0, "All messages"), (1, "Only mentions"), (2, "Nothing"), (3, "Server default")].map(level).into();
+        v.extend([gap(), ("Mentions and mobile alerts".into(), Act::ServerAlerts(g))]);
+        v
+    }
+
     pub(crate) fn guild_menu(&mut self, g: Id) {
         let mut v = vec![("Mark all as read".into(), Act::MarkGuild(g))];
         v.extend(self.invite_channel(g).into_iter().flat_map(|c| self.invite_items(c)));
         let (own, mut last) = split(self.guild_items(g));
         v.extend(own);
         v.push(gap());
-        let level = self.d.gset.get(&g).map_or(3, |s| s.message_notifications);
-        for (n, name) in [(0, "all messages"), (1, "only mentions"), (2, "nothing")] {
-            if n != level {
-                let a = Act::Notify(g, 0, crate::notify::Change::Level(n));
-                v.push((format!("Notify for {name}"), a));
-            }
-        }
-        if level != 3 {
-            v.push(("Use server default".into(), Act::Notify(g, 0, crate::notify::Change::Level(3))));
-        }
-        v.push(("Mentions and mobile alerts".into(), Act::ServerAlerts(g)));
-        v.push(gap());
+        v.push(("Notifications".into(), Act::More(self.notice_items(g))));
         v.extend(self.mute_items(g, 0, "server"));
         v.push(self.d.hide_muted_item(g));
         v.push(gap());
