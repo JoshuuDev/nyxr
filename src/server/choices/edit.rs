@@ -169,7 +169,7 @@ impl App {
         let content = field("Section text", &s.content, "Shown above the roles", 0, "section_text");
         rows.push(Line {
             text: "Section text".into(),
-            sub: s.content.clone(),
+            now: s.content.clone(),
             acts: vec![("Edit", content)],
             ..Default::default()
         });
@@ -177,7 +177,7 @@ impl App {
         let set = field("Maximum roles", &limit, "1 to 25, empty for no limit", 0, "section_limit");
         rows.push(Line {
             text: "Maximum roles".into(),
-            sub: if limit.is_empty() { "No limit".into() } else { limit },
+            now: if limit.is_empty() { "No limit".into() } else { limit },
             acts: vec![("Change", set)],
             ..Default::default()
         });
@@ -208,7 +208,7 @@ impl App {
         let open = s.required_role_ids.is_empty();
         rows.push(Line {
             text: "Who can choose".into(),
-            sub: if open { "Everyone" } else { "Members with any of these roles" }.into(),
+            now: if open { "Everyone" } else { "Members with any of these roles" }.into(),
             acts: if s.required_role_ids.len() < MOST { menu(true) } else { vec![] },
             ..Default::default()
         });

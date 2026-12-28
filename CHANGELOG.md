@@ -69,6 +69,28 @@
 - Unlocking a channel you locked brings back exactly what was allowed before, not only
   what wasn't forbidden.
 
+## 0.7.2
+
+- Settings are easier to read: more room, groups with headings, and larger text for what
+  you can choose. Buttons look like buttons, the chosen option is filled in the theme's
+  accent colour, and switches look different from lists where you pick one. A button that
+  opens a menu has an arrow.
+- Settings are sorted into "You" and "App". Sizes, icons and movement have a page of their
+  own, Interface, so the list of themes no longer hides them.
+- Search all settings with "Find a setting".
+- Sliders in the settings work with the keyboard: Tab to one, then Left and Right.
+- Clearer words, such as "Copy theme", "Push to talk" and "Switch theme with the system".
+- Server settings and other lists have the same rows. In a narrow window, buttons move
+  below the text or into a menu instead of covering it. In a narrow or low window, one
+  menu beside the title replaces the rows of pages.
+- Right-click a link in a message to copy or open that link. The link to the message
+  itself is now called "Copy message link".
+- Private channels have the lock in their sign, announcements a megaphone, and tabs the
+  same signs as the channel list.
+- The Fluxer layout is closer to Fluxer again: banners, the buttons at the top, headings
+  of the member list, people in voice channels, reactions, and channels you can't write
+  in. Long messages are shown whole unless they are very long.
+
 ## 0.7.1
 
 - Clicking a theme saves it at once. Undo in Settings, Look brings back what you had when

@@ -60,7 +60,13 @@ impl App {
         for (id, name) in STATUS {
             let on = s.status == id;
             let end = s.status_resets_at.as_deref().and_then(iso_secs).filter(|_| on);
-            let mut line = Line { text: name.into(), on: Some(on), main: Some(self.appear(id)), ..Default::default() };
+            let mut line = Line {
+                text: name.into(),
+                on: Some(on),
+                mark: Mark::One,
+                main: Some(self.appear(id)),
+                ..Default::default()
+            };
             if let Some(t) = end {
                 line.sub = format!("Until {}", self.cfg.display.full_time(t));
             }
@@ -85,7 +91,7 @@ impl App {
             let end = doing.expires_at.as_deref().and_then(iso_secs);
             v.push(Line {
                 text: "Clears".into(),
-                sub: end.map_or_else(|| "never".into(), |t| self.cfg.display.full_time(t)),
+                now: end.map_or_else(|| "Never".into(), |t| self.cfg.display.full_time(t)),
                 acts: vec![("Set duration", Act::StatusTime(None))],
                 ..Default::default()
             });

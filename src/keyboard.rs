@@ -47,6 +47,7 @@ impl Hit {
             | Act::Jump(i)
             | Act::View(crate::app::Place::Guild(i))
             | Act::Goto(_, i) => Some(*i),
+            Act::Volume(i) => Some(*i),
             Act::Mod(d) => Some(d.mark()),
             _ => None,
         };
@@ -86,13 +87,15 @@ impl App {
 
     fn stops(&self) -> impl DoubleEndedIterator<Item = (usize, &Hit)> {
         let search = self.key_level() == 1;
+        // The arrows move a slider of a page. In a menu they go from row to row.
+        let slides = matches!(self.popup, Some(Popup::Settings { .. }));
         self.hits.iter().enumerate().filter(move |(i, h)| {
             let (x, y) = middle(h.r);
             h.r.w >= 4 && h.r.h >= 4 && x >= 0 && y >= 0 && x < self.size.0 && y < self.size.1
                 && (!search || self.area_right.contains(x, y))
                 // The first popup hit is the full-window outside click.
                 && (*i != 0 || !matches!(h.act, Act::Close))
-                && h.primary().is_some()
+                && (h.primary().is_some() || slides && matches!(h.act, Act::Volume(_)))
         })
     }
 
@@ -394,6 +397,10 @@ impl App {
         }
         if e.k != K::Tab && !arrows {
             return false;
+        }
+        if let (Some(&Act::Volume(u)), K::Left | K::Right) = (at.map(|i| &self.hits[i].act), e.k) {
+            self.slide_by(u, e.k == K::Right);
+            return true;
         }
         let next = match at {
             Some(i) if arrows => self.direction(i, e.k),

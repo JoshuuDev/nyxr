@@ -272,11 +272,28 @@ impl Ban {
     }
 }
 
+/// What a row that is on or off looks like.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Mark {
+    /// Independent of the other rows.
+    #[default]
+    Switch,
+    /// Only one row of the list is on.
+    One,
+    /// Any number of rows of the list are on.
+    Many,
+}
+
 /// One row of a page.
 #[derive(Default)]
 pub struct Line {
     pub text: String,
+    /// More about it, after the text.
     pub sub: String,
+    /// Explains the text, below it.
+    pub hint: String,
+    /// How it is now, beside what changes it.
+    pub now: String,
     /// A heading over the rows that follow.
     pub head: bool,
     pub col: Option<Color>,
@@ -290,8 +307,9 @@ pub struct Line {
     pub friend: Option<Id>,
     /// The picture is a sticker's.
     pub sticker: bool,
-    /// Present for a switch.
+    /// Present for what is on or off, and drawn as `mark` says.
     pub on: Option<bool>,
+    pub mark: Mark,
     /// Whose loudness can be set here, see `App::volume`.
     pub slide: Option<Id>,
     /// How far a bar is filled, from 0 to 1.
@@ -300,6 +318,8 @@ pub struct Line {
     pub acts: Vec<(&'static str, Act)>,
     /// Which of `acts` is how it is now, where they are choices.
     pub chosen: Option<usize>,
+    /// How many of `acts` before and after the choices are not among them.
+    pub apart: (usize, usize),
     /// Colours to choose from, and whether one is what it is now.
     pub dots: Vec<(Color, Act, bool)>,
     /// What a right click does.
@@ -311,6 +331,36 @@ pub struct Line {
 /// A heading over the rows that follow.
 pub fn heading(s: &str) -> Line {
     Line { text: s.into(), head: true, ..Default::default() }
+}
+
+impl Line {
+    /// People, emoji and such. Their names may be cut to keep the buttons beside them.
+    fn listed(&self) -> bool {
+        self.face.is_some() || self.friend.is_some() || self.emoji.is_some() || self.sample.is_some()
+    }
+}
+
+/// The colours of controls on a panel.
+#[derive(Clone, Copy)]
+pub struct Ink {
+    /// Around buttons and choices.
+    edge: Color,
+    /// Between two rows.
+    line: Color,
+    /// Behind the one chosen, and behind a choice to leave it open.
+    pub chosen: Color,
+    pub quiet: Color,
+}
+
+/// How a row uses its room.
+struct Fit {
+    h: i32,
+    /// The controls stand below the text.
+    below: bool,
+    /// Where the controls begin, and how wide they and one slider are.
+    x: i32,
+    wide: i32,
+    bar: i32,
 }
 
 /// A page: what it says first, its buttons, its rows.
@@ -886,7 +936,7 @@ impl App {
                 let new = req("POST", format!("/guilds/{g}/roles"), json!({}), "");
                 let rows = roles.iter().map(|r| Line {
                     text: r.name.clone(),
-                    sub: if r.id == g { "what everyone may do".into() } else { String::new() },
+                    sub: if r.id == g { "What everyone may do".into() } else { String::new() },
                     col: tint(r),
                     main: Some(Act::Admin(g, Page::Role(r.id))),
                     alt: Some(Act::Order(Do::Role(g, r.id))),
@@ -977,6 +1027,7 @@ impl App {
                         text: r.name.clone(),
                         col: tint(r),
                         on: Some(on),
+                        mark: Mark::Many,
                         main: (r.rank() < rank && !r.managed).then_some(act),
                         ..Default::default()
                     }
@@ -1068,26 +1119,45 @@ impl App {
     }
 
     /// A settings window: a title, tabs, and the space for what they show. Many
-    /// tabs stand below each other on the left, where there is room for that.
+    /// tabs stand below each other on the left, where there is room for that. A
+    /// tab that does nothing is a heading over those that follow.
     pub fn shell(&mut self, cv: &mut Canvas, title: &str, tabs: Vec<(&str, Act, bool)>) -> Rect {
         let t = self.theme.clone();
         let c = &t.colors;
         let pad = self.px(EDGE);
-        let many = tabs.len() > 5 && self.size.0 >= self.px(660.0);
-        let most = if many { (900.0, 640.0) } else { (780.0, 600.0) };
+        self.strip = Rect::default();
+        let caption = |act: &Act| matches!(act, Act::Block);
+        let caps = tabs.iter().filter(|t| caption(&t.1)).count() as i32;
+        let pages = tabs.len() as i32 - caps;
+        let many = pages > 5 && self.size.0 >= self.px(660.0);
+        let most = if many { (1000.0, 800.0) } else { (820.0, 680.0) };
         let (w, h) = (self.px(most.0).min(self.size.0 - 2 * pad), self.px(most.1).min(self.size.1 - 2 * pad));
         let r = Rect::new((self.size.0 - w) / 2, (self.size.1 - h) / 2, w, h);
         self.panel(cv, r);
         let close = Rect::new(r.right() - pad - self.px(28.0), r.y + self.px(12.0), self.px(28.0), self.px(28.0));
-        let side_h = self.px(48.0) + tabs.len() as i32 * (self.px(32.0) + self.px(2.0));
-        if many && side_h <= h - pad / 2 {
-            let side = self.px(156.0);
+        let (top, th) = (self.px(48.0), self.px(30.0));
+        // A lower window moves them closer, then leaves the headings out.
+        let step = [(36.0, 34.0), (32.0, 28.0), (32.0, 0.0)]
+            .map(|(row, cap)| (self.px(row), self.px(cap)))
+            .into_iter()
+            .find(|(row, cap)| top + pages * row + caps * cap <= h - pad / 2);
+        if let Some((row, cap)) = step.filter(|_| many) {
+            let side = self.px(188.0);
             let line = self.px(t.shape.border.max(1) as f32);
             cv.fill(Rect::new(r.x + side, r.y + line, self.px(1.0), r.h - 2 * line), c.border);
             self.txt(cv, title, r.x + pad, r.y + self.px(26.0), side - pad - self.px(8.0), Face::Name, c.bright);
-            let (gap, th) = (self.px(8.0), self.px(32.0));
-            for (i, (s, act, on)) in tabs.into_iter().enumerate() {
-                let b = Rect::new(r.x + gap, r.y + self.px(48.0) + i as i32 * (th + self.px(2.0)), side - 2 * gap, th);
+            let gap = self.px(8.0);
+            let mut y = r.y + top;
+            for (s, act, on) in tabs {
+                if caption(&act) {
+                    if cap > 0 {
+                        self.txt(cv, s, r.x + pad, y + cap - self.px(12.0), side - 2 * pad, Face::Small, c.muted);
+                    }
+                    y += cap;
+                    continue;
+                }
+                let b = Rect::new(r.x + gap, y + (row - th) / 2, side - 2 * gap, th);
+                y += row;
                 let hot = self.hot(&b);
                 if on || hot {
                     cv.rrect(b, self.px(t.shape.radius as f32), if on { c.selected } else { c.hover });
@@ -1095,23 +1165,26 @@ impl App {
                 let col = match (on, hot) {
                     (true, _) => c.selected_text,
                     (_, true) => c.bright,
-                    _ => c.muted,
+                    _ => c.text,
                 };
-                self.txt(cv, s, b.x + self.px(8.0), b.y + th / 2, b.w - self.px(12.0), Face::Ui, col);
+                self.txt(cv, s, b.x + gap, b.y + th / 2, b.w - self.px(12.0), Face::Ui, col);
                 self.on(b, act);
             }
             self.cross(cv, close, Act::Close);
-            let (x, y) = (r.x + side + pad, r.y + self.px(48.0));
-            return Rect::new(x, y, r.right() - pad - x, r.bottom() - y - pad / 2);
+            let inner = self.px(24.0);
+            let (x, y) = (r.x + side + inner, r.y + self.px(50.0));
+            // Beside the cross there is room for a search field or a few buttons.
+            self.strip = Rect::new(x, r.y + self.px(9.0), close.x - inner / 2 - x, self.px(34.0));
+            return Rect::new(x, y, r.right() - inner - x, r.bottom() - y - pad / 2);
         }
-        self.txt(cv, title, r.x + pad, r.y + self.px(26.0), w - 2 * pad - close.w, Face::Name, c.bright);
         self.cross(cv, close, Act::Close);
+        let mut room = close.x - pad - r.x - pad;
         let bare = tabs.is_empty();
         let mut x = r.x + pad;
         let mut y = r.y + self.px(48.0);
         // A short settings window needs space for the page itself.
         let mut places = Vec::new();
-        for &(s, _, _) in &tabs {
+        for &(s, _, _) in tabs.iter().filter(|t| !caption(&t.1)) {
             let tw = (self.tw(s, Face::Ui) + self.px(24.0)).min(w - 2 * pad);
             if x + tw > r.right() - pad && x > r.x + pad {
                 x = r.x + pad;
@@ -1120,20 +1193,27 @@ impl App {
             places.push(Rect::new(x, y, tw, self.px(30.0)));
             x += tw + self.px(4.0);
         }
-        let settings = matches!(tabs.first(), Some((_, Act::Settings(_) | Act::Admin(..), _)));
-        if settings && y > r.bottom() - self.px(144.0) {
+        let settings = tabs.iter().any(|t| matches!(t.1, Act::Settings(_) | Act::Admin(..)));
+        let menu = settings && (y > r.y + self.px(48.0) || y > r.bottom() - self.px(144.0));
+        if menu {
+            // In the row of the title, so that the page starts right below it.
             y = r.y + self.px(48.0);
-            let name = tabs.iter().find(|t| t.2).map_or("Pages", |t| t.0);
-            let label = format!("{name} ...");
-            let menu = tabs.into_iter().map(|(s, a, _)| (s.to_string(), a)).collect();
-            let tw = (self.tw(&label, Face::Ui) + self.px(24.0)).min(w - 2 * pad);
-            self.tab(cv, Rect::new(r.x + pad, y, tw, self.px(30.0)), &label, Act::More(menu), true);
+            let name = tabs.iter().find(|t| t.2).map_or("Pages", |t| t.0).to_string();
+            let menu = tabs.into_iter().map(|(s, a, _)| if caption(&a) { gap() } else { (s.to_string(), a) }).collect();
+            let act = Act::More(menu);
+            let tw = self.framed_width(&name, &act).min(room);
+            let long = (self.tw(title, Face::Name) + pad).min(room - tw);
+            let ink = self.ink();
+            self.framed(cv, Rect::new(r.x + pad + long, r.y + self.px(11.0), tw, self.px(30.0)), None, &name, act, ink);
+            room = long - pad / 2;
         } else {
-            for ((s, act, on), b) in tabs.into_iter().zip(places) {
+            let tabs = tabs.into_iter().filter(|t| !caption(&t.1));
+            for ((s, act, on), b) in tabs.zip(places) {
                 self.tab(cv, b, s, act, on);
             }
         }
-        if !bare {
+        self.txt(cv, title, r.x + pad, r.y + self.px(26.0), room, Face::Name, c.bright);
+        if !bare && !menu {
             y += self.px(38.0);
         }
         self.rule(cv, r.x + pad, y, w - 2 * pad);
@@ -1152,209 +1232,608 @@ impl App {
         }
     }
 
+    /// Where a page has its search field. Without room beside the cross it takes some of the page.
+    pub fn field_place(&mut self, area: &mut Rect) -> Rect {
+        let strip = std::mem::take(&mut self.strip);
+        if !strip.empty() {
+            return strip;
+        }
+        let r = Rect { h: self.px(36.0), ..*area };
+        let used = r.h + self.px(8.0);
+        area.y += used;
+        area.h -= used;
+        r
+    }
+
+    pub fn ink(&self) -> Ink {
+        use crate::tint::{mix, over, readable};
+        let t = &self.theme;
+        let c = &t.colors;
+        let bg = if t.shape.rule == crate::theme::Rule::Double { c.bg } else { c.raised };
+        let edge = readable(over(bg, c.border), &[bg], 1.6);
+        // Like a switch that is on. What a theme marks its lists with is often too faint for this.
+        let strong = |col| readable(over(bg, col), &[bg], 3.0);
+        Ink { edge, line: mix(bg, edge, 0.45), chosen: strong(c.accent), quiet: strong(edge) }
+    }
+
+    /// Whether a button opens a list to choose from. Questions about what is lost are not that.
+    fn opens_menu(act: &Act) -> bool {
+        use crate::{judge, maker, me::connections, order};
+        match act {
+            Act::More(_) | Act::PersonMenu(_) | Act::ServerAlerts(_) | Act::Silence(..) | Act::StatusTime(_) => true,
+            Act::Order(d) => matches!(d, order::Do::Channel(_) | order::Do::Role(..) | order::Do::New(_)),
+            Act::Judge(d) => matches!(d, judge::Do::Roles | judge::Do::Kinds(..) | judge::Do::Slow(_)),
+            Act::Make(d) => matches!(d, maker::Do::ChoosePair(_)),
+            Act::LinkAccount(d) => matches!(d, connections::Action::Who(_)),
+            _ => false,
+        }
+    }
+
+    /// How wide an outlined button is. One that opens a menu has an arrow.
+    pub fn framed_width(&mut self, s: &str, act: &Act) -> i32 {
+        let arrow = if Self::opens_menu(act) { 14.0 } else { 0.0 };
+        self.tw(s, Face::Ui) + self.px(24.0 + arrow)
+    }
+
+    /// An outlined button. Only what lies in `view` can be clicked.
+    pub fn framed(&mut self, cv: &mut Canvas, r: Rect, view: Option<&Rect>, s: &str, act: Act, ink: Ink) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let seen = view.map_or(r, |v| r.intersect(v));
+        let hot = self.hot(&seen);
+        let rad = self.px(t.shape.radius as f32).min(r.h / 2);
+        if hot {
+            cv.rrect(r, rad, c.hover);
+        }
+        cv.outline(r, rad, self.px(1.0), ink.edge);
+        let danger = matches!(act, Act::Sure(..) | Act::Make(crate::maker::Do::Delete(..)));
+        let col = match (danger, hot) {
+            (true, _) => c.danger,
+            (_, true) => c.bright,
+            _ => c.text,
+        };
+        let mut text = r;
+        if Self::opens_menu(&act) {
+            text.w -= self.px(14.0);
+            self.arrow(cv, r.right() - self.px(16.0), r.y + r.h / 2, true, col);
+        }
+        self.centre(cv, s, text, Face::Ui, col);
+        self.on(seen, act);
+    }
+
+    /// A small arrow with its middle at `x`, `y`: a menu opens below, or another page follows.
+    fn arrow(&mut self, cv: &mut Canvas, x: i32, y: i32, down: bool, col: Color) {
+        let n = self.px(4.0);
+        for i in 0..n {
+            let long = 2 * (n - i) - 1;
+            let r = if down {
+                Rect::new(x - long / 2, y - n / 2 + i, long, 1)
+            } else {
+                Rect::new(x - n / 2 + i, y - long / 2, 1, long)
+            };
+            cv.fill(r, col);
+        }
+    }
+
+    /// A switch, or the mark of one row in a list.
+    fn mark_box(&mut self, cv: &mut Canvas, r: Rect, mark: Mark, on: bool, live: bool, ink: Ink) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let rad = self.px(t.shape.radius as f32);
+        let one = self.px(1.0);
+        let full = if live { c.accent } else { c.faint };
+        if mark == Mark::Switch {
+            let rad = rad.min(r.h / 2);
+            let gap = self.px(3.0);
+            let side = r.h - 2 * gap;
+            if on {
+                cv.rrect(r, rad, full);
+            } else {
+                cv.boxed(r, rad, one, if live { c.faint } else { ink.edge }, c.bg);
+            }
+            let x = if on { r.right() - gap - side } else { r.x + gap };
+            let knob = match (on, live) {
+                (true, true) => c.on_accent,
+                (true, false) => c.raised,
+                (false, true) => c.muted,
+                _ => c.faint,
+            };
+            cv.rrect(Rect::new(x, r.y + gap, side, side), (rad - gap).max(0), knob);
+            return;
+        }
+        let rad = if mark == Mark::One { r.h / 2 } else { rad.min(self.px(4.0)) };
+        let edge = match (on, live) {
+            (true, _) => full,
+            (_, true) => c.faint,
+            _ => ink.edge,
+        };
+        cv.boxed(r, rad, one, edge, c.bg);
+        if on {
+            let dot = r.inset(self.px(4.0));
+            cv.rrect(dot, if mark == Mark::One { dot.h / 2 } else { (rad - self.px(2.0)).max(0) }, full);
+        }
+    }
+
+    /// How a row uses the width it has. Choices that need more than that become a menu, and
+    /// buttons go into one.
+    fn fit(&mut self, l: &mut Line, area: Rect) -> Fit {
+        let (gap, pad) = (self.px(6.0), self.px(EDGE));
+        let mut h = self.px(38.0);
+        if l.head {
+            return Fit { h: self.px(48.0), below: false, x: area.x, wide: 0, bar: 0 };
+        }
+        if matches!(l.sample, Some(Sample::Row(..))) {
+            return Fit { h: self.px(68.0), below: false, x: area.x, wide: 0, bar: 0 };
+        }
+        if !l.hint.is_empty() {
+            h += self.px(16.0);
+        }
+        // What stands before the text.
+        let mut lead = 0;
+        if l.on.is_some() && l.mark != Mark::Switch {
+            lead += self.px(28.0);
+        }
+        if l.emoji.is_some() || l.face.is_some() || l.friend.is_some() {
+            lead += self.px(34.0);
+        }
+        if matches!(l.sample, Some(Sample::Own(_))) {
+            lead += self.px(104.0);
+        }
+        let room = area.w - lead;
+        let mut wide = 0;
+        if l.on.is_some() && l.mark == Mark::Switch {
+            wide += self.px(34.0) + gap;
+        }
+        if !l.swatch.is_empty() {
+            wide += l.swatch.len() as i32 * self.px(16.0) + gap;
+        }
+        wide += l.dots.len() as i32 * self.px(24.0);
+        let mut bar = 0;
+        if l.slide.is_some() || l.level.is_some() {
+            bar = self.px(220.0);
+            wide += bar + if l.acts.is_empty() { gap } else { 2 * gap };
+        }
+        wide += self.fold(l, room - wide);
+        if !l.now.is_empty() {
+            wide += (self.tw(&l.now, Face::Ui) + pad).min((room - wide).max(self.px(60.0)));
+        }
+        let mut short = false;
+        if bar > 0 {
+            // A slider yields to its name, or gets the whole width below it.
+            let others = wide - bar;
+            let free = room - others - pad - self.tw(&l.text, Face::Ui);
+            short = free < self.px(170.0);
+            bar = if short { (room - others + gap).max(self.px(90.0)) } else { bar.min(free) };
+            wide = others + bar;
+        }
+        let free = room - wide - pad;
+        // Measuring every name of a long list would push out what else was measured.
+        let most = if l.listed() { self.px(130.0) } else { room * 7 / 10 };
+        let below = if matches!(l.acts.last(), Some((_, Act::Rebind(_)))) {
+            free < self.tw(&l.text, Face::Ui) + pad + self.tw(&l.sub, Face::Ui)
+        } else {
+            short || wide > 0 && free < most && free < self.tw(&l.text, Face::Ui)
+        };
+        if below {
+            h += self.px(34.0);
+        }
+        Fit { h, below, x: area.x + lead, wide, bar }
+    }
+
+    /// Makes `acts` fit into some width, and returns how much of it they use.
+    fn fold(&mut self, l: &mut Line, room: i32) -> i32 {
+        if l.acts.is_empty() {
+            return 0;
+        }
+        let gap = self.px(6.0);
+        let mut wide = self.acts_width(l);
+        if wide > room {
+            if let Some(i) = l.chosen.take() {
+                let (first, end) = (l.apart.0, l.acts.len() - l.apart.1);
+                let name = l.acts.get(i).filter(|_| (first..end).contains(&i)).map_or("Choose", |a| a.0);
+                let menu = l.acts.drain(first..end).map(|(s, a)| (s.to_string(), a)).collect();
+                l.acts.insert(first, (name, Act::More(menu)));
+                l.apart = (0, 0);
+                wide = self.acts_width(l);
+            }
+        }
+        if wide > room && l.acts.len() > 1 {
+            let mut left = room - self.framed_width("More", &Act::More(vec![])) - gap;
+            let mut keep = 0;
+            while keep < l.acts.len() {
+                left -= self.framed_width(l.acts[keep].0, &l.acts[keep].1) + gap;
+                if left < 0 {
+                    break;
+                }
+                keep += 1;
+            }
+            let menu = l.acts.drain(keep..).map(|(s, a)| (s.to_string(), a)).collect();
+            l.acts.push(("More", Act::More(menu)));
+            wide = self.acts_width(l);
+        }
+        wide
+    }
+
+    fn acts_width(&mut self, l: &Line) -> i32 {
+        let gap = self.px(6.0);
+        let cells = l.apart.0..l.acts.len() - l.apart.1;
+        let mut wide = 0;
+        for (i, (s, act)) in l.acts.iter().enumerate() {
+            wide += if l.chosen.is_some() && cells.contains(&i) {
+                self.tw(s, Face::Ui) + self.px(20.0) + if i + 1 == cells.end { gap } else { 0 }
+            } else {
+                self.framed_width(s, act) + gap
+            };
+        }
+        wide
+    }
+
+    /// The note and the buttons over the rows. Returns how much of the area they take.
+    pub fn top_view(
+        &mut self,
+        cv: &mut Canvas,
+        area: Rect,
+        note: &str,
+        top: Vec<(&'static str, Act)>,
+        ink: Ink,
+    ) -> i32 {
+        let strip = std::mem::take(&mut self.strip);
+        if note.is_empty() && top.is_empty() {
+            return 0;
+        }
+        let (gap, pad, h) = (self.px(6.0), self.px(EDGE), self.px(30.0));
+        let undo = |a: &Act| matches!(a, Act::Make(crate::maker::Do::Undo));
+        let mut l = Line::default();
+        // The way back from a broken theme is never put away.
+        let (back, acts): (Vec<_>, Vec<_>) = top.into_iter().partition(|a| undo(&a.1));
+        l.acts = acts;
+        let fixed = if back.is_empty() { 0 } else { self.px(72.0) + gap };
+        let place = if strip.empty() { area } else { strip };
+        let wide = self.fold(&mut l, place.w - fixed) + fixed;
+        let words = if note.is_empty() { 0 } else { self.tw(note, Face::Ui) + pad };
+        // A long note has a line of its own.
+        let apart = wide > 0 && words + wide > place.w;
+        let first = if strip.empty() { Rect { h, ..area } } else { strip };
+        let below = Rect { h, y: area.y + if strip.empty() { self.px(30.0) } else { 0 }, ..area };
+        let line = if apart { below } else { first };
+        let mut x = line.right();
+        let y = line.y + (line.h - h) / 2;
+        if !back.is_empty() {
+            let w = self.px(72.0).min(line.w);
+            x -= w;
+            self.undo_button(cv, Rect::new(x, y, w, h));
+            x -= gap;
+        }
+        let mut places = Vec::new();
+        for (s, act) in l.acts.iter().rev() {
+            let w = self.framed_width(s, act);
+            x -= w;
+            places.push(Rect::new(x, y, w, h));
+            x -= gap;
+        }
+        let end = if apart { first.right() } else { x };
+        self.txt(cv, note, first.x, first.y + first.h / 2, end - first.x, Face::Ui, self.theme.colors.muted);
+        for ((s, act), r) in l.acts.into_iter().zip(places.into_iter().rev()) {
+            self.framed(cv, r, None, s, act, ink);
+        }
+        match (strip.empty(), apart) {
+            (true, true) => self.px(68.0),
+            (false, false) => 0,
+            _ => self.px(38.0),
+        }
+    }
+
     /// Draws a note, buttons, and the rows below, and returns how far they are scrolled.
     pub fn rows_view(&mut self, cv: &mut Canvas, area: Rect, list: Listing, scroll: f32) -> f32 {
         let t = self.theme.clone();
-        let c = &t.colors;
-        let (pad, rh) = (self.px(EDGE), self.px(34.0));
+        let ink = self.ink();
+        let pad = self.px(EDGE);
         let rad = self.px(t.shape.radius as f32);
-        let (note, top, rows) = list;
-        let mut y = area.y;
-        // The words end where those of the rows below do.
-        let mut x = area.right() + self.px(4.0);
-        if !note.is_empty() || !top.is_empty() {
-            for (s, act) in top.into_iter().rev() {
-                if matches!(act, Act::Make(crate::maker::Do::Undo)) {
-                    let w = self.px(72.).min(area.w);
-                    x -= w;
-                    self.undo_button(cv, Rect::new(x, y, w, self.px(30.)));
-                    continue;
-                }
-                let tw = self.tw(s, Face::Ui) + self.px(24.0);
-                x -= tw;
-                self.button(cv, Rect::new(x, y, tw, self.px(30.0)), s, act, false);
-            }
-            self.txt(cv, &note, area.x, y + self.px(15.0), x - area.x - pad, Face::Ui, c.muted);
-            y += self.px(38.0);
-        }
+        let (note, top, mut rows) = list;
+        // Where nothing else stands beside the cross, the heading of what is on top does.
+        let first = note.is_empty() && top.is_empty() && rows.first().is_some_and(|l| l.head);
+        let strip = if first { std::mem::take(&mut self.strip) } else { Rect::default() };
+        let mut title = String::new();
+        let mut y = area.y + self.top_view(cv, area, &note, top, ink);
         let view = Rect::new(area.x - pad / 2, y, area.w + pad, area.bottom() - y);
-        let height = |l: &Line| if matches!(l.sample, Some(Sample::Row(..))) { 2 * rh } else { rh };
-        let total: i32 = rows.iter().map(height).sum();
+        let mut fits: Vec<Fit> = rows.iter_mut().map(|l| self.fit(l, area)).collect();
+        // Nothing stands above the first heading.
+        if let (Some(f), true) = (fits.first_mut(), rows.first().is_some_and(|l| l.head)) {
+            f.h = if strip.empty() { self.px(34.0) } else { 0 };
+        }
+        // Sliders below each other start on one line.
+        let bars = || rows.iter().map(|l| l.slide.is_some() && l.acts.is_empty());
+        let bar = fits.iter().zip(bars()).filter(|(f, s)| *s && !f.below).map(|(f, _)| f.bar).min();
+        for (f, _) in fits.iter_mut().zip(bars()).filter(|(f, s)| *s && !f.below) {
+            f.bar = bar.unwrap_or(f.bar);
+        }
+        let total: i32 = fits.iter().map(|f| f.h).sum();
         let scroll = scroll.min((total - view.h).max(0) as f32);
         let inner = cv.push_clip(view);
         self.haul.page = view;
         self.haul.spots.clear();
         y -= scroll as i32;
-        for l in rows {
-            let row = Rect::new(view.x, y, view.w, height(&l));
+        let mut after = false;
+        for (l, fit) in rows.into_iter().zip(fits) {
+            let row = Rect::new(view.x, y, view.w, fit.h);
             y += row.h;
-            let seen = row.intersect(&view);
-            if seen.empty() {
+            // A line parts it from the row before, but not from a heading or pictures.
+            let plain = !l.head && !matches!(l.sample, Some(Sample::Row(..)));
+            let parted = std::mem::replace(&mut after, plain) && plain;
+            if l.head && row.bottom() <= view.y {
+                title = l.text;
+                continue;
+            }
+            if row.intersect(&view).empty() {
                 continue;
             }
             if let Some(Sample::Row(start, columns)) = l.sample {
+                let out = self.px(4.0);
+                let row = Rect::new(area.x - out, row.y, area.w + 2 * out, row.h);
                 self.theme_row(cv, row, view, start, columns);
                 continue;
             }
-            let load = l.load;
-            let hot = self.hot(&seen);
-            if hot && (l.main.is_some() || !l.acts.is_empty()) {
-                cv.rrect(row, rad, c.hover);
-            }
-            if l.main.is_some() || l.alt.is_some() {
-                let act = l.main.clone().unwrap_or(Act::Block);
-                self.hits.push(Hit { r: seen, act, alt: l.alt.clone() });
-            }
-            if load.is_some() && hot {
-                // Dots to hold it by.
-                let d = self.px(2.0);
-                for n in 0..6 {
-                    let at = (
-                        row.x + self.px(1.0) + (n % 2) * self.px(3.0),
-                        row.y + rh / 2 - self.px(5.0) + (n / 2) * self.px(4.0),
-                    );
-                    cv.fill(Rect::new(at.0, at.1, d, d), c.faint);
-                }
-            }
-            let mid = row.y + rh / 2;
             if l.head {
-                let cy = mid + self.px(4.0);
-                let width = self.txt(cv, &l.text, area.x, cy, area.w, Face::Name, c.accent);
-                let x = area.x + width + pad;
-                if area.right() - x >= pad {
-                    self.rule(cv, x, cy, area.right() - x);
-                }
+                let cy = row.bottom() - self.px(15.0);
+                self.head_view(cv, &l.text, area.x, area.right(), cy);
                 continue;
             }
-            let mut x = row.x + pad / 2;
-            if let Some(e) = &l.emoji {
-                let s = self.px(24.0);
-                let q = if l.sticker { self.sticker_req(e, s) } else { self.emoji_req(e, s) };
-                self.pic(cv, Rect::new(x, mid - s / 2, s, s), &q, 0);
-                x += s + self.px(10.0);
+            if parted {
+                cv.fill(Rect::new(area.x, row.y, area.w, self.px(1.0)), ink.line);
             }
-            if let Some(Sample::Own(s)) = &l.sample {
-                let r = Rect::new(x, row.y + self.px(4.0), self.px(92.0), rh - self.px(8.0));
-                self.sample(cv, r, s);
-                x = r.right() + self.px(12.0);
-            }
-            let friend = l.friend.and_then(|id| self.d.users.get(&id)).cloned();
-            if let Some(u) = l.face.as_ref().or(friend.as_ref()) {
-                let s = self.px(24.0);
-                let av = Rect::new(x, mid - s / 2, s, s);
-                self.avatar(cv, av, u, 0);
-                if friend.is_some() && self.d.friends.get(&u.id).is_some_and(|r| r.kind == 1) {
-                    self.mark_view(cv, av, self.d.mark(u.id), if hot { c.hover } else { c.raised });
-                }
-                x += s + self.px(10.0);
-            }
-            let mut right = row.right() - pad / 2;
-            for col in l.swatch.iter().rev() {
-                let s = self.px(14.0);
-                right -= s;
-                cv.boxed(Rect::new(right, mid - s / 2, s, s), 0, 1, c.border, *col);
-                right -= self.px(2.0);
-            }
-            if let Some(on) = l.on {
-                let s = self.px(16.0);
-                right -= s;
-                let b = Rect::new(right, mid - s / 2, s, s);
-                let edge = if l.main.is_some() { c.accent } else { c.faint };
-                cv.boxed(b, rad.min(self.px(4.0)), self.px(1.0), edge, c.bg);
-                if on {
-                    cv.rrect(b.inset(self.px(4.0)), 0, edge);
-                }
-                right -= self.px(10.0);
-            }
-            let n = l.acts.len();
-            let shortcut = matches!(l.acts.last(), Some((_, Act::Rebind(_))));
-            for (i, (s, act)) in l.acts.into_iter().rev().enumerate() {
-                let on = l.chosen == Some(n - 1 - i);
-                let tw = self.tw(s, Face::Small) + self.px(16.0);
-                right -= tw;
-                let h = self.px(30.0);
-                let b = Rect::new(right, row.y + (rh - h) / 2, tw, h);
-                let still = l.chosen.is_some() && matches!(act, Act::Block);
-                let over = self.hot(&b.intersect(&view)) && !still;
-                if on || over {
-                    cv.rrect(b, rad, c.hover);
-                }
-                let danger = matches!(act, Act::Sure(..) | Act::Make(crate::maker::Do::Delete(..)));
-                let col = if on {
-                    match s {
-                        "Deny" => c.danger,
-                        "Allow" => c.accent,
-                        _ => c.text,
-                    }
-                } else if danger {
-                    c.danger
-                } else if over {
-                    c.bright
-                } else {
-                    c.muted
-                };
-                self.centre(cv, s, b, Face::Small, col);
-                self.on(b.intersect(&view), act);
-            }
-            for (col, act, on) in l.dots.into_iter().rev() {
-                let s = self.px(20.0);
-                right -= s + self.px(4.0);
-                let b = Rect::new(right, mid - s / 2, s, s);
-                let edge = if on || self.hot(&b.intersect(&view)) { c.bright } else { c.bg };
-                cv.boxed(b, rad.min(s / 2), self.px(2.0), edge, col);
-                self.on(b.intersect(&view), act);
-            }
-            if let Some(load) = load {
-                let seen = Rect { w: right - seen.x, ..seen };
-                self.haul.spots.push(Spot { r: row, seen, load, own: true });
-            }
-            let bar = self.px(if view.w > self.px(420.0) { 220.0 } else { 110.0 });
-            if let Some(u) = l.slide {
-                right -= bar;
-                self.slider(cv, Rect::new(right, row.y, bar, rh), &view, u);
-            }
-            if let Some(f) = l.level {
-                right -= bar;
-                self.meter(cv, Rect::new(right, row.y, bar, rh), f);
-            }
-            let dim = l.on.is_some() && l.main.is_none();
-            let col = l.col.unwrap_or(if dim { c.muted } else { c.text });
-            let activity = l
-                .friend
-                .filter(|id| {
-                    !self.cfg.streamer
-                        && matches!(l.main, Some(Act::FullProfile(_)))
-                        && self.d.friends.get(id).is_some_and(|r| r.kind == 1)
-                })
-                .and_then(|id| self.d.activity(id, 0))
-                .map(|v| self.d.activity_label(v));
-            let sub = activity.as_deref().unwrap_or(&l.sub);
-            // The keys form a column. A long command yields to its shortcut.
-            let room = right - x - pad / 2;
-            let name =
-                if shortcut { (area.w / 2).min(room - pad - self.tw(sub, Face::Small)).max(room / 3) } else { room };
-            let face = if matches!(l.main, Some(Act::Device(_))) { Face::Device } else { Face::Ui };
-            let tw = self.txt(cv, &l.text, x, mid, name, face, col);
-            let sx = x + if shortcut { name } else { tw } + pad;
-            if !sub.is_empty() && right - sx > self.px(40.0) {
-                self.txt(cv, sub, sx, mid, right - sx - pad / 2, Face::Small, c.muted);
-            }
+            self.row_view(cv, area, view, row, l, fit, ink, rad);
         }
         cv.clip = inner;
+        if !strip.empty() {
+            self.head_view(cv, &title, strip.x, strip.right(), strip.y + strip.h / 2);
+        }
         scroll
+    }
+
+    /// A heading, and a line in what is left of its row.
+    fn head_view(&mut self, cv: &mut Canvas, s: &str, x: i32, right: i32, cy: i32) {
+        let pad = self.px(EDGE);
+        let x2 = x + self.txt(cv, s, x, cy, right - x, Face::Name, self.theme.colors.accent) + pad;
+        if right - x2 >= pad {
+            self.rule(cv, x2, cy, right - x2);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row_view(&mut self, cv: &mut Canvas, area: Rect, view: Rect, row: Rect, l: Line, fit: Fit, ink: Ink, rad: i32) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let (pad, gap) = (self.px(EDGE), self.px(6.0));
+        let seen = row.intersect(&view);
+        let hot = self.hot(&seen);
+        if hot && l.main.is_some() {
+            let one = self.px(1.0);
+            cv.rrect(Rect::new(row.x, row.y + one, row.w, row.h - one), rad, c.hover);
+        }
+        if l.main.is_some() || l.alt.is_some() {
+            let act = l.main.clone().unwrap_or(Act::Block);
+            self.hits.push(Hit { r: seen, act, alt: l.alt.clone() });
+        }
+        let hint = !l.hint.is_empty();
+        // The middle of the text, and that of the controls.
+        let mid = row.y + if hint || fit.below { self.px(18.0) } else { row.h / 2 };
+        let level = if fit.below { row.bottom() - self.px(20.0) } else { row.y + row.h / 2 };
+        if l.load.is_some() && hot {
+            // Dots to hold it by.
+            let d = self.px(2.0);
+            for n in 0..6 {
+                let at = (row.x + self.px(1.0) + (n % 2) * self.px(3.0), mid - self.px(5.0) + (n / 2) * self.px(4.0));
+                cv.fill(Rect::new(at.0, at.1, d, d), c.faint);
+            }
+        }
+        let live = l.main.is_some();
+        let mut x = area.x;
+        if let Some(on) = l.on.filter(|_| l.mark != Mark::Switch) {
+            let s = self.px(18.0);
+            self.mark_box(cv, Rect::new(x, mid - s / 2, s, s), l.mark, on, live, ink);
+            x += self.px(28.0);
+        }
+        if let Some(e) = &l.emoji {
+            let s = self.px(24.0);
+            let q = if l.sticker { self.sticker_req(e, s) } else { self.emoji_req(e, s) };
+            self.pic(cv, Rect::new(x, mid - s / 2, s, s), &q, 0);
+        }
+        if let Some(Sample::Own(s)) = &l.sample {
+            let h = self.px(28.0);
+            self.sample(cv, Rect::new(x, mid - h / 2, self.px(92.0), h), s);
+        }
+        let friend = l.friend.and_then(|id| self.d.users.get(&id)).cloned();
+        if let Some(u) = l.face.as_ref().or(friend.as_ref()) {
+            let s = self.px(24.0);
+            let av = Rect::new(x, mid - s / 2, s, s);
+            self.avatar(cv, av, u, 0);
+            if friend.is_some() && self.d.friends.get(&u.id).is_some_and(|r| r.kind == 1) {
+                self.mark_view(cv, av, self.d.mark(u.id), if hot { c.hover } else { c.raised });
+            }
+        }
+        x = fit.x;
+
+        // The controls, from right to left.
+        let mut right = if fit.below { (x + fit.wide - gap).min(area.right()) } else { area.right() };
+        if l.main.is_some() && l.acts.is_empty() && matches!(l.main, Some(Act::Admin(..) | Act::Settings(_))) {
+            self.arrow(cv, right - self.px(4.0), level, false, c.muted);
+            right -= self.px(14.0);
+        }
+        for col in l.swatch.iter().rev() {
+            let s = self.px(14.0);
+            right -= s;
+            cv.boxed(Rect::new(right, level - s / 2, s, s), 0, 1, c.border, *col);
+            right -= self.px(2.0);
+        }
+        if let Some(on) = l.on.filter(|_| l.mark == Mark::Switch) {
+            let (w, h) = (self.px(34.0), self.px(18.0));
+            right -= w;
+            self.mark_box(cv, Rect::new(right, level - h / 2, w, h), l.mark, on, live, ink);
+            right -= gap;
+        }
+        let h = self.px(30.0);
+        let cells = if l.chosen.is_some() { l.apart.0..l.acts.len() - l.apart.1 } else { 0..0 };
+        let shortcut = matches!(l.acts.last(), Some((_, Act::Rebind(_))));
+        let mut widths = Vec::with_capacity(l.acts.len());
+        for (i, (s, act)) in l.acts.iter().enumerate() {
+            let w = if cells.contains(&i) { self.tw(s, Face::Ui) + self.px(20.0) } else { self.framed_width(s, act) };
+            widths.push(w);
+        }
+        if !cells.is_empty() {
+            // One frame around all of the choices.
+            let behind: i32 = widths[cells.end..].iter().map(|w| w + gap).sum();
+            let w = widths[cells.clone()].iter().sum();
+            let r = Rect::new(right - behind - w, level - h / 2, w, h);
+            cv.outline(r, rad.min(h / 2), self.px(1.0), ink.edge);
+        }
+        for (i, (s, act)) in l.acts.into_iter().enumerate().rev() {
+            let w = widths[i];
+            right -= w;
+            let b = Rect::new(right, level - h / 2, w, h);
+            if cells.contains(&i) {
+                self.cell(
+                    cv,
+                    b,
+                    &view,
+                    s,
+                    act,
+                    l.chosen == Some(i),
+                    l.chosen == i.checked_sub(1) || i == cells.start,
+                    ink,
+                );
+                if i == cells.start {
+                    right -= gap;
+                }
+            } else {
+                self.framed(cv, b, Some(&view), s, act, ink);
+                right -= gap;
+            }
+        }
+        for (col, act, on) in l.dots.into_iter().rev() {
+            let s = self.px(20.0);
+            right -= s;
+            let b = Rect::new(right, level - s / 2, s, s);
+            let edge = if on || self.hot(&b.intersect(&view)) { c.bright } else { ink.line };
+            cv.boxed(b, rad.min(s / 2), self.px(if on { 3.0 } else { 1.0 }), edge, col);
+            self.on(b.intersect(&view), act);
+            right -= self.px(4.0);
+        }
+        if let Some(load) = l.load {
+            let seen = Rect { w: right - seen.x, ..seen };
+            self.haul.spots.push(Spot { r: row, seen, load, own: true });
+        }
+        if fit.bar > 0 && right < area.right() && !fit.below {
+            right -= gap;
+        }
+        let bar = Rect::new(if fit.below { x } else { right - fit.bar }, level - self.px(17.0), fit.bar, self.px(34.0));
+        if let Some(u) = l.slide {
+            self.slider(cv, bar, &view, u, fit.below);
+            right = bar.x - gap;
+        }
+        if let Some(f) = l.level {
+            self.meter(cv, bar, f, fit.below);
+            right = bar.x - gap;
+        }
+        if !l.now.is_empty() {
+            let left = if fit.below { x } else { x + pad };
+            let w = self.tw(&l.now, Face::Ui).min((right - left).max(0));
+            right = if fit.below { x } else { right - w };
+            self.txt(cv, &l.now, right, level, w, Face::Ui, c.muted);
+            right -= pad;
+        }
+
+        // And the text in what is left.
+        let end = if fit.below { area.right() } else { right };
+        let dim = l.on.is_some() && l.main.is_none();
+        let col = l.col.unwrap_or(if dim { c.muted } else { c.text });
+        let activity = l
+            .friend
+            .filter(|id| {
+                !self.cfg.streamer
+                    && matches!(l.main, Some(Act::FullProfile(_)))
+                    && self.d.friends.get(id).is_some_and(|r| r.kind == 1)
+            })
+            .and_then(|id| self.d.activity(id, 0))
+            .map(|v| self.d.activity_label(v));
+        let sub = activity.as_deref().unwrap_or(&l.sub);
+        // The keys form a column. A long command yields to its shortcut.
+        let room = end - x - pad / 2;
+        let size = if shortcut { Face::Ui } else { Face::Small };
+        let left = room - pad - self.tw(sub, size);
+        let name = match shortcut {
+            true if fit.below => left.max(room / 3),
+            true => left.min(area.w / 2).max(room / 3),
+            _ => room,
+        };
+        let face = if matches!(l.main, Some(Act::Device(_))) { Face::Device } else { Face::Ui };
+        let tw = self.txt(cv, &l.text, x, mid, name, face, col);
+        let sx = x + if shortcut && !fit.below { name } else { tw } + pad;
+        let space = end - sx - pad / 2;
+        // A few letters of it would say nothing.
+        if !sub.is_empty() && space > 0 && (space > self.px(90.0) || space >= self.tw(sub, size)) {
+            self.txt(cv, sub, sx, mid, space, size, c.muted);
+        }
+        if hint {
+            self.txt(cv, &l.hint, x, mid + self.px(18.0), room, Face::Small, c.muted);
+        }
+    }
+
+    /// One of several choices in a frame. `first` has no line before it.
+    #[allow(clippy::too_many_arguments)]
+    fn cell(&mut self, cv: &mut Canvas, r: Rect, view: &Rect, s: &str, act: Act, on: bool, first: bool, ink: Ink) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let one = self.px(1.0);
+        let seen = r.intersect(view);
+        let hot = self.hot(&seen) && !matches!(act, Act::Block);
+        let rad = (self.px(t.shape.radius as f32).min(r.h / 2) - 2 * one).max(0);
+        let inside = r.inset(2 * one);
+        let (back, text) = match s {
+            "Deny" => (c.danger, c.on_danger),
+            // Nothing is decided here, so what is allowed or denied stands out in a long list.
+            "Default" => (ink.quiet, c.text),
+            _ => (ink.chosen, c.on_accent),
+        };
+        if on {
+            cv.rrect(inside, rad, back);
+        } else {
+            if !first {
+                cv.fill(Rect::new(r.x, r.y + self.px(8.0), one, r.h - 2 * self.px(8.0)), ink.edge);
+            }
+            if hot {
+                cv.rrect(inside, rad, c.hover);
+            }
+        }
+        let col = match (on, hot) {
+            (true, _) => crate::tint::readable(text, &[back], 4.5),
+            (_, true) => c.bright,
+            _ => c.text,
+        };
+        self.centre(cv, s, r, Face::Ui, col);
+        self.on(seen, act);
     }
 
     pub fn admin_view(&mut self, cv: &mut Canvas, a: &mut Admin) {
         let name = self.d.guild(a.guild).map(|g| g.name.clone()).unwrap_or_default();
-        let tabs = self.d.pages(a.guild).into_iter().map(|(s, page)| {
+        let mut tabs = Vec::new();
+        let mut last = "";
+        for (s, page) in self.d.pages(a.guild) {
+            let group = match page {
+                Page::Overview | Page::Channels | Page::Roles => "Server",
+                Page::Emoji | Page::Stickers | Page::Webhooks(_) => "Content",
+                _ => "People",
+            };
+            if std::mem::replace(&mut last, group) != group {
+                tabs.push((group, Act::Block, false));
+            }
             let on = page == a.page
                 || page == Page::Roles && matches!(a.page, Page::Role(_) | Page::AsRole(_))
                 || page == Page::Channels && matches!(a.page, Page::Access(..) | Page::CopyAccess(..))
                 || page == Page::Overview && matches!(a.page, Page::SystemChannel | Page::Advanced | Page::Appearance)
                 || matches!((page, a.page), (Page::Log(..), Page::Log(..)))
                 || page == Page::Webhooks(0) && matches!(a.page, Page::Webhooks(_) | Page::HookTo(..));
-            (s, Act::Admin(a.guild, page), on)
-        });
+            tabs.push((s, Act::Admin(a.guild, page), on));
+        }
         let mut area = if matches!(a.page, Page::Follow(_)) {
             self.shell(cv, "Follow announcements", vec![])
         } else if matches!(a.page, Page::Choices | Page::Sections) {
@@ -1364,16 +1843,15 @@ impl App {
             self.info_header(cv, a, &mut r);
             r
         } else {
-            self.shell(cv, &name, tabs.collect())
+            self.shell(cv, &name, tabs)
         };
         if a.page == Page::Appearance {
             self.art_header(cv, a, &mut area);
         }
         if a.page.searches() {
-            let h = self.px(36.0);
             let hint = if a.page == Page::Bans { "Name, reason or ID" } else { "Find someone" };
-            self.field(cv, Rect::new(area.x, area.y, area.w, h), &a.q, hint);
-            area = Rect::new(area.x, area.y + h + self.px(8.0), area.w, area.h - h - self.px(8.0));
+            let r = self.field_place(&mut area);
+            self.field(cv, r, &a.q, hint);
         }
         let list = self.lines(a);
         a.scroll = self.rows_view(cv, area, list, a.scroll);

@@ -50,7 +50,7 @@ impl App {
         for m in all {
             let new = style.places && last != m.channel_id;
             last = m.channel_id;
-            let key = (m.id, w);
+            let key = (m.id, w, self.reaction_button(m));
             let h = match self.lay.tall.get(&key) {
                 Some(h) => *h,
                 None => {
@@ -103,7 +103,7 @@ impl App {
         let c = self.theme.colors.clone();
         let ch = self.d.channels.get(&chan).cloned().unwrap_or_default();
         let name = self.d.chan_name(chan);
-        let sign = Rect::new(r.x, r.y, self.px(12.0), r.h);
+        let sign = Rect::new(r.x, r.y, self.px(if self.cfg.icons { 16. } else { 12. }), r.h);
         let x = sign.right() + self.px(5.0);
         let w = self.tw(&name, Face::Name).min(r.right() - x);
         let seen = Rect::new(r.x, r.y, x + w - r.x, r.h).intersect(&view);
@@ -119,7 +119,7 @@ impl App {
     fn card_view(&mut self, cv: &mut Canvas, m: &Message, r: Rect, view: Rect, style: Style) {
         let t = self.theme.clone();
         let c = &t.colors;
-        let key = (m.id, r.w);
+        let key = (m.id, r.w, self.reaction_button(m));
         let mut card = match self.lay.cards.remove(&key) {
             Some(card) => card,
             None => self.lay_card(m, r.w, style),
@@ -215,7 +215,7 @@ impl App {
             let from = out.len();
             // A card has a button of its own for what is long.
             let (id, folds) = (own.id, self.lay.expanded.insert(own.id));
-            y = self.inside(&mut out, &own, (x, x), y, inner, guild);
+            y = self.inside(&mut out, &own, (x, x), y, inner, guild, self.reaction_button(&own));
             if folds {
                 self.lay.expanded.remove(&id);
             }
@@ -257,7 +257,7 @@ impl App {
         items.push(gap());
         items.extend(self.file_items(&m));
         items.extend(self.text_items(&m));
-        items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
+        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());
         if m.webhook_id == 0 {

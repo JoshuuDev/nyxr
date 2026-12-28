@@ -46,7 +46,7 @@ wait 1200
 check hidpi
 size 1200 1700 100
 key ctrl+t
-wheel -900
+press Settings(Interface
 press Size(Text, 1)
 press Size(Text, 1)
 press Size(Text, 1)

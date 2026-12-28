@@ -36,6 +36,8 @@ shot large.png
 size 1000 700 100
 theme wired
 press Settings(Look
+wait 200
+press Settings(Interface
 wait 300
 shot settings.png
 press Flip(Icons

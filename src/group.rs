@@ -1,6 +1,6 @@
 //! Group direct messages: starting one, who is in it, its name and picture.
 
-use crate::admin::{ask, req, sure, Line, Listing};
+use crate::admin::{ask, req, sure, Line, Listing, Mark};
 use crate::app::{Act, App, Data, Popup};
 use crate::canvas::{Canvas, Rect};
 use crate::friends::Circle;
@@ -225,6 +225,7 @@ impl App {
                 sub: self.handle_of(u),
                 friend: Some(u.id),
                 on: Some(p.chosen.contains(&u.id)),
+                mark: Mark::Many,
                 main: Some(Act::Group(Do::Toggle(u.id))),
                 ..Default::default()
             })

@@ -66,7 +66,7 @@ shot trouble-page.png
 key esc
 theme dusk
 key ctrl+,
-press Settings(Look)
+press Settings(Interface)
 wait 100
 press Flip(Icons)
 key esc

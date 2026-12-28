@@ -1052,7 +1052,24 @@ impl App {
             }
             return;
         }
-        let v = percent(x - line.x, line.w, most(u));
+        self.set_volume(u, percent(x - line.x, line.w, most(u)));
+    }
+    /// A key moves a slider one step.
+    pub fn slide_by(&mut self, u: Id, more: bool) {
+        let now = if u == SATURATION { self.cfg.display.saturation } else { self.volume(u) };
+        let v = (now + if more { 5 } else { -5 }).clamp(0, most(u));
+        if u == SATURATION {
+            self.chat_change(Change::Saturation(v));
+            self.all();
+        } else {
+            self.set_volume(u, v);
+        }
+        if u == SOUNDS {
+            self.try_sounds();
+        }
+        self.cfg.save();
+    }
+    fn set_volume(&mut self, u: Id, v: i32) {
         if v == self.volume(u) {
             return;
         }
@@ -1100,28 +1117,34 @@ impl App {
         };
         self.txt(cv, what, line.x, cy, line.w - w - self.px(8.0), Face::Ui, c.text);
         self.txt(cv, &now, line.right() - w, cy, w, Face::Small, c.muted);
-        self.knob(cv, line, v, MAX, t.colors.border);
+        self.knob(cv, line, 0, v, MAX, t.colors.border);
         self.on(row, Act::Volume(u));
     }
     /// The same in the settings, where the words stand before it.
-    pub fn slider(&mut self, cv: &mut Canvas, r: Rect, view: &Rect, u: Id) {
+    /// The line ends where `r` does. With `left` the number starts where `r` does.
+    pub fn slider(&mut self, cv: &mut Canvas, r: Rect, view: &Rect, u: Id, left: bool) {
         let v = if u == SATURATION { self.cfg.display.saturation } else { self.volume(u) };
-        let (now, w) = (format!("{v}%"), self.px(46.0));
+        let (now, w) = (format!("{v}%"), self.px(54.0));
         let mid = r.y + r.h / 2;
-        let tw = self.tw(&now, Face::Small);
-        self.txt(cv, &now, r.x + w - tw, mid, tw, Face::Small, self.theme.colors.muted);
-        let hit = Rect::new(r.x + w, r.y, r.w - w, r.h);
+        let tw = self.tw(&now, Face::Ui);
+        let x = if left { r.x } else { r.x + w - self.px(12.0) - tw };
+        self.txt(cv, &now, x, mid, tw, Face::Ui, self.theme.colors.muted);
+        // The knob stays within the line, and what can be pressed goes a little past it.
+        let ends = self.px(6.0);
+        let out = self.px(10.0) - ends;
+        let hit = Rect::new(r.x + w - out, r.y, r.w - w + 2 * out, r.h);
         let line = Rect { y: mid - self.px(4.0) / 2, ..self.track(&hit) };
         let c = &self.theme.colors;
         let track = if u == SATURATION { c.faint } else { c.border };
-        self.knob(cv, line, v, most(u), track);
+        self.knob(cv, line, ends, v, most(u), track);
         self.on(hit.intersect(view), Act::Volume(u));
     }
     /// How loud the microphone is.
-    pub fn meter(&mut self, cv: &mut Canvas, r: Rect, level: f32) {
+    pub fn meter(&mut self, cv: &mut Canvas, r: Rect, level: f32, left: bool) {
         let t = self.theme.clone();
         let h = self.px(6.0);
-        let line = Rect::new(r.x + self.px(56.0), r.y + (r.h - h) / 2, r.w - self.px(66.0), h);
+        let w = if left { 0 } else { self.px(54.0) };
+        let line = Rect::new(r.x + w, r.y + (r.h - h) / 2, r.w - w, h);
         cv.rrect(line, h / 2, t.colors.border);
         let w = (line.w as f32 * level) as i32;
         if w > 0 {
@@ -1129,13 +1152,14 @@ impl App {
         }
         self.talk.meter = line;
     }
-    fn knob(&mut self, cv: &mut Canvas, line: Rect, v: i32, most: i32, track: Color) {
+    /// The knob moves along `line`, which is drawn longer by `ends` on both sides.
+    fn knob(&mut self, cv: &mut Canvas, line: Rect, ends: i32, v: i32, most: i32, track: Color) {
         let t = self.theme.clone();
         let c = &t.colors;
         let (round, knob) = (line.h / 2, self.px(12.0));
         let at = line.x + line.w * v / most;
-        cv.rrect(line, round, track);
-        cv.rrect(Rect { w: at - line.x, ..line }, round, c.accent);
+        cv.rrect(Rect { x: line.x - ends, w: line.w + 2 * ends, ..line }, round, track);
+        cv.rrect(Rect { x: line.x - ends, w: at - line.x + ends, ..line }, round, c.accent);
         let mid = line.y + line.h / 2;
         if most > 100 {
             // Where normal is.

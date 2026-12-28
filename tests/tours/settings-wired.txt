@@ -1,0 +1,215 @@
+# Every page of the settings, wide, narrow and short.
+size 1360 900
+wait 300
+press Login
+wait 3000
+theme wired
+key ctrl+,
+wait 600
+press Settings(Profile)
+wait 400
+shot settings-wired-profile.png
+size 900 460
+wait 50
+shot settings-wired-profile-short.png
+size 470 760
+wait 50
+shot settings-wired-profile-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Status)
+wait 400
+shot settings-wired-status.png
+size 900 460
+wait 50
+shot settings-wired-status-short.png
+size 470 760
+wait 50
+shot settings-wired-status-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Privacy)
+wait 400
+shot settings-wired-privacy.png
+size 900 460
+wait 50
+shot settings-wired-privacy-short.png
+size 470 760
+wait 50
+shot settings-wired-privacy-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-privacy-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 400
+shot settings-wired-account.png
+size 900 460
+wait 50
+shot settings-wired-account-short.png
+size 470 760
+wait 50
+shot settings-wired-account-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-account-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Look)
+wait 400
+shot settings-wired-look.png
+size 900 460
+wait 50
+shot settings-wired-look-short.png
+size 470 760
+wait 50
+shot settings-wired-look-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-look-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Interface)
+wait 400
+shot settings-wired-interface.png
+size 900 460
+wait 50
+shot settings-wired-interface-short.png
+size 470 760
+wait 50
+shot settings-wired-interface-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-interface-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Chat)
+wait 400
+shot settings-wired-chat.png
+size 900 460
+wait 50
+shot settings-wired-chat-short.png
+size 470 760
+wait 50
+shot settings-wired-chat-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-chat-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Alerts)
+wait 400
+shot settings-wired-alerts.png
+size 900 460
+wait 50
+shot settings-wired-alerts-short.png
+size 470 760
+wait 50
+shot settings-wired-alerts-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-alerts-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Voice)
+wait 400
+shot settings-wired-voice.png
+size 900 460
+wait 50
+shot settings-wired-voice-short.png
+size 470 760
+wait 50
+shot settings-wired-voice-narrow.png
+wheel -5000
+wait 50
+shot settings-wired-voice-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Keys)
+wait 400
+shot settings-wired-keys.png
+size 900 460
+wait 50
+shot settings-wired-keys-short.png
+size 470 760
+wait 50
+shot settings-wired-keys-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Desktop)
+wait 400
+shot settings-wired-desktop.png
+size 900 460
+wait 50
+shot settings-wired-desktop-short.png
+size 470 760
+wait 50
+shot settings-wired-desktop-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(About)
+wait 400
+shot settings-wired-about.png
+size 900 460
+wait 50
+shot settings-wired-about-short.png
+size 470 760
+wait 50
+shot settings-wired-about-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Apps)
+wait 400
+shot settings-wired-apps.png
+size 900 460
+wait 50
+shot settings-wired-apps-short.png
+size 470 760
+wait 50
+shot settings-wired-apps-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Connections)
+wait 400
+shot settings-wired-connections.png
+size 900 460
+wait 50
+shot settings-wired-connections-short.png
+size 470 760
+wait 50
+shot settings-wired-connections-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Profile)
+wait 300
+press Settings(ProfileBadges)
+wait 400
+shot settings-wired-profilebadges.png
+size 900 460
+wait 50
+shot settings-wired-profilebadges-short.png
+size 470 760
+wait 50
+shot settings-wired-profilebadges-narrow.png
+check narrow
+size 1360 900
+wait 50

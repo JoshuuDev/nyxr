@@ -9,7 +9,7 @@ fn messages(label: &str, g: Id, bots: bool, restricted: &[Id], disabled: bool) -
     let allowed = !disabled && !restricted.contains(&g);
     let main = (!disabled).then_some(Act::GuildDms { guild: g, bots, allow: !allowed });
     let sub = if disabled { "Turned off by the server" } else { "" };
-    Line { text: label.into(), sub: sub.into(), main, on: Some(allowed), ..Default::default() }
+    Line { text: label.into(), sub: sub.into(), main, on: Some(allowed), mark: Mark::Many, ..Default::default() }
 }
 
 impl App {
@@ -28,7 +28,7 @@ impl App {
         {
             rows.push(Line {
                 text: "Server rules".into(),
-                sub: format!("#{}", c.name),
+                now: format!("#{}", c.name),
                 acts: vec![("Read", Act::Open(c.id))],
                 ..Default::default()
             });
@@ -42,10 +42,10 @@ impl App {
         }
         let level = o.verification_level.max(u8::from(has("DISCOVERABLE")));
         if let Some(label) = LEVELS.get(usize::from(level)) {
-            rows.push(Line { text: "Who may write".into(), sub: (*label).into(), ..Default::default() });
+            rows.push(Line { text: "Who may write".into(), now: (*label).into(), ..Default::default() });
         }
         if guild.owner != 0 {
-            rows.push(Line { text: "Owner".into(), sub: self.d.user_name(guild.owner, g), ..Default::default() });
+            rows.push(Line { text: "Owner".into(), now: self.d.user_name(guild.owner, g), ..Default::default() });
         }
         rows.push(heading("Allow direct messages from"));
         let s = &self.d.set;

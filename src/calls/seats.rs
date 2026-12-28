@@ -96,7 +96,8 @@ impl App {
         let c = &t.colors;
         let user = self.d.users.get(&v.user_id).cloned().unwrap_or(User { id: v.user_id, ..Default::default() });
         let talks = self.row_talks(&v, conns);
-        if self.hot(&r) {
+        let hot = self.hot(&r);
+        if hot {
             cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
         }
         let cy = r.y + r.h / 2;
@@ -111,8 +112,16 @@ impl App {
         let name = self.d.user_name(v.user_id, v.guild_id);
         let flux = self.fluxer();
         let x = av.right() + self.px(if flux { 6.0 } else { 8.0 });
-        let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
-        let col = own.unwrap_or(if talks { c.bright } else { c.muted });
+        let col = if flux {
+            if talks || hot {
+                c.bright
+            } else {
+                c.muted
+            }
+        } else {
+            let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
+            own.unwrap_or(if talks { c.bright } else { c.muted })
+        };
         let count = if conns.len() > 1 { format!("({})", conns.len()) } else { String::new() };
         let gap = self.px(6.0);
         let cw = if count.is_empty() { 0 } else { self.tw(&count, Face::Small) + gap };

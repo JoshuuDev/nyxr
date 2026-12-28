@@ -165,8 +165,12 @@ fn short_settings_keep_the_pages_and_their_contents_in_reach() {
         d.a.open_settings(crate::me::Page::Look);
         d.paint();
         on_screen(&d);
-        assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Make(crate::maker::Do::New))));
-        if let Some(menu) = d.a.hits.iter().find(|h| matches!(h.act, Act::More(_))) {
+        // What doesn't fit is in a menu.
+        let holds = |a: &Act, f: fn(&Act) -> bool| matches!(a, Act::More(v) if v.iter().any(|(_, a)| f(a)));
+        let new = |a: &Act| matches!(a, Act::Make(crate::maker::Do::New));
+        assert!(d.a.hits.iter().any(|h| new(&h.act) || holds(&h.act, new)));
+        let status = |a: &Act| matches!(a, Act::Settings(crate::me::Page::Status));
+        if let Some(menu) = d.a.hits.iter().find(|h| holds(&h.act, status)) {
             d.a.act(menu.act.clone());
             d.paint();
             on_screen(&d);
@@ -334,11 +338,105 @@ fn devices_with_the_same_long_prefix_look_different_in_settings_and_menus() {
 #[test]
 fn picture_shape_is_one_choice_like_the_other_appearance_choices() {
     let mut d = desk();
-    d.a.popup = Some(Popup::Settings { page: me::Page::Look, scroll: 10000.0, q: String::new() });
+    d.a.popup = Some(Popup::Settings { page: me::Page::Interface, scroll: 10000.0, q: String::new() });
     d.paint();
     let shapes: Vec<_> = d.a.hits.iter().filter(|h| matches!(h.act, Act::Faces(_))).collect();
     assert_eq!(shapes.len(), 3);
     assert!(shapes.iter().all(|h| h.r.y == shapes[0].r.y && h.r.h == d.a.px(30.0)));
+}
+
+#[test]
+fn controls_in_the_settings_never_cover_each_other() {
+    let mut d = desk();
+    for (w, h, scale) in [(1360, 900, 1.0), (900, 460, 1.0), (470, 760, 1.0), (800, 600, 1.5)] {
+        d.a.resize(w, h, scale);
+        for (name, page) in me::PAGES {
+            for scroll in [0.0, 10000.0] {
+                d.a.popup = Some(Popup::Settings { page, scroll, q: String::new() });
+                d.a.all();
+                d.paint();
+                on_screen(&d);
+                let high = d.a.px(30.0);
+                let all: Vec<_> = d.a.hits.iter().map(|h| h.r).filter(|r| r.h == high).collect();
+                for (i, r) in all.iter().enumerate() {
+                    let other = all[..i].iter().find(|o| !o.intersect(r).empty());
+                    assert!(other.is_none(), "{name} at {w} x {h}: {r:?} covers {other:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_chosen_option_stands_out_in_every_theme() {
+    use crate::{theme::Rule, tint::contrast};
+    let mut d = desk();
+    for name in crate::theme::builtin() {
+        d.a.set_theme(&name);
+        let ink = d.a.ink();
+        let c = &d.a.theme.colors;
+        let back = if d.a.theme.shape.rule == Rule::Double { c.bg } else { c.raised };
+        assert!(contrast(ink.chosen, back) >= 3.0 && contrast(ink.quiet, back) >= 3.0, "{name}");
+        assert!(contrast(c.text, back) >= 4.5, "{name}");
+    }
+}
+
+#[test]
+fn sliders_and_buttons_of_the_settings_end_on_one_line() {
+    let mut d = desk();
+    for (w, h, scale) in [(1360, 900, 1.0), (900, 760, 1.0), (470, 760, 1.0), (1000, 900, 1.5)] {
+        d.a.resize(w, h, scale);
+        d.a.act(Act::Settings(me::Page::Voice));
+        d.paint();
+        let ends = |f: &dyn Fn(&Act) -> bool| -> Vec<i32> {
+            d.a.hits.iter().filter(|h| f(&h.act)).map(|h| h.r.right()).collect()
+        };
+        let button = ends(&|a| matches!(a, Act::TryMic));
+        // What can be dragged goes a little past the line.
+        let past = d.a.px(10.0) - d.a.px(6.0);
+        let sliders = ends(&|a| matches!(a, Act::Volume(_)));
+        assert!(!sliders.is_empty() && sliders.iter().all(|x| x - past == button[0]), "{sliders:?} {button:?}");
+    }
+}
+
+#[test]
+fn the_keyboard_moves_a_slider_of_the_settings() {
+    use crate::view::display::SATURATION;
+    let mut d = desk();
+    d.a.act(Act::Settings(me::Page::Chat));
+    d.paint();
+    d.a.keyboard_at(&Act::Volume(SATURATION));
+    d.paint();
+    d.press_key(K::Left, false);
+    d.press_key(K::Left, false);
+    assert_eq!(d.a.cfg.display.saturation, 90);
+    d.press_key(K::Right, false);
+    assert_eq!(d.a.cfg.display.saturation, 95);
+    assert!(matches!(d.a.keyboard_hit().map(|h| &h.act), Some(Act::Volume(SATURATION))));
+    d.press_key(K::Tab, false);
+    assert!(!matches!(d.a.keyboard_hit().map(|h| &h.act), Some(Act::Volume(SATURATION))));
+}
+
+#[test]
+fn settings_are_found_by_their_words_their_group_and_their_page() {
+    let mut d = desk();
+    let mut found = |q: &str| {
+        d.a.popup = Some(Popup::Settings { page: me::Page::Find, scroll: 0.0, q: q.into() });
+        d.a.all();
+        d.paint();
+        let has = |f: &dyn Fn(&Act) -> bool| {
+            d.a.hits.iter().skip_while(|h| !matches!(h.act, Act::Settings(me::Page::About))).skip(1).any(|h| f(&h.act))
+        };
+        [
+            has(&|a| matches!(a, Act::Flip(me::Flip::Clean))),
+            has(&|a| matches!(a, Act::Faces(_))),
+            has(&|a| matches!(a, Act::Settings(me::Page::Profile))),
+        ]
+    };
+    assert_eq!(found(""), [false; 3]);
+    assert_eq!(found("background NOISE"), [true, false, false]);
+    assert_eq!(found("interface pictures"), [false, true, false]);
+    assert_eq!(found("pronouns"), [false, false, true]);
 }
 
 #[test]
@@ -623,4 +721,105 @@ fn a_long_channel_name_leaves_the_topic_clickable() {
     let topic = d.a.hits.iter().find(|h| matches!(h.act, Act::Topic)).unwrap().r;
     assert!(topic.w > 40);
     assert!(matches!(d.a.hit(topic.right() - 1, topic.h / 2).unwrap().act, Act::Topic));
+}
+
+#[test]
+fn private_signs_stay_in_the_icon_column_at_fractional_zoom() {
+    use crate::icons::Sign;
+    use crate::view::Layout;
+    let mut d = desk();
+    let mut ch = d.a.d.channels[&GENERAL].clone();
+    ch.permission_overwrites = vec![Overwrite { id: TEA, deny: 1 << 10, ..Default::default() }];
+    for layout in [Layout::Nyxr, Layout::Fluxer] {
+        d.a.act(Act::Layout(layout));
+        for scale in [1., 1.25, 1.5, 2.] {
+            d.a.resize(1200, 800, scale);
+            let metrics = d.a.metrics();
+            let slot = Rect::new(4, 4, d.a.px(metrics.icon), d.a.px(metrics.channel));
+            assert!(slot.w < d.a.px(metrics.step));
+            for (kind, sign) in [(0, Sign::LockedText), (2, Sign::LockedVoice), (5, Sign::LockedAnnouncement)] {
+                ch.kind = kind;
+                assert_eq!(d.a.channel_sign(&ch), Some(sign));
+                let mut pixels = vec![0; 96 * 96];
+                let mut cv = Canvas { buf: &mut pixels, w: 96, clip: Rect::new(0, 0, 96, 96) };
+                d.a.chan_mark(&mut cv, &ch, slot, 0xffff_ffff);
+                assert!(pixels.iter().any(|&v| v != 0));
+                for (i, &v) in pixels.iter().enumerate() {
+                    assert!(v == 0 || slot.contains(i as i32 % 96, i as i32 / 96));
+                }
+            }
+        }
+    }
+    d.a.cfg.icons = false;
+    assert!(d.a.channel_sign(&ch).is_none());
+}
+
+#[test]
+fn switching_servers_resets_an_unrelated_scroll_but_reveals_a_distant_channel() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().banner = Some("skyline".into());
+    for id in 300..340 {
+        d.a.d.channels.insert(id, Channel { id, guild_id: TEA, ..Default::default() });
+    }
+    d.open(QUARTZ, 990..1001);
+    d.a.side_scroll = 800.;
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    assert_eq!(d.a.side_scroll, 0.);
+    let list = d.a.area_side;
+    let top = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(GENERAL))).unwrap().r.y;
+    assert!(top > list.y + 100);
+    d.open(339, 990..1001);
+    d.paint();
+    let row = d.a.hits.iter().find(|h| matches!(h.act, Act::Open(339))).unwrap().r;
+    assert_eq!(row.h, d.a.px(d.a.metrics().channel) - 1);
+    assert!(row.bottom() <= list.bottom());
+}
+
+#[test]
+fn desktop_reaction_button_wraps_and_disappears_during_a_timeout() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.a.resize(350, 600, 1.);
+    d.open(GENERAL, 1000..1001);
+    d.a.log().msgs[0].reactions = (1..=3)
+        .map(|count| Reaction { emoji: Emoji { name: count.to_string(), ..Default::default() }, count, me: false })
+        .collect();
+    d.paint();
+    let add = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Picker(Tab::Emoji, Some(1000)))).map(|h| h.r);
+    let r = add(&d).unwrap();
+    let last = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::React(1000, _))).unwrap().r;
+    assert!(r.y >= last.bottom());
+    assert_eq!(r.intersect(&d.a.area_msgs), r);
+    let bottom = d.a.area_msgs.bottom();
+    let guild = d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap();
+    guild.members.insert(ME, Mem { quiet: crate::now() + 600, ..Default::default() });
+    d.a.all();
+    d.paint();
+    assert!(add(&d).is_none());
+    assert!(d.a.area_ed.empty());
+    assert_eq!(d.a.area_msgs.bottom(), bottom);
+    assert!(d.a.hush.is_some());
+}
+
+#[test]
+fn desktop_long_messages_only_fold_at_the_safety_limit() {
+    let mut d = desk();
+    d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+    d.open(GENERAL, 1000..1001);
+    for code in [false, true] {
+        for (lines, folded) in [(44, false), (160, true)] {
+            let body = "one line\n".repeat(lines);
+            d.a.log().msgs[0].content = if code { format!("```\n{body}```") } else { body };
+            d.a.lay.clear();
+            d.a.all();
+            d.paint();
+            let more = d.a.hits.iter().find(|h| matches!(h.act, Act::ShowMore(1000)));
+            assert_eq!(more.is_some(), folded, "code {code}, lines {lines}");
+            if let Some(hit) = more {
+                assert_eq!(hit.r.x, d.a.area_msgs.x + d.a.px(d.a.metrics().text));
+            }
+        }
+    }
 }

@@ -45,8 +45,7 @@ press Settings(Look
 shot settings.png
 wait 300
 check settings
-move 600 400
-wheel -2000
+press Settings(Interface
 wait 100
 press Flip(Reduce(Off
 press Flip(Reduce(System

@@ -48,6 +48,15 @@ fn covers(pattern: &str, host: &str) -> bool {
     }
 }
 
+/// The address that a click on something leads to.
+pub fn address(a: &Act) -> Option<String> {
+    match a {
+        Act::Url(u) | Act::Play(u) => Some(u.clone()),
+        Act::Out(w) => Some(w.url.clone()),
+        _ => None,
+    }
+}
+
 impl App {
     /// Whether this address belongs to Fluxer or to a site the person always opens.
     fn trusted(&self, u: &str) -> bool {

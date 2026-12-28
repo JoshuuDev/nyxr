@@ -1270,6 +1270,8 @@ pub struct App {
     pub floats: Option<crate::watch::Float>,
     pub cover: Rect,
     pub haul: crate::haul::Haul,
+    /// Room beside the cross of a settings window, until something is drawn there.
+    pub strip: Rect,
     pub sounds: crate::sounds::Sounds,
     pub toast: Option<(String, Instant)>,
     /// How long it is shown, and what its button takes back.
@@ -1449,6 +1451,7 @@ impl App {
             floats: None,
             cover: Rect::default(),
             haul: Default::default(),
+            strip: Rect::default(),
             sounds: Default::default(),
             toast: None,
             toast_for: TOAST,
@@ -2098,7 +2101,12 @@ impl App {
         let own = |p: &Popup| matches!(p, Popup::Pins(s) if s.done.as_ref() == Some(&pins));
         (self.popup, self.under) = (self.popup.take().filter(own), None);
         if self.place != Place::Favs || !self.d.prefs.channels.iter().any(|f| f.channel == id) {
-            self.place = if guild == 0 { Place::Dms } else { Place::Guild(guild) };
+            let place = if guild == 0 { Place::Dms } else { Place::Guild(guild) };
+            // A switcher, tab or link can enter a different list without clicking its server.
+            if self.fluxer() && self.place != place {
+                self.side_scroll = 0.;
+            }
+            self.place = place;
         }
         if id == self.chan {
             return self.act(Act::Bottom);
@@ -2408,7 +2416,8 @@ impl App {
                 (1, ..) => "Online".into(),
                 _ => "Offline".into(),
             };
-            rows.push(MemberRow::Group(name, v.len() as u32));
+            let role = if v[0].0 .0 == 0 { v[0].0 .2 } else { 0 };
+            rows.push(MemberRow::Group(name, v.len() as u32, role));
             rows.extend(v.iter().map(|(_, (u, m, s))| MemberRow::Person(*u, Some(*m), s.clone())));
         }
         p.total = rows.len();
@@ -2441,13 +2450,14 @@ impl App {
             for (i, it) in op.items.into_iter().enumerate().take(100) {
                 let row = if let Some(g) = it.group {
                     let count = e.groups.iter().find(|x| x.id == g.id).map_or(g.count, |x| x.count);
-                    let name = match (g.id.as_str(), g.id.parse::<Id>().ok().and_then(|r| guild.roles.get(&r))) {
+                    let role = g.id.parse::<Id>().unwrap_or_default();
+                    let name = match (g.id.as_str(), guild.roles.get(&role)) {
                         (_, Some(r)) => r.name.clone(),
                         ("online", _) => "Online".into(),
                         ("offline", _) => "Offline".into(),
                         _ => "Members".into(),
                     };
-                    MemberRow::Group(name, count)
+                    MemberRow::Group(name, count, role)
                 } else if let Some(m) = it.member {
                     let pr = m.presence.unwrap_or_default();
                     let id = m.member.user.id;
@@ -4029,6 +4039,9 @@ impl App {
             Act::View(p) => {
                 self.place = p;
                 self.side_scroll = 0.0;
+                if self.fluxer() {
+                    self.reveal_channel = true;
+                }
                 // Direct messages count as server 0.
                 let to = match p {
                     Place::Guild(g) => Some(g),
@@ -4229,7 +4242,7 @@ impl App {
                 items.extend(self.channel_items(id));
                 items.push(crate::admin::gap());
                 if self.d.channels.get(&id).is_some_and(|c| (c.has_text() || c.is_forum()) && !c.is_thread()) {
-                    items.push(("Copy link".into(), Act::CopyText(self.channel_link(id))));
+                    items.push(("Copy channel link".into(), Act::CopyText(self.channel_link(id))));
                 }
                 items.push(("Copy channel ID".into(), Act::CopyText(id.to_string())));
                 self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
@@ -4254,6 +4267,9 @@ impl App {
                     return;
                 }
                 self.cfg.layout = layout;
+                if self.fluxer() {
+                    self.side_scroll = 0.;
+                }
                 for (i, width) in layout.metrics().lists.into_iter().enumerate() {
                     if !self.cfg.resized[i] {
                         self.cfg.lists[i] = width;
@@ -4355,7 +4371,12 @@ impl App {
                     vec![(format!("Remove your {name}"), Act::NoPicture(which, true)), ("Keep it".into(), Act::Close)];
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
-            Act::Flip(f) => self.flip(f),
+            Act::Flip(f) => {
+                if matches!(f, me::Flip::Icons) {
+                    self.lay.clear();
+                }
+                self.flip(f);
+            }
             Act::Rebind(cmd) => self.binding = Some(cmd),
             Act::Bind(cmd, c) => self.bind(cmd, c),
             Act::ResetKeys(cmd) => self.reset_keys(cmd),
@@ -4907,7 +4928,7 @@ impl App {
         items.extend(self.text_items(&m));
         items.push(("Mark as unread".into(), Act::MarkUnread(id)));
         items.push(Ask::jump_to_date());
-        items.push(("Copy link".into(), Act::CopyText(self.link_to(&m))));
+        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(crate::admin::gap());
         items.extend(self.message_items(&m));
@@ -5054,7 +5075,14 @@ impl App {
             return self.close();
         }
         match hit {
-            Some((_, Some(alt))) if right => self.act(alt),
+            Some((a, Some(alt))) if right => {
+                let url = matches!(alt, Act::MsgMenu(_) | Act::Found(_)).then(|| crate::links::address(&a)).flatten();
+                self.act(alt);
+                if let (Some(url), Some(Popup::Menu { items, .. })) = (url, &mut self.popup) {
+                    let own = [("Copy link".to_string(), Act::CopyText(url)), ("Open link".to_string(), a)];
+                    items.splice(0..0, own.into_iter().chain([crate::admin::gap()]));
+                }
+            }
             Some((Act::Editor(..), _)) if !right => {
                 let r = self.area_ed;
                 self.act(Act::Editor(x - r.x, y - r.y));
@@ -5597,7 +5625,7 @@ impl App {
                 return self.admin_typed();
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
@@ -5765,7 +5793,7 @@ impl App {
                 self.line.edit(&mut a.q, &e);
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
