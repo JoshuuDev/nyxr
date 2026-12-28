@@ -20,6 +20,8 @@
 - Messages that mention you stand out in a colour of their own.
 - Role icons beside names, also in search results, pins and the inbox. The settings can hide
   them.
+- The first reactions offered are those your account used most and lately, weighed as Fluxer
+  does it. Those you give in nyxr count as well, on this computer.
 - Esc marks the open channel as read and takes away the line above the new messages, once no
   menu or panel is open and no reply or edit has begun.
 - Replies to pictures and other messages without text say what is in them. Forwarded messages

@@ -1969,6 +1969,23 @@ fn quick_reactions_use_available_favourites_without_moving_reply() {
 }
 
 #[test]
+fn a_reaction_given_here_counts_for_the_quick_ones() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let tada = emojis::get_by_shortcode("tada").unwrap().as_str();
+    let e = || Emoji { name: tada.into(), ..Default::default() };
+    assert_ne!(d.a.quick_reactions(1)[0].name, tada);
+    d.a.act(Act::React(990, e()));
+    assert_eq!(d.a.quick_reactions(1)[0].name, tada);
+    assert_eq!(d.a.cfg.reacted.len(), 1);
+    // Taking it back is no use of it.
+    d.a.act(Act::React(990, e()));
+    assert_eq!(d.a.cfg.reacted.len(), 1);
+    let saved = Config::from_table(d.a.cfg.table());
+    assert_eq!(saved.reacted, d.a.cfg.reacted);
+}
+
+#[test]
 fn quick_and_typed_reactions_use_the_picker_tone_unless_given_one() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);

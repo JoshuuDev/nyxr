@@ -3,9 +3,46 @@
 use crate::app::{Act, App};
 use crate::canvas::{Canvas, Rect};
 use crate::model::{Emoji, Id};
+use crate::prefs::{last_id, ranked, Use};
 use crate::view::Face;
 
+/// How many reactions given here are remembered.
+const KEPT: usize = 200;
+
 impl App {
+    /// Counts a reaction, so that it comes up sooner the next time.
+    pub(crate) fn reacted_with(&mut self, e: &Emoji) {
+        // Another skin tone is no other emoji.
+        let plain = |s: &str| {
+            let e = emojis::get(s)?;
+            Some(e.with_skin_tone(emojis::SkinTone::Default).unwrap_or(e).as_str())
+        };
+        let mut e = e.clone();
+        if let Some(name) = plain(&e.name).filter(|_| e.id == 0) {
+            e.name = name.into();
+        }
+        let Some(key) = self.emoji_key(&e) else { return };
+        let all = &mut self.cfg.reacted;
+        all.push((key, crate::now() * 1000));
+        all.drain(..all.len().saturating_sub(KEPT));
+        self.cfg.save();
+        self.rank_reactions();
+    }
+
+    /// Puts what was used here together with what the account knows from Fluxer.
+    pub(crate) fn rank_reactions(&mut self) {
+        let mut all = self.d.prefs.reactions.clone();
+        for (key, at) in &self.cfg.reacted {
+            let same = |u: &Use| u.key == *key || last_id(key).is_some() && last_id(&u.key) == last_id(key);
+            let i = all.iter().position(same).unwrap_or_else(|| {
+                all.push(Use::new(key.clone()));
+                all.len() - 1
+            });
+            all[i].again(*at);
+        }
+        self.d.prefs.frequent = ranked(&all, true, crate::now() * 1000);
+    }
+
     pub fn quick_reactions(&self, count: usize) -> Vec<Emoji> {
         let prefs = &self.d.prefs;
         let keys = prefs.emoji.iter().chain(&prefs.frequent).map(String::as_str);

@@ -19,6 +19,9 @@ pub struct Prefs {
     pub channels: Vec<FavChannel>,
     pub emoji: Vec<String>,
     pub tone: usize,
+    /// How often each emoji was used to react, as the account knows it.
+    pub reactions: Vec<Use>,
+    /// The same, with those that matter most first.
     pub frequent: Vec<String>,
     pub often_written: Vec<String>,
     pub stickers: Vec<Id>,
@@ -94,22 +97,90 @@ fn put_bytes(out: &mut Vec<u8>, no: u64, data: &[u8]) {
     out.extend_from_slice(data);
 }
 
+/// How often an emoji was used, and when lately, in milliseconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Use {
+    pub key: String,
+    count: u64,
+    recent: Vec<i64>,
+}
+
+/// How many of the last uses count.
+const RECENT: usize = 10;
+
+impl Use {
+    pub fn new(key: String) -> Use {
+        Use { key, count: 0, recent: vec![] }
+    }
+
+    pub fn again(&mut self, at: i64) {
+        self.count += 1;
+        self.recent.push(at);
+        self.recent.sort_unstable();
+        self.recent.drain(..self.recent.len().saturating_sub(RECENT));
+    }
+
+    /// The newer a use, the more it is worth.
+    fn score(&self, now: i64) -> u64 {
+        let worth = |at: &i64| match (now - at).max(0) / 86_400_000 {
+            0..=3 => 100,
+            4..=15 => 70,
+            16..=30 => 50,
+            31..=45 => 30,
+            46..=80 => 10,
+            _ => 1,
+        };
+        self.recent.iter().map(worth).sum()
+    }
+}
+
 /// Fluxer keeps separate use counts for reactions. Older accounts may have
-/// only the general emoji counts. Break ties with the date of the last use.
-fn frequent(picker: &[FieldRef<'_>], source: u64) -> Vec<String> {
-    let mut ranked: Vec<_> = picker
-        .iter()
-        .filter(|f| f.no == source)
-        .filter_map(|f| {
-            let pair = fields(f.data)?;
-            let key = pair.iter().find(|f| f.no == 1)?.data;
-            let stats = fields(pair.iter().find(|f| f.no == 2)?.data)?;
-            let number = |n| stats.iter().find(|f| f.no == n).map_or(0, |f| f.num);
-            Some((number(1), number(2), key))
-        })
-        .collect();
-    ranked.sort_unstable_by_key(|&(count, last, _)| std::cmp::Reverse((count, last)));
-    ranked.into_iter().take(42).map(|(_, _, key)| text(key)).collect()
+/// only the general emoji counts.
+fn uses(picker: &[FieldRef<'_>], source: u64) -> Vec<Use> {
+    let read = |f: &FieldRef<'_>| {
+        let pair = fields(f.data)?;
+        let key = text(pair.iter().find(|f| f.no == 1)?.data);
+        let stats = fields(pair.iter().find(|f| f.no == 2)?.data)?;
+        let number = |n| stats.iter().find(|f| f.no == n).map_or(0, |f| f.num);
+        let mut recent = Vec::new();
+        for f in stats.iter().filter(|f| f.no == 4) {
+            // Several in one field, or a field for each.
+            let mut rest = f.data;
+            if rest.is_empty() {
+                recent.push(f.num as i64);
+            }
+            while !rest.is_empty() {
+                recent.push(varint(&mut rest)? as i64);
+            }
+        }
+        let (count, last) = (number(1), number(2) as i64);
+        if recent.is_empty() {
+            recent = vec![last; count.min(RECENT as u64) as usize];
+        }
+        recent.sort_unstable();
+        recent.drain(..recent.len().saturating_sub(RECENT));
+        Some(Use { key, count, recent })
+    };
+    picker.iter().filter(|f| f.no == source).filter_map(read).filter(|u| u.count > 0).collect()
+}
+
+/// The emoji used most and lately, in the order Fluxer has them: reactions weigh how
+/// recent they are more than what is written.
+pub fn ranked(uses: &[Use], reactions: bool, now: i64) -> Vec<String> {
+    let most = uses.iter().map(|u| u.count).max().unwrap_or(1).max(1);
+    let rank = |u: &Use| {
+        let score = u.score(now);
+        if reactions {
+            // 1000 * (0.2 * share of the count + 0.8 * score / 1000)
+            200 * u.count / most + 800 * score / 1000
+        } else {
+            (u.count * score).div_ceil(u.recent.len().max(1) as u64)
+        }
+    };
+    let last = |u: &Use| u.recent.last().copied().unwrap_or(0);
+    let mut all: Vec<_> = uses.iter().map(|u| (rank(u), last(u), &u.key)).collect();
+    all.sort_by_key(|&(rank, last, _)| std::cmp::Reverse((rank, last)));
+    all.into_iter().take(42).map(|u| u.2.clone()).collect()
 }
 
 impl Prefs {
@@ -126,9 +197,14 @@ impl Prefs {
                 EMOJI_PICKER => {
                     let picker = fields(f.data)?;
                     p.emoji.extend(picker.iter().filter(|f| f.no == 2).map(|f| text(f.data)));
-                    p.often_written = frequent(&picker, 1);
-                    p.frequent =
-                        if picker.iter().any(|f| f.no == 4) { frequent(&picker, 4) } else { p.often_written.clone() };
+                    let now = crate::now() * 1000;
+                    let written = uses(&picker, 1);
+                    p.often_written = ranked(&written, false, now);
+                    p.reactions = uses(&picker, 4);
+                    if p.reactions.is_empty() {
+                        p.reactions = written;
+                    }
+                    p.frequent = ranked(&p.reactions, true, now);
                 }
                 STICKER_PICKER => p
                     .stickers
@@ -401,6 +477,37 @@ mod tests {
         let p = Prefs::parse(&base64(&bytes)).unwrap();
         assert_eq!(p.frequent, ["tada", "heart"]);
         assert_eq!(p.often_written, ["wave"]);
+    }
+
+    #[test]
+    fn a_reaction_of_today_comes_before_an_old_habit() {
+        let day = 86_400_000;
+        let now = 1000 * day;
+        let used = |key: &str, times: usize, ago: i64| {
+            let mut u = Use::new(key.into());
+            (0..times).for_each(|_| u.again(now - ago * day));
+            u
+        };
+        let all = [used("old", 20, 200), used("today", 4, 0), used("once", 1, 0)];
+        assert_eq!(ranked(&all, true, now), ["today", "old", "once"]);
+        // What was used at most is only a part of it.
+        assert_eq!(ranked(&[used("a", 9, 1), used("b", 3, 1)], true, now), ["a", "b"]);
+    }
+
+    #[test]
+    fn the_last_uses_are_read_packed_or_one_by_one() {
+        let stats = |recent: &[u8]| {
+            let mut item = Vec::new();
+            put_bytes(&mut item, 1, b"tada");
+            put_bytes(&mut item, 2, &[&[8, 2, 16, 9], recent].concat());
+            let mut picker = Vec::new();
+            put_bytes(&mut picker, 4, &item);
+            uses(&fields(&picker).unwrap(), 4)
+        };
+        let want = [Use { key: "tada".into(), count: 2, recent: vec![7, 9] }];
+        assert_eq!(stats(&[34, 2, 7, 9]), want);
+        assert_eq!(stats(&[32, 9, 32, 7]), want);
+        assert_eq!(stats(&[]), [Use { key: "tada".into(), count: 2, recent: vec![9, 9] }]);
     }
 
     #[test]

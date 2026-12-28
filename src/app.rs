@@ -914,6 +914,8 @@ pub struct Config {
     pub local_mutes: HashSet<Id>,
     /// The kinds of mention the inbox leaves out, as bits.
     pub inbox_off: u8,
+    /// Reactions given here, and when. Fluxer only counts those of its own app.
+    pub reacted: Vec<(String, i64)>,
     /// The reasons a moderator gave last.
     pub reasons: Vec<String>,
     /// What everyone may and may not do in channels that were closed for writing here,
@@ -1012,6 +1014,9 @@ impl Config {
             volumes: (t.get("volumes").and_then(|v| v.as_table()).into_iter().flatten())
                 .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
                 .collect(),
+            reacted: (t.get("reacted").and_then(|v| v.as_array()).into_iter().flatten())
+                .filter_map(|v| Some((v.get(0)?.as_str()?.to_owned(), v.get(1)?.as_integer()?)))
+                .collect(),
             inbox_off: t.get("inbox_off").and_then(|v| v.as_integer()).unwrap_or(0) as u8,
             folders: (t.get("folders").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_integer())
@@ -1089,6 +1094,8 @@ impl Config {
             t.insert(k.into(), v.clone().into());
         }
         t.insert("inbox_off".into(), i64::from(self.inbox_off).into());
+        let reacted = self.reacted.iter().map(|(k, at)| toml::Value::Array(vec![k.clone().into(), (*at).into()]));
+        t.insert("reacted".into(), reacted.collect::<Vec<_>>().into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
         if self.layout == crate::view::Layout::Fluxer {
             t.insert("layout".into(), "fluxer".into());
@@ -3577,6 +3584,7 @@ impl App {
             // Once saved, a later revocation from another client must take effect.
             self.d.accepted.retain(|g| !p.agreed.contains(g));
             self.d.prefs = p;
+            self.rank_reactions();
         }
         self.d.prefs_raw = std::mem::take(&mut s.synced_preferences);
         self.d.set = s;
@@ -3640,6 +3648,7 @@ impl App {
                 (self.kept, self.ack_at, self.hush, self.status_at, self.counted) = (0, None, None, None, None);
                 (self.place, self.chan, self.cfg.last) = (Place::Dms, 0, 0);
                 self.cfg.been.clear();
+                self.cfg.reacted.clear();
                 self.trail.clear();
                 self.at = 0;
             }
@@ -4193,6 +4202,9 @@ impl App {
                 let mine = |m: &Message| m.reactions.iter().any(|r| r.me && r.emoji == e);
                 let (chan, on) = self.shown(id).map_or((self.chan, false), |m| (m.channel_id, mine(m)));
                 let path = format!("/channels/{chan}/messages/{id}/reactions/{}/@me", crate::tips::code(&e));
+                if !on {
+                    self.reacted_with(&e);
+                }
                 let ev = ReactionEv { user_id: me, channel_id: chan, message_id: id, emoji: e };
                 let back = ev.clone();
                 self.on_ev(Ev::Reaction { ev, add: !on });
@@ -4769,14 +4781,17 @@ impl App {
         });
     }
 
+    /// What the account's preferences call an emoji.
+    pub(crate) fn emoji_key(&self, e: &Emoji) -> Option<String> {
+        if e.id != 0 {
+            let g = self.d.guilds.iter().find(|g| g.emojis.iter().any(|o| o.id == e.id))?;
+            return Some(format!("custom:{}:{}", g.id, e.id));
+        }
+        Some(format!("unicode:{}", text::emoji_name(&e.name)?))
+    }
+
     fn fav_emoji(&mut self, e: Emoji) {
-        let key = if e.id != 0 {
-            let Some(g) = self.d.guilds.iter().find(|g| g.emojis.iter().any(|o| o.id == e.id)) else { return };
-            format!("custom:{}:{}", g.id, e.id)
-        } else {
-            let Some(n) = text::emoji_name(&e.name) else { return };
-            format!("unicode:{n}")
-        };
+        let Some(key) = self.emoji_key(&e) else { return };
         self.change_prefs(move |p| prefs::toggle_pick(p, prefs::EMOJI_PICKER, &key, |k| e.is_key(k)));
     }
 
