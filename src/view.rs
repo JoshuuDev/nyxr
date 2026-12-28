@@ -3229,7 +3229,7 @@ impl App {
             return Lay { h: y + th + self.px(4.0), parts: out };
         }
         if m.kind == 19 {
-            let h = self.px(22.0 * if self.fluxer() { self.cfg.size(Sz::Text).max(1.) } else { 1. });
+            let h = self.px(22.0 * self.cfg.size(Sz::Text).max(1.));
             let (who, col, said) = match &m.referenced_message {
                 Some(r) => self.quoted(r, guild),
                 None => (String::new(), None, "The message was deleted".into()),

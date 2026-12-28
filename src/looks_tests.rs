@@ -594,3 +594,19 @@ fn locks_describe_everyone_and_the_highest_role_supplies_the_picture() {
     }
     assert_eq!(g.icon_role(MIRA).unwrap().id, 4);
 }
+
+#[test]
+fn large_reply_text_has_its_own_line_and_click_target() {
+    let mut d = desk();
+    d.open(GENERAL, 1000..1001);
+    let reply = &mut d.a.log().msgs[0];
+    reply.kind = 19;
+    reply.referenced_message = Some(Box::new(msg(999, GENERAL, ME)));
+    d.a.cfg.sizes[Sz::Text as usize] = 200;
+    d.a.restyle();
+    d.paint();
+    let preview = d.a.hits.iter().find(|h| matches!(h.act, Act::Jump(999))).unwrap().r;
+    let author =
+        d.a.hits.iter().find(|h| matches!(h.act, Act::Profile(MIRA)) && h.r.x >= d.a.area_msgs.x + 64).unwrap().r;
+    assert!(preview.h >= 40 && preview.bottom() <= author.y, "{preview:?} {author:?}");
+}
