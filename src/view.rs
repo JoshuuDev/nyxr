@@ -646,9 +646,10 @@ impl App {
     fn login_view(&mut self, cv: &mut Canvas, code: Option<(String, String)>, error: Option<String>, busy: bool) {
         let c = self.theme.colors.clone();
         let (w, h) = self.size;
-        let line = self.px(40.0).min(h / 8);
+        let fresh = self.first_look.is_some() && !busy && code.is_none();
+        let line = self.px(40.0).min(h / if fresh { 10 } else { 8 });
         let pad = self.px(12.0);
-        let mut r = Rect::new(pad, h / 2 - 3 * line, (w - 2 * pad).max(1), line);
+        let mut r = Rect::new(pad, h / 2 - if fresh { 4 } else { 3 } * line, (w - 2 * pad).max(1), line);
         self.centre(cv, "nyxr", r, Face::Big, c.bright);
         r.y += line;
         let server = self.cfg.instance.strip_prefix("https://").unwrap_or(&self.cfg.instance).to_owned();
@@ -672,6 +673,10 @@ impl App {
                     self.centre(cv, message, r, Face::Ui, c.danger);
                     r.y += line;
                 }
+            }
+            if fresh {
+                self.first_cards(cv, Rect { y: r.y + line / 4, h: 2 * line, ..r });
+                r.y += 2 * line;
             }
             r.y += line / 2;
             self.button(cv, btn(r), "Sign in", Act::Login, true);

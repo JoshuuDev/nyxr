@@ -32,7 +32,12 @@ use std::time::{Duration, Instant};
 
 /// The client as it comes up, with a fresh connection.
 fn start() -> (App, mpsc::Receiver<Ev>) {
-    let cfg = Config::load();
+    let mut cfg = Config::load();
+    // A first-install tour has no settings file to point at the fake server.
+    if let Ok(port) = std::env::var("NYXR_TOUR_PORT") {
+        cfg.instance = format!("http://127.0.0.1:{}", port.parse::<u16>().expect("mock port"));
+        cfg.allow_http = true;
+    }
     let (tx, rx) = mpsc::channel::<Ev>();
     let tx = Mutex::new(tx);
     let mut a = App::startup(cfg, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));

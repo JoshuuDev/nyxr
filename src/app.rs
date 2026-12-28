@@ -199,6 +199,7 @@ pub enum Act {
     FavSticker(Id),
     Faces(Faces),
     Layout(crate::view::Layout),
+    FirstLook(crate::view::Layout),
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
@@ -1180,6 +1181,7 @@ pub struct App {
     /// The window shows a theme that isn't saved yet.
     pub trying: bool,
     pub gallery: Option<Box<maker::Gallery>>,
+    pub first_look: Option<Rc<Theme>>,
     pub before_theme: Option<Box<maker::Before>>,
     pub system_dark: Option<bool>,
     /// The last click on a message: when, where, and which in a row.
@@ -1474,6 +1476,7 @@ impl App {
             grip: None,
             trying: false,
             gallery: None,
+            first_look: None,
             before_theme: None,
             system_dark: None,
             clicked: None,
@@ -1521,7 +1524,13 @@ impl App {
         self.screen = Screen::Connecting;
         match self.net.http.saved(&self.net.http.session_path()) {
             Some(t) => self.net.connect(t),
-            _ => self.screen = Screen::Login { code: None, error: None, busy: false },
+            _ => {
+                if self.first_look.is_some() {
+                    // Leaving sign-in unanswered keeps the defaults on the next launch.
+                    self.cfg.save();
+                }
+                self.screen = Screen::Login { code: None, error: None, busy: false };
+            }
         }
     }
 
@@ -4066,6 +4075,15 @@ impl App {
             }
             Act::FavEmoji(e) => self.fav_emoji(e),
             Act::FavSticker(id) => self.fav_sticker(id),
+            Act::FirstLook(layout) => {
+                let Some(t) = self.first_look.take() else { return };
+                self.keyboard_end();
+                if layout == crate::view::Layout::Fluxer {
+                    self.cfg.layout = layout;
+                    self.cfg.lists = layout.metrics().lists;
+                    self.set_theme(&t.name);
+                }
+            }
             Act::Layout(layout) => {
                 if layout == self.cfg.layout {
                     return;
@@ -4280,6 +4298,7 @@ impl App {
                 if !matches!(self.screen, Screen::Login { busy: false, .. }) {
                     return;
                 }
+                self.first_look = None;
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }

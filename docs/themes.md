@@ -75,6 +75,10 @@ stay on this computer under `interface_font`, `names_font` and `code_font`.
 
 ## Layout
 
+On a new installation, sign-in offers two previews. Choose Fluxer for the
+matching dark or light theme based on your desktop. Signing in without
+choosing keeps nyxr and wired.
+
 Settings → Look lets you switch between **nyxr** (the default) and **Fluxer**.
 The layout stays when you change themes. Choosing Fluxer also offers two
 optional palettes, `familiar-dark` and `familiar-light`. These are nyxr themes inspired by the desktop

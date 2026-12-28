@@ -12,6 +12,9 @@ import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, sub
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
 EXPECT = {
+    "first-look": [r'log target initial: Some\(\(FirstLook\(Nyxr', r'log target second: Some\(\(FirstLook\(Fluxer',
+                   r'log theme chosen: .*uses familiar-light, shows familiar-light', r'log lists chosen: \[320, 264\]',
+                   r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
     "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
                r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses familiar-dark, shows familiar-dark',
@@ -431,11 +434,14 @@ def run(tour, binary, out, verbose=False, server_args=()):
         wanted = len(re.findall("^check ", tour.read_text(encoding="utf-8"), re.M))
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
-        (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
+        if tour.stem != "first-look":
+            (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
         def session(url):
             return conf / "servers" / hashlib.sha256(url.encode()).hexdigest() / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
+        if tour.stem == "first-look":
+            env["NYXR_TOUR_PORT"] = str(port)
         # In the afternoon, so that no line between two days gets in the way.
         env.setdefault("TZ", f"UTC{time.gmtime().tm_hour - 15:+d}")
         if tour.stem in ("drafts", "files"):

@@ -320,9 +320,16 @@ impl Config {
     }
 }
 
+fn first_install(root: &Path) -> bool {
+    ["config.toml", "session", "servers", "themes", "places.toml"].iter()
+        .all(|p| matches!(root.join(p).try_exists(), Ok(false)))
+}
+
 impl App {
     pub fn startup(cfg: Config, tx: Tx) -> App {
+        let fresh = first_install(&crate::config_dir());
         let mut a = App::new(Net::opening(tx), cfg, 1.0);
+        if fresh { a.first_look = a.familiar(); }
         a.try_server(a.cfg.instance.clone(), a.cfg.allow_http);
         a
     }
@@ -350,6 +357,7 @@ impl App {
         next.mouse = self.mouse;
         next.size = self.size;
         next.system_dark = self.system_dark;
+        next.first_look = self.first_look.take();
         next.updates = std::mem::take(&mut self.updates);
         next.motion.paced = self.motion.paced;
         next.motion.step = self.motion.step;
@@ -436,6 +444,20 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_existing_config_session_or_theme_skips_the_first_choice() {
+        let root = std::env::temp_dir().join(format!("nyxr-first-look-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        assert!(first_install(&root));
+        for file in ["config.toml", "session", "servers", "themes", "places.toml"] {
+            let path = root.join(file);
+            std::fs::write(&path, "").unwrap();
+            assert!(!first_install(&root));
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn addresses_have_one_spelling_per_origin() {
