@@ -2600,6 +2600,10 @@ impl App {
                         cv.rrect(pr, *rad, c.hover);
                     }
                 }
+                Pk::Button(s, _) if matches!(p.act, Some(Act::ShowMore(_) | Act::ExpandText(..))) => {
+                    let hot = self.hot(&pr.intersect(&area));
+                    self.txt(cv, s, pr.x, pr.y + pr.h / 2, pr.w, Face::Ui, if hot { c.bright } else { c.accent });
+                }
                 Pk::Button(s, strong) => {
                     let n = self.hits.len();
                     self.button(cv, pr, s, Act::Block, *strong);
@@ -2760,6 +2764,7 @@ impl App {
     ) -> i32 {
         let (id, tail) = message.unwrap_or_default();
         let fold = id != 0 && !self.lay.expanded.contains(&id);
+        let limit = if self.fluxer() { long::DESKTOP_LINES } else { long::LINES };
         let start = y;
         let t = self.theme.clone();
         let c = &t.colors;
@@ -2779,7 +2784,7 @@ impl App {
                 y += gap;
             }
             bordered = matches!(b.kind, Kind::Quote | Kind::Alert(_) | Kind::Table(_));
-            let room = long::LINES - (y - start) / line;
+            let room = limit - (y - start) / line;
             if fold && room <= 0 {
                 return self.more_button(out, id, x, y, w);
             }
@@ -2792,12 +2797,18 @@ impl App {
                 Kind::Small => (base * 0.82, c.muted, 0),
                 Kind::Quote => (base, c.muted, self.px(12.0)),
                 Kind::Alert(_) => (base, c.text, self.px(12.0)),
-                Kind::Item(depth) => {
-                    y = self.list_item(out, &b.runs, depth, Rect::new(x, y, w, 0), guild);
-                    continue;
-                }
-                Kind::Table(head) => {
-                    y = self.table_row(out, &b.runs, head, Rect::new(x, y, w, 0), guild);
+                Kind::Item(_) | Kind::Table(_) => {
+                    let at = Rect::new(x, y, w, 0);
+                    let left = (fold && self.fluxer()).then_some(room);
+                    let (end, cut) = match b.kind {
+                        Kind::Item(depth) => self.list_item(out, &b.runs, depth, at, guild, left),
+                        Kind::Table(head) => self.table_row(out, &b.runs, head, at, guild, left),
+                        _ => unreachable!(),
+                    };
+                    if cut {
+                        return self.more_button(out, id, x, end, w);
+                    }
+                    y = end;
                     continue;
                 }
                 Kind::Code => (base * 0.94, c.code_text, self.px(10.0)),

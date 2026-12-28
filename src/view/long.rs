@@ -3,6 +3,8 @@
 
 use super::*;
 
+// Bound the shaped text and hit targets retained for unusually large posts.
+pub(super) const DESKTOP_LINES: i32 = 128;
 pub(super) const LINES: i32 = 18;
 const CODE_LINES: i32 = 12;
 
@@ -37,7 +39,7 @@ impl App {
     /// Drop the rest from the selectable buffer and its hit targets. Copy code
     /// uses the source runs, so it still copies the whole block.
     pub(super) fn fold_text(&mut self, text: &mut TextBlock, room: i32, code: bool) -> bool {
-        let limit = if code { room.min(CODE_LINES) } else { room }.max(1) as usize;
+        let limit = if code && !self.fluxer() { room.min(CODE_LINES) } else { room }.max(1) as usize;
         let mut lines = text.buf.layout_runs();
         let Some(last) = lines.nth(limit - 1) else { return false };
         if lines.next().is_none() {
