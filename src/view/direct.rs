@@ -43,8 +43,8 @@ impl App {
                 let cy = row.y + rh / 2;
                 let mut x = row.x + pad;
                 if self.cfg.icons {
-                    let icon = Rect::new(x, cy - s/2, s, s);
-                    cv.rrect(icon, s/2, c.raised);
+                    let icon = Rect::new(x, cy - s / 2, s, s);
+                    cv.rrect(icon, s / 2, c.raised);
                     self.drawing(cv, sign, icon, self.px(18.), c.bright);
                     x += s + self.px(12.);
                 }
@@ -66,7 +66,9 @@ impl App {
             let b = Rect { x: row.right() - w, w, ..row };
             let hit = b.intersect(&list);
             if !hit.empty() {
-                if self.hot(&hit) { cv.rrect(b, self.px(t.shape.radius as f32), c.hover); }
+                if self.hot(&hit) {
+                    cv.rrect(b, self.px(t.shape.radius as f32), c.hover);
+                }
                 if self.cfg.icons {
                     self.drawing(cv, Sign::Plus, b, self.px(18.), c.text);
                     self.signs.push((hit, Caption::Icon(Sign::Group)));
@@ -77,10 +79,18 @@ impl App {
             }
             right = b.x;
         }
-        self.txt(cv, "Direct messages", row.x + pad, row.y + rh/2, right - row.x - pad, Face::Small, c.muted);
+        self.txt(cv, "Direct messages", row.x + pad, row.y + rh / 2, right - row.x - pad, Face::Small, c.muted);
     }
 
-    pub(super) fn direct_picture(&mut self, cv: &mut Canvas, ch: &Channel, av: Rect, row: &Rect, name: &str, bg: Color) {
+    pub(super) fn direct_picture(
+        &mut self,
+        cv: &mut Canvas,
+        ch: &Channel,
+        av: Rect,
+        row: &Rect,
+        name: &str,
+        bg: Color,
+    ) {
         match ch.recipients.first() {
             Some(u) if ch.kind == 1 => {
                 self.avatar_in(cv, row, av, u, 0);

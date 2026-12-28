@@ -2772,9 +2772,11 @@ impl App {
             Ev::Here(h) => {
                 if self.d.friends.contains_key(&h.user.id) {
                     self.d.here.insert(h.user.id, h.presence);
-                    let in_header = self.fluxer() && self.d.channels.get(&self.chan).is_some_and(|c| {
-                        c.kind == 1 && c.recipients.first().is_some_and(|u| u.id == h.user.id)
-                    });
+                    let in_header =
+                        self.fluxer()
+                            && self.d.channels.get(&self.chan).is_some_and(|c| {
+                                c.kind == 1 && c.recipients.first().is_some_and(|u| u.id == h.user.id)
+                            });
                     if in_header {
                         self.dirty = self.dirty.union(&Rect::new(0, 0, self.size.0, self.px(self.metrics().header)));
                     }

@@ -13,6 +13,8 @@ const REST: Duration = Duration::from_millis(400);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Sign {
     Notes,
+    Dashed,
+    Explore,
     Favourites,
     Messages,
     Add,
@@ -372,7 +374,34 @@ impl Sign {
     /// The word for it, what it does, its key, and the drawing.
     fn row(self) -> (&'static str, &'static str, Option<Cmd>, &'static [S]) {
         match self {
-            Sign::Notes => ("notes", "Personal notes", None, &[Line(&[(13.,4.),(4.,4.),(4.,20.),(20.,20.),(20.,11.)]),Line(&[(10.,14.),(11.,10.),(18.,3.),(21.,6.),(14.,13.),(10.,14.)])]),
+            Sign::Notes => (
+                "notes",
+                "Personal notes",
+                None,
+                &[
+                    Line(&[(13., 4.), (4., 4.), (4., 20.), (20., 20.), (20., 11.)]),
+                    Line(&[(10., 14.), (11., 10.), (18., 3.), (21., 6.), (14., 13.), (10., 14.)]),
+                ],
+            ),
+            Sign::Dashed => {
+                const RING: [S; 16] = {
+                    let mut arcs = [const { Arc(0., 0., 0., 0., 0.) }; 16];
+                    let mut i = 0;
+                    while i < 16 {
+                        let at = i as f32 * 22.5;
+                        arcs[i] = Arc(12., 12., 11., at, at + 10.);
+                        i += 1;
+                    }
+                    arcs
+                };
+                ("", "", None, &RING)
+            }
+            Sign::Explore => (
+                "public",
+                "Explore public servers",
+                None,
+                &[Arc(12., 12., 9., 0., 360.), Full(&[(17., 7.), (14., 14.), (7., 17.), (10., 10.), (17., 7.)])],
+            ),
             Sign::Favourites => ("★", "Favourites", None, STAR),
             Sign::Messages => ("@", "Direct messages", None, BUBBLE),
             Sign::Add => ("add", "Join or create a server", None, PLUS),
@@ -765,8 +794,9 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 70] = [
+    const ALL: [Sign; 71] = [
         Sign::Notes,
+        Sign::Explore,
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,

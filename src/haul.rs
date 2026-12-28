@@ -361,7 +361,8 @@ impl App {
             .filter_map(|s| if let Load::Server(w) = s.load { Some((s.r, w)) } else { None })
             .collect();
         let y = self.mouse.1;
-        let gap = self.px(4.0);
+        let m = self.metrics();
+        let gap = if self.fluxer() { (self.px(m.pitch) - self.px(m.server)) / 2 } else { self.px(4.) };
         let i = rows.iter().rposition(|r| y >= r.0.y - gap).unwrap_or(0);
         let (r, at) = *rows.get(i)?;
         let inside = |w: What| match w {
@@ -388,7 +389,7 @@ impl App {
         let mark = match to {
             To::Into(_) => r,
             To::Beside(_, false) if !matches!(at, What::Folder(_)) || part < 0.5 => self.mark_at(r, r.y - gap),
-            _ => self.mark_at(r, r.bottom() + gap),
+            _ => self.mark_at(r, (r.bottom() + gap).max(self.haul.rail.y + self.px(1.))),
         };
         Some((Aim::Server(to), mark))
     }

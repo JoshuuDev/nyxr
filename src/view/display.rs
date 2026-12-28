@@ -133,6 +133,15 @@ impl Display {
         self.time(hour, minute, secs.rem_euclid(60))
     }
 
+    pub(super) fn by_name(&self, secs: i64, today: i64) -> String {
+        let day = match today - crate::local(secs).0 {
+            0 => "Today".into(),
+            1 => "Yesterday".into(),
+            _ => crate::date(secs),
+        };
+        format!("{day} at {}", self.clock(secs))
+    }
+
     /// The instant has already been shifted to the profile's time zone.
     pub(super) fn utc_clock(&self, secs: i64) -> String {
         let s = secs.rem_euclid(86400) as i32;
@@ -318,6 +327,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn by_name_uses_local_days_and_the_chosen_clock() {
+        let mut d = Display::default();
+        let at = 1_742_345_678;
+        let today = crate::local(at).0;
+        for twelve in [false, true] {
+            d.change(Change::Twelve(twelve));
+            for _ in 0..2 {
+                let time = d.clock(at);
+                assert_eq!(d.by_name(at, today), format!("Today at {time}"));
+                assert_eq!(d.by_name(at, today + 1), format!("Yesterday at {time}"));
+                assert_eq!(d.by_name(at, today + 2), format!("{} at {time}", crate::date(at)));
+                d.change(Change::Seconds);
+            }
+        }
+    }
 
     #[test]
     fn chat_clock_and_spacing_round_trip() {

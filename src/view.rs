@@ -24,8 +24,8 @@ use std::time::{Duration, Instant};
 
 mod activity;
 mod blocks;
-pub mod display;
 mod direct;
+pub mod display;
 mod edges;
 mod embeds;
 pub mod fonts;
@@ -518,8 +518,8 @@ impl App {
                 self.all();
             }
         }
-        let left = 86400 - 3600 * hour - 60 * min;
-        self.midnight.get_or_insert_with(|| Instant::now() + Duration::from_secs(left.max(60) as u64));
+        let left = 86400 - 3600 * hour - 60 * min - now.rem_euclid(60) as i32;
+        self.midnight.get_or_insert_with(|| Instant::now() + Duration::from_secs(left.max(1) as u64));
         let anims = std::mem::take(&mut self.anims);
         if whole || !self.area_msgs.empty() && self.area_msgs.intersect(&cv.clip) == self.area_msgs {
             self.imgs.begin(cv.clip, whole);
@@ -825,13 +825,16 @@ impl App {
         let gap = if flux { self.px(m.pitch) - s } else { self.px(m.pitch - m.server) };
         let start = if flux { self.px(6.) } else { gap };
         let news = self.updates.news.is_some() || self.updates.since.is_some() && !self.updates.seen;
-        let count = 4 + i32::from(news);
+        let count = 4 + i32::from(news) - i32::from(flux);
         let stride = self.px(30.) + self.px(4.);
         let short = flux && area.h < count * stride + gap + s + start;
         let foot = (if short { stride } else { count * stride }) + gap;
         let list = Rect::new(area.x, 0, area.w, (area.h - foot).max(0));
         let mut entries: Vec<Entry> =
             vec![(Place::Favs, "★".into(), None, 0, None), (Place::Dms, "@".into(), None, 0, None)];
+        if flux {
+            entries.swap(0, 1);
+        }
         // Whoever wrote stands below the direct messages until that is read.
         let waits = |id: &Id| self.d.attention(&self.d.channels[id]) > 0;
         let waiting: Vec<Id> = self.d.dms().into_iter().filter(waits).take(WAITING).collect();
@@ -854,7 +857,8 @@ impl App {
         }
         // A line divides them from the servers.
         let own = 2 + waiting.len();
-        let total = entries.len() as i32 * (s + gap) + start + gap + self.px(2.0);
+        let actions = if flux { 1 + usize::from(self.net.http.discovery) } else { 0 };
+        let total = (entries.len() + actions) as i32 * (s + gap) + start + gap + self.px(2.0);
         self.rail_scroll = self.rail_scroll.min((total - list.h).max(0) as f32);
         self.haul.rail = list;
         let old = cv.push_clip(list);
@@ -872,6 +876,7 @@ impl App {
             }
         }
         let mut edges = edges::Edges::default();
+        let end = entries.len();
         for (i, (p, name, url, id, tile)) in entries.into_iter().enumerate() {
             if i == own {
                 let w = s / 2 + self.px(4.0);
@@ -880,17 +885,21 @@ impl App {
             }
             let r = Rect::new(area.x + (area.w - s) / 2, y, s, s);
             y += s + gap;
-            if r.intersect(&list).empty() {
+            // The final drop position survives scrolling past the last server.
+            let visible = !r.intersect(&list).empty();
+            if visible || flux && i + 1 == end && r.bottom() <= list.y {
+                match (&tile, p) {
+                    (_, Place::Guild(g)) => self.haul_spot(r, list, Load::Server(What::Server(g)), true),
+                    (Some(f), _) => self.haul_spot(r, list, Load::Server(What::Folder(f.key)), true),
+                    _ => {}
+                }
+            }
+            if !visible {
                 if shown {
                     let mark = edges::Edges::rail_mark(self, p, id, tile.as_ref(), &pings);
                     edges.note(list, r, mark);
                 }
                 continue;
-            }
-            match (&tile, p) {
-                (_, Place::Guild(g)) => self.haul_spot(r, list, Load::Server(What::Server(g)), true),
-                (Some(f), _) => self.haul_spot(r, list, Load::Server(What::Folder(f.key)), true),
-                _ => {}
             }
             if let Some(f) = &tile {
                 if f.key == -1 {
@@ -935,7 +944,9 @@ impl App {
                 self.px((t.shape.radius * 3 / 2) as f32)
             };
             if id == 0 {
-                let bg = if on {
+                let bg = if flux && on {
+                    c.accent
+                } else if on {
                     c.selected
                 } else if self.hot(&r) {
                     c.hover
@@ -944,7 +955,13 @@ impl App {
                 };
                 cv.rrect(r, rad, bg);
                 let s = if p == Place::Favs { Sign::Favourites } else { Sign::Messages };
-                self.sign(cv, s, r, Face::Name, if on { c.selected_text } else { c.accent });
+                let ink = match (flux, on) {
+                    (true, true) => c.on_accent,
+                    (true, false) => c.bright,
+                    (false, true) => c.selected_text,
+                    (false, false) => c.accent,
+                };
+                self.sign(cv, s, r, Face::Name, ink);
             } else {
                 self.icon(cv, r, url, &name, id, rad);
             }
@@ -969,6 +986,30 @@ impl App {
             let alt = if let Place::Guild(g) = p { Some(Act::GuildMenu(g)) } else { None };
             self.hits.push(Hit { r: hit, act: Act::View(p), alt });
         }
+        if flux && end == own {
+            let w = s / 2 + self.px(4.);
+            cv.fill(Rect::new(area.x + (area.w - w) / 2, y, w, self.px(2.)), c.border);
+            y += gap + self.px(2.);
+        }
+        use crate::join::Do as Server;
+        for (sign, action) in [(Sign::Explore, Server::Explore), (Sign::Add, Server::Open)] {
+            if !flux || sign == Sign::Explore && !self.net.http.discovery {
+                continue;
+            }
+            let r = Rect::new(area.x + (area.w - s) / 2, y, s, s);
+            y += s + gap;
+            let hit = r.intersect(&list);
+            if hit.empty() {
+                continue;
+            }
+            let hot = self.hot(&hit);
+            if hot {
+                cv.rrect(r, s / 2, c.hover);
+            }
+            self.drawing(cv, Sign::Dashed, r, s, if hot { c.accent } else { c.border });
+            self.sign(cv, sign, r, Face::Small, c.bright);
+            self.on(hit, Act::Servers(action));
+        }
         if shown {
             self.lay.rail_edges = edges;
         }
@@ -978,7 +1019,6 @@ impl App {
         let mut r = Rect::new(area.x + self.px(6.0), area.bottom() - foot + gap / 2, area.w - self.px(13.0), b);
         if short {
             let mut items = vec![
-                ("Add a server".into(), Act::Servers(crate::join::Do::Open)),
                 ("Inbox".into(), Act::Inbox(crate::inbox::Do::Open)),
                 ("Find".into(), Act::Switcher),
                 ("Look".into(), Act::Settings(crate::me::Page::Look)),
@@ -994,8 +1034,10 @@ impl App {
             self.sign(cv, Sign::News, r, Face::Ui, c.accent);
             r.y += b + self.px(4.0);
         }
-        self.sign_button(cv, r, Sign::Add, Act::Servers(crate::join::Do::Open));
-        r.y += b + self.px(4.0);
+        if !flux {
+            self.sign_button(cv, r, Sign::Add, Act::Servers(Server::Open));
+            r.y += b + self.px(4.0);
+        }
         self.sign_button(cv, r, Sign::Inbox, Act::Inbox(crate::inbox::Do::Open));
         r.y += b + self.px(4.0);
         self.sign_button(cv, r, Sign::Find, Act::Switcher);
@@ -1136,7 +1178,13 @@ impl App {
         self.voice.spots.clear();
         let guild = matches!(place, Place::Guild(1..));
         let rh = self.px(if guild { m.channel } else { m.member });
-        let start = self.px(if direct { 8. } else if flux { 4. } else { 7. });
+        let start = self.px(if direct {
+            8.
+        } else if flux {
+            4.
+        } else {
+            7.
+        });
         let nav = if direct { (2 + i32::from(notes.is_some())) * rh } else { 0 };
         let height = |a: &App, id, person| {
             if !flux || !guild {
@@ -1540,7 +1588,9 @@ impl App {
         let nw = if flux && matches!(ch.kind, 1 | 3) {
             let s = self.px(m.picture).min((right - x).max(0));
             let av = Rect::new(x, (hh - s) / 2, s, s);
-            if s > 0 { self.direct_picture(cv, &ch, av, &av, &name, c.bg); }
+            if s > 0 {
+                self.direct_picture(cv, &ch, av, &av, &name, c.bg);
+            }
             x += s + self.px(12.);
             self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
         } else if flux && right - x > self.px(68.) {
@@ -3175,6 +3225,16 @@ impl App {
                 if tag.is_empty() { 0 } else { self.tw(tag, Face::MsgTag) + self.px(10.0 * self.cfg.size(Sz::Text)) };
             let separate = tag_w > 0 && tag_w + gap + self.px(40.0) > w;
             let mut name_w = if separate || tag_w == 0 { w } else { w - tag_w - gap };
+            let when = if self.fluxer() && !compact && f & display::SAMPLE == 0 {
+                let full = self.cfg.display.by_name(at, self.lay.day);
+                if !separate && name_w - self.tw(&full, Face::MsgSmall) - gap >= self.px(72.) {
+                    full
+                } else {
+                    when
+                }
+            } else {
+                when
+            };
             let sw = self.tw(&when, Face::MsgSmall);
             if !separate && name_w - sw - gap >= self.px(72.0) {
                 name_w -= sw + gap;
