@@ -83,7 +83,12 @@ impl App {
         if !self.area_side.empty() && near(self.area_side.right()) {
             return Some(0);
         }
-        (self.search.is_none() && !self.mod_open() && !self.area_right.empty() && near(self.area_right.x)).then_some(1)
+        (self.search.is_none()
+            && !self.mod_open()
+            && !self.area_right.empty()
+            && y >= self.area_right.y
+            && near(self.area_right.x))
+        .then_some(1)
     }
 
     /// How the pointer looks where it can take hold of something.

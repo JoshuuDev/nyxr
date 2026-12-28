@@ -4788,7 +4788,8 @@ impl App {
         let old = std::mem::replace(&mut self.mouse, (x, y));
         let click = self.hit(x, y).is_some_and(|h| !matches!(h.act, Act::Row | Act::Block));
         // The bar of a server stands beside it, that of a message above it.
-        let (dx, dy) = (self.px(12.0), self.px(24.0));
+        let gutter = (self.metrics().rail - self.metrics().server) / 2.;
+        let (dx, dy) = (self.px(gutter + 2.), self.px(24.0));
         for r in self.glows.borrow().iter().filter(|r| r.contains(old.0, old.1) != r.contains(x, y)) {
             self.dirty = self.dirty.union(&Rect::new(r.x - dx, r.y - dy, r.w + 2 * dx, r.h + 2 * dy));
         }
