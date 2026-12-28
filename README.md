@@ -43,8 +43,10 @@ details, and how to build it yourself.
 
 A rough picture from one Linux desktop with a real account, not a benchmark. nyxr 0.5.1
 had been open for nine minutes, and it uses more as you open more pictures and channels.
-Memory is PSS, which splits shared memory between the programs using it. nyxr draws on
-the processor and sleeps when nothing happens.
+
+nyxr isn't a browser inside a window, which is where most of the difference comes from.
+It also draws without the graphics card, so that memory stays free for games. Memory
+shared between processes is counted once (PSS).
 
 ## Themes
 

@@ -6,7 +6,7 @@ mod placement;
 use crate::app::{App, Config, KeyIn, Sz, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
-use crate::net::{Ev, Net};
+use crate::net::Ev;
 use crate::os::tray::{Command, State, Tray};
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -100,10 +100,8 @@ pub fn run(link: String, login: bool) {
     crate::os::startup::init(cfg.autostart);
     let wait_tray = (login && cfg.autostart && cfg.tray && cfg.start_hidden)
         .then(|| Instant::now() + std::time::Duration::from_secs(3));
-    let net = Net::opening(cfg.instance.clone(), tx);
-    crate::net::spawn("prune", crate::images::prune_disk);
-    crate::os::hear_clicks(net.root.clone());
-    let mut app = App::new(net, cfg, 1.0);
+    crate::os::hear_clicks(tx.clone());
+    let mut app = App::startup(cfg, tx);
     app.ask_motion();
     app.updates = crate::updates::Updates::start(app.cfg.auto_update);
     let mut w = Win {
@@ -233,6 +231,12 @@ impl Win {
 
     /// Called after every batch of events: repaint if needed, then sleep.
     fn settle(&mut self, el: &ActiveEventLoop) {
+        if matches!(self.app.screen, crate::app::Screen::Server { .. }) {
+            self.link.clear();
+            self.notice = None;
+            self.replies.clear();
+            self.dropped.clear();
+        }
         if !self.dropped.is_empty() {
             self.app.file_drag(Drag::Files(std::mem::take(&mut self.dropped)));
         }
@@ -247,7 +251,7 @@ impl Win {
             unread: count > 0,
             color: self.app.theme.colors.danger,
         });
-        self.tray.update(state, &self.app.net.root);
+        self.tray.update(state, &self.app.net.desktop);
         if let Some(deadline) = self.wait_tray {
             if self.tray.ready() {
                 self.wait_tray = None;
@@ -270,12 +274,12 @@ impl Win {
                 win.set_ime_purpose(if private { ImePurpose::Password } else { ImePurpose::Normal });
                 self.private_input = private;
             }
-            let follow = self.app.cfg.follow_system;
+            let follow = self.app.cfg.follow_system || self.app.first_look.is_some();
             if follow != self.following {
                 self.following = follow;
                 #[cfg(target_os = "linux")]
                 {
-                    self.scheme = if follow { crate::os::watch_scheme(self.app.net.root.clone()) } else { None };
+                    self.scheme = if follow { crate::os::watch_scheme(self.app.net.desktop.clone()) } else { None };
                 }
                 if follow {
                     self.dark = None;
@@ -319,7 +323,7 @@ impl ApplicationHandler<Ev> for Win {
         win.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
         {
-            self.menu = crate::os::mac_menu::install(self.app.net.root.clone());
+            self.menu = crate::os::mac_menu::install(self.app.net.desktop.clone());
         }
         let ctx = softbuffer::Context::new(el.owned_display_handle()).expect("display");
         let surf = Surface::new(&ctx, win.clone()).expect("window surface");
@@ -327,7 +331,7 @@ impl ApplicationHandler<Ev> for Win {
         self.app.resize(s.width as i32, s.height as i32, win.scale_factor() as f32);
         #[cfg(target_os = "linux")]
         {
-            self.dnd = listen_for_drops(el, &win, self.app.net.root.clone());
+            self.dnd = listen_for_drops(el, &win, self.app.net.desktop.clone());
         }
         // Only Wayland says when it wants the next picture. Elsewhere a clock runs as fast as the screen.
         #[cfg(target_os = "linux")]
@@ -365,11 +369,17 @@ impl ApplicationHandler<Ev> for Win {
 
     fn user_event(&mut self, el: &ActiveEventLoop, e: Ev) {
         let e = match e {
-            Ev::Of(era, e) if era == self.app.net.era => *e,
-            Ev::Of(..) => return,
+            Ev::From(scope, event) if scope.strong_count() != 0 => *event,
+            Ev::From(..) => return,
             e => e,
         };
         match &e {
+            // The app says whose it was, if that account is signed in here.
+            Ev::Notice(n) | Ev::ReplyNotice(n, _)
+                if n.server != self.app.notice_server() && self.app.cfg.accounts.marked(n).is_none() =>
+            {
+                return
+            }
             Ev::Launch(_) | Ev::Tray(Command::Open) | Ev::Notice(crate::notify::Notice { read: false, .. }) => {
                 self.show(el)
             }
@@ -470,7 +480,7 @@ impl ApplicationHandler<Ev> for Win {
                 }
                 a.focus(on);
             }
-            WindowEvent::ThemeChanged(mode) if a.cfg.follow_system => {
+            WindowEvent::ThemeChanged(mode) if a.cfg.follow_system || a.first_look.is_some() => {
                 a.system_scheme(Some(mode == winit::window::Theme::Dark));
             }
             WindowEvent::ModifiersChanged(m) => {

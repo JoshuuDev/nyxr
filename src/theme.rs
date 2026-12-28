@@ -154,7 +154,9 @@ builtin!(
     "soundings",
     "gelato",
     "cabaret",
-    "print"
+    "print",
+    "familiar-dark",
+    "familiar-light"
 );
 
 /// A theme file is far smaller than this.
@@ -468,7 +470,7 @@ mod tests {
     #[test]
     fn serif_themes_use_book_faces_before_heavy_or_narrow_fallbacks() {
         let fonts = crate::text::Fonts::new();
-        if fonts.families().any(|name| name == "Source Serif Pro") {
+        if fonts.families(false).any(|name| name == "Source Serif Pro") {
             for name in ["porcelain", "orchard"] {
                 let t = load(name).unwrap();
                 assert_ne!(fonts.pick(&t.fonts.names), "DejaVu Serif", "{name}");

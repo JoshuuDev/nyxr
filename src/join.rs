@@ -20,6 +20,7 @@ const MOST: usize = 10;
 #[derive(Clone, Debug)]
 pub enum Do {
     Open,
+    Explore,
     Tab(Tab),
     Preview,
     Accept(String),
@@ -246,6 +247,12 @@ impl App {
     pub fn join_act(&mut self, d: Do) {
         match d {
             Do::Open => self.over(Popup::Places(Panel::default())),
+            Do::Explore => {
+                if self.net.http.discovery {
+                    self.over(Popup::Places(Panel::default()));
+                    return self.join_act(Do::Tab(Tab::Discover));
+                }
+            }
             Do::Tab(t) => {
                 let Some(p) = self.panel_mut() else { return };
                 (p.tab, p.scroll, p.error, p.busy) = (t, 0.0, None, false);
@@ -596,7 +603,10 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let tab = |s, x| (s, Act::Servers(Do::Tab(x)), p.tab == x);
-        let tabs = vec![tab("Join", Tab::Join), tab("Create", Tab::Create), tab("Discover", Tab::Discover)];
+        let mut tabs = vec![tab("Join", Tab::Join), tab("Create", Tab::Create)];
+        if self.net.http.discovery {
+            tabs.push(tab("Discover", Tab::Discover));
+        }
         let mut area = self.shell(cv, "Add a server", tabs);
         let (fh, gap) = (self.px(36.0), self.px(12.0));
         let bw = self.px(100.0);

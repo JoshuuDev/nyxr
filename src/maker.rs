@@ -10,7 +10,7 @@ use crate::view::Face;
 use std::rc::Rc;
 
 mod gallery;
-pub use gallery::{Gallery, Sample};
+pub use gallery::{Before, Gallery, Sample};
 
 /// Where the pointer took hold of the colour picker.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -22,9 +22,9 @@ pub enum Grip {
 #[derive(Clone, Debug)]
 pub enum Do {
     New,
-    Keep,
     Follow,
-    UseFor(bool),
+    ChoosePair(bool),
+    Pair(bool, String),
     Undo,
     Edit(String),
     Copy(String),
@@ -250,17 +250,22 @@ fn hidden(c: char) -> bool {
 impl App {
     /// A theme with its fonts replaced by those that are installed.
     pub fn dress(&self, mut t: Theme) -> Theme {
+        use crate::view::display::Font;
         t.fonts = self.fitting(&t.fonts);
+        let f = &mut t.fonts;
+        for (kind, out) in [(Font::Interface, &mut f.ui), (Font::Names, &mut f.names), (Font::Code, &mut f.code)] {
+            let name = &self.cfg.display.fonts[kind as usize];
+            if !name.is_empty() && self.fonts.families(kind == Font::Code).any(|s| s == name) {
+                out.clone_from(name);
+            }
+        }
         t.saturate(self.cfg.display.saturation);
         t
     }
 
     fn fitting(&self, f: &Fonts) -> Fonts {
         let pick = |s: &str| self.fonts.pick(s);
-        let font = &self.cfg.display.font;
-        let ui =
-            if !font.is_empty() && self.fonts.families().any(|name| name == font) { font.clone() } else { pick(&f.ui) };
-        Fonts { ui, names: pick(&f.names), code: pick(&f.code), ..f.clone() }
+        Fonts { ui: pick(&f.ui), names: pick(&f.names), code: pick(&f.code), ..f.clone() }
     }
 
     fn maker(&mut self) -> Option<&mut Maker> {
@@ -294,7 +299,6 @@ impl App {
     }
 
     fn open_maker(&mut self, file: Option<String>) {
-        self.undo_theme();
         let name = file.clone().unwrap_or_else(|| self.cfg.theme.clone());
         let t = match theme::load(&name) {
             Ok(t) => t,
@@ -311,9 +315,8 @@ impl App {
     pub fn leave_maker(&mut self) -> bool {
         let open = self.maker().is_some();
         if open {
-            self.popup = None;
-            self.stop_trying();
             self.open_settings(crate::me::Page::Look);
+            self.stop_trying();
             self.all();
         }
         open
@@ -322,8 +325,8 @@ impl App {
     pub fn make(&mut self, d: Do) {
         match d {
             Do::Follow => self.follow_system(),
-            Do::UseFor(dark) => self.use_for(dark),
-            Do::Keep => self.set_theme(&self.theme.name.clone()),
+            Do::ChoosePair(dark) => self.choose_pair(dark),
+            Do::Pair(dark, name) => self.assign_theme(dark, name),
             Do::Undo => self.undo_theme(),
             Do::New => self.open_maker(None),
             Do::Edit(n) => self.open_maker(Some(n)),
@@ -347,7 +350,6 @@ impl App {
                     return self.say(format!("Could not delete {n}: {e}"));
                 }
                 self.gallery = None;
-                self.undo_theme();
                 if !theme::is_builtin(&n) {
                     self.relink_theme(&n, None);
                 }
@@ -432,7 +434,6 @@ impl App {
                 return self.say(format!("Could not rename {old}: {e}"));
             }
             self.gallery = None;
-            self.undo_theme();
             self.relink_theme(old, Some(&new));
             if self.cfg.theme == old {
                 self.set_theme(&new);
@@ -697,6 +698,23 @@ mod tests {
 
     fn dusk() -> Theme {
         theme::parse("dusk", &theme::source("dusk").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn personal_fonts_stay_out_of_the_maker_and_its_file() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.);
+        let Some(name) = a.fonts.families(false).find(|s| !s.is_empty()).map(str::to_owned) else { return };
+        a.cfg.display.fonts = std::array::from_fn(|_| name.clone());
+        a.open_maker(Some("dusk".into()));
+        let picked = a.fitting(&dusk().fonts);
+        let m = a.maker().unwrap();
+        assert_eq!(m.fonts.ui, picked.ui);
+        assert_eq!(m.fonts.names, picked.names);
+        assert_eq!(m.fonts.code, picked.code);
+        let saved = theme::parse("test", &m.theme().to_toml()).unwrap().fonts;
+        let original = dusk().fonts;
+        assert_eq!((saved.ui, saved.names, saved.code), (original.ui, original.names, original.code));
     }
 
     #[test]

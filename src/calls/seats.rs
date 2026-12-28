@@ -101,7 +101,7 @@ impl App {
         }
         let cy = r.y + r.h / 2;
         let s = self.px(20.0);
-        let av = Rect::new(r.x + self.px(20.0), cy - s / 2, s, s);
+        let av = Rect::new(r.x + self.px(self.metrics().indent), cy - s / 2, s, s);
         if talks {
             let ring = av.inset(-self.px(2.0));
             cv.rrect(ring, (ring.w * self.round() / 100).max(self.px(2.0)), c.accent);
@@ -109,13 +109,14 @@ impl App {
         self.avatar_in(cv, &r, av, &user, v.guild_id);
         let (right, watch) = self.voice_marks(cv, r, &v, true);
         let name = self.d.user_name(v.user_id, v.guild_id);
-        let x = av.right() + self.px(8.0);
+        let flux = self.fluxer();
+        let x = av.right() + self.px(if flux { 6.0 } else { 8.0 });
         let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
         let col = own.unwrap_or(if talks { c.bright } else { c.muted });
         let count = if conns.len() > 1 { format!("({})", conns.len()) } else { String::new() };
         let gap = self.px(6.0);
         let cw = if count.is_empty() { 0 } else { self.tw(&count, Face::Small) + gap };
-        let used = self.txt(cv, &name, x, cy, (right - x - cw).max(0), Face::Ui, col);
+        let used = self.txt(cv, &name, x, cy, (right - x - cw).max(0), if flux { Face::Small } else { Face::Ui }, col);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt: alt.clone() });
         if cw > 0 {
@@ -140,11 +141,12 @@ impl App {
         }
         // It starts where the name above does.
         let s = if v.is_mobile { Sign::Mobile } else { Sign::Computer };
-        let icon = Rect::new(r.x + self.px(46.0), r.y, self.mark_w(s), r.h);
+        let (flux, indent) = (self.fluxer(), self.metrics().indent);
+        let icon = Rect::new(r.x + self.px(indent + if flux { 24.0 } else { 26.0 }), r.y, self.mark_w(s), r.h);
         self.sign(cv, s, icon, Face::Small, c.faint);
         let (right, watch) = self.voice_marks(cv, r, &v, false);
         let x = icon.right() + self.px(8.0);
-        self.txt(cv, conn, x, r.y + r.h / 2, (right - x).max(0), Face::Ui, c.muted);
+        self.txt(cv, conn, x, r.y + r.h / 2, (right - x).max(0), if flux { Face::Small } else { Face::Ui }, c.muted);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });
         if let Some(at) = watch {

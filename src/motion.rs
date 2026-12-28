@@ -128,13 +128,13 @@ impl Motion {
         self.panel = Rect::default();
     }
 
-    /// A window can move between screens without being resized.
     /// What is known about the screen and the person's wishes, for another account.
     pub fn like(&self) -> Motion {
         let (reduced, pending, test, paced, step) = (self.reduced, self.pending, self.test, self.paced, self.step);
         Motion { reduced, pending, test, paced, step, ..Default::default() }
     }
 
+    /// A window can move between screens without being resized.
     pub fn refresh(&mut self, rate: Option<u32>) {
         if let Some(hz) = rate.filter(|hz| (30_000..=1_000_000).contains(hz)) {
             self.step = Duration::from_secs_f64(1000.0 / f64::from(hz));
@@ -209,7 +209,7 @@ impl App {
         if self.headless || self.cfg.reduce != Reduce::System || self.motion.pending {
             return;
         }
-        let tx = self.net.root.clone();
+        let tx = self.net.desktop.clone();
         self.motion.pending = std::thread::Builder::new()
             .name("motion".into())
             .stack_size(crate::os::STACK)

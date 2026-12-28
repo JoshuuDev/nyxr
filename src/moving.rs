@@ -21,7 +21,15 @@ impl App {
                 let ch = &self.d.channels;
                 self.d.prefs.channels.iter().map(|f| f.channel).filter(|c| ch.contains_key(c)).collect()
             }
-            Place::Dms => self.d.dms(),
+            Place::Dms => {
+                let mut ids = self.d.dms();
+                if self.fluxer() {
+                    if let Some(i) = ids.iter().position(|id| self.d.channels[id].kind == 999) {
+                        ids[..=i].rotate_right(1);
+                    }
+                }
+                ids
+            }
             Place::Guild(g) => {
                 let call = self.voice.call.as_ref().map_or(0, |c| c.chan);
                 self.d.sidebar_rows(g, &self.cfg.collapsed, self.chan, call)

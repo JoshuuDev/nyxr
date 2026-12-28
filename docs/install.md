@@ -2,18 +2,42 @@
 
 [Linux](#linux) · [Windows](#windows) · [macOS](#macos) · [Updates](#updates)
 
-Sign in with the button and approve the code in your browser. Every account has a folder of
-its own in `~/.config/nyxr/accounts`, readable only by you, which holds its session. Signing
-out deletes that folder and ends the session at Fluxer.
+Choose **Sign in**, then approve the code in your browser. Registration, password
+recovery, CAPTCHA and two-step sign-in happen on the server's own website.
 
-For a Fluxer server that you or someone else hosts, choose **Use another server** before
-you sign in and write its address, such as `chat.example.com`. A session is never sent to
-another server. The address has to work with `https`, except for a server on the same
-computer.
+## Using another Fluxer server
 
-To add an account, right-click your name at the bottom left and choose **Switch account**,
-then **Add account**. After that you change between accounts in the same place, without
-signing in again. Only the account in use is connected.
+Choose **Change server** before signing in, or **Settings → Account → Switch
+server** while connected. nyxr asks first if that would end a call or lose
+something that isn't sent. Enter an address like `chat.example.org` or
+`chat.example.org:8443`, then choose **Continue**. Check the address above
+**Sign in**. To return to the public service, choose **Use fluxer.com**. Where
+you are signed in already, nyxr goes on with that account.
+
+nyxr expects HTTPS and a trusted certificate. It checks `/.well-known/fluxer`
+or `/api/.well-known/fluxer` without following redirects. For self-hosting,
+serve the web app, public API and gateway on the same host and port, for
+example at `/`, `/api` and `/gateway`. Separate HTTPS media, CDN, invite and
+gift addresses are supported. HTTP is available only for localhost, loopback
+and private IP addresses. Anyone on the network could read your session.
+Choose **Use insecure HTTP** only on a network you trust.
+
+## Several accounts
+
+Right-click your name at the bottom left and choose **Switch account**, then **Add
+account**. The new one can be on the same server or on another. After that you change
+between accounts in the same place, without signing in again. Only the account in use is
+connected, so the others send no notifications.
+
+Every account has a folder of its own in `~/.config/nyxr/accounts`, readable only by you,
+with its session, drafts, recent searches, tabs, last channels, folders, local mutes,
+volumes and moderation preferences. A session is never sent to another server. **Sign
+out** deletes that folder and ends this session only. Pictures are cached for each server.
+
+The session, drafts and searches that a version without accounts left are taken over when
+you sign in, and those of fluxer.com also stay where an earlier version looks for them. If
+you once set another server by hand, that session didn't say which server it was from, so
+you have to sign in again. nyxr then keeps it aside as `session.unbound`.
 
 ## Linux
 

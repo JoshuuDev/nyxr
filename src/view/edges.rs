@@ -66,13 +66,20 @@ impl Edges {
                 (false, true) => "Mentions",
                 (false, false) => "Unread",
             };
-            let s = format!("{arrow} {label}");
+            let quiet = a.fluxer() && !rail && !target.mention;
+            let s = if quiet { "New messages".to_string() } else { format!("{arrow} {label}") };
             let w = (a.tw(&s, Face::Small) + a.px(18.0)).min(list.w - a.px(6.0));
             let y = if up { list.y } else { list.bottom() - h };
             let r = Rect::new(list.x + (list.w - w) / 2, y, w, h);
             let c = &a.theme.colors;
-            let (bg, fg) = if target.mention { (c.danger, c.on_danger) } else { (c.accent, c.on_accent) };
-            let rad = a.px(a.theme.shape.radius as f32).min(h / 2);
+            let (bg, fg) = if quiet {
+                (crate::tint::mix(c.sidebar, c.bright, 0.18), c.bright)
+            } else if target.mention {
+                (c.danger, c.on_danger)
+            } else {
+                (c.accent, c.on_accent)
+            };
+            let rad = if quiet { h / 2 } else { a.px(a.theme.shape.radius as f32).min(h / 2) };
             cv.rrect(r, rad, bg);
             if a.hot(&r) {
                 a.glow(cv, r, rad, fg);

@@ -4,10 +4,9 @@
 //! connected.
 use crate::app::*;
 use crate::canvas::{Canvas, Rect};
-use crate::home::{name, OFFICIAL};
+use crate::instance::{self, write, HOME};
 use crate::model::{Id, User};
 use crate::net::Net;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -25,24 +24,27 @@ pub struct Known {
     pub ended: bool,
 }
 
-#[derive(Default)]
 pub struct Accounts {
     root: PathBuf,
     pub list: Vec<Known>,
     /// The one in use. None until a new one has signed in.
     pub active: Option<Key>,
-    /// Where someone is about to sign in, when that isn't what the settings say.
-    pub at: Option<String>,
-    /// Whose session is in the one file that versions before this one know.
+    /// Whose session is in the one file that the oldest versions know.
     old: Option<Key>,
+}
+
+impl Default for Accounts {
+    fn default() -> Accounts {
+        Accounts { root: crate::config_dir(), list: vec![], active: None, old: None }
+    }
 }
 
 /// What is used next.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Next {
     Known(usize),
-    /// Asks for the server of another account.
-    Add,
+    /// Asks for a server, and says whether that is to add an account there.
+    Add(bool),
     /// A sign-in at this server.
     At(String),
 }
@@ -51,32 +53,28 @@ pub enum Next {
 pub enum Do {
     List,
     Use(usize),
-    Add,
+    Add(bool),
     /// The same, after the question whether to drop what is going on.
     SureUse(usize),
-    SureAdd,
+    SureAdd(bool),
 }
 
-/// Tells accounts apart in notifications, where there is room for one number.
-pub fn mark(instance: &str, user: Id) -> u64 {
-    use std::hash::{Hash, Hasher};
-    if instance == OFFICIAL {
-        return user;
-    }
-    let mut h = std::hash::DefaultHasher::new();
-    (instance, user).hash(&mut h);
-    h.finish()
+/// The address the way it is shown.
+fn name(instance: &str) -> &str {
+    instance.split_once("://").map_or(instance, |i| i.1)
 }
 
-/// Writes a file that only this person can read, whole or not at all.
-pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        crate::os::own_dir(dir)?;
-    }
-    let tmp = path.with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    crate::os::private_file(&tmp)?.write_all(bytes)?;
-    std::fs::rename(tmp, path)
+/// A server as a part of file names. No two addresses share one: `+` is in no address.
+fn host(instance: &str) -> String {
+    let end = if instance.starts_with("http://") { "+http" } else { "" };
+    let host = name(instance);
+    let (host, port) = match host.rfind(':').filter(|i| !host[*i..].contains(']')) {
+        Some(i) => (&host[..i], format!("+{}", &host[i + 1..])),
+        None => (host, String::new()),
+    };
+    // Windows allows no colons in names.
+    let host: String = host.chars().map(|c| if c == ':' || c == '/' { '-' } else { c }).collect();
+    format!("{host}{port}{end}")
 }
 
 fn session(path: &Path) -> Option<String> {
@@ -90,7 +88,7 @@ impl Accounts {
         let t: toml::Table = read.ok().and_then(|s| s.parse().ok()).unwrap_or_default();
         let key = |v: &toml::Value| {
             // The file can be edited by hand.
-            let instance = crate::home::address(v.get("instance")?.as_str()?).ok()?;
+            let instance = instance::origin(v.get("instance")?.as_str()?).ok()?;
             Some(Key { instance, user: v.get("user")?.as_str()?.parse().ok()? })
         };
         let text = |v: &toml::Value, k: &str| v.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_string();
@@ -104,8 +102,7 @@ impl Accounts {
         let (active, old) = (one("active"), one("old"));
         // After signing out it goes on with one that needs no sign-in.
         let active = active.or_else(|| list.iter().find(|a| !a.ended).map(|a| a.key.clone()));
-        let at = t.get("at").and_then(|v| crate::home::address(v.as_str()?).ok()).filter(|_| active.is_none());
-        Accounts { root, active, at, old, list }
+        Accounts { root, active, old, list }
     }
 
     pub fn save(&self) {
@@ -116,9 +113,6 @@ impl Accounts {
             t
         };
         let mut t = toml::Table::new();
-        if let Some(at) = &self.at {
-            t.insert("at".into(), at.clone().into());
-        }
         for (name, k) in [("active", &self.active), ("old", &self.old)] {
             if let Some(k) = k {
                 t.insert(name.into(), key(k).into());
@@ -139,10 +133,13 @@ impl Accounts {
         &self.root
     }
 
-    fn dir(&self, k: &Key) -> PathBuf {
-        let file = crate::home::file(&k.instance);
-        let host = file.strip_prefix("session-").unwrap_or(&file);
-        self.root.join("accounts").join(host).join(k.user.to_string())
+    pub fn dir(&self, k: &Key) -> PathBuf {
+        self.root.join("accounts").join(host(&k.instance)).join(k.user.to_string())
+    }
+
+    /// Whether anyone is or was signed in at a server.
+    pub fn known(&self, instance: &str) -> bool {
+        self.list.iter().any(|a| a.key.instance == instance)
     }
 
     /// Where the account in use keeps what is its own.
@@ -152,37 +149,37 @@ impl Accounts {
 
     /// A session whose account isn't known yet: that only comes with the first answer.
     fn fresh(&self, instance: &str) -> PathBuf {
-        self.root.join(crate::home::file(instance))
+        self.root.join(format!("session-{}", host(instance)))
     }
 
-    /// The one session of earlier versions. They didn't note whose it was.
-    fn before(&self) -> PathBuf {
-        self.root.join("session")
+    /// Where versions without accounts kept what belongs to a server.
+    fn before(&self, instance: &str, file: &str) -> PathBuf {
+        instance::dir(self.root.clone(), instance).join(file)
     }
 
-    /// Whether the settings must go on saying what that session belongs to. An earlier
-    /// version would send it to whichever server they name.
-    pub fn keeps_before(&self) -> bool {
-        let first = self.list.is_empty() && self.at.is_none();
-        !first && (self.active.is_none() || self.active != self.old) && self.before().exists()
+    /// What such a version left at a server, as long as it isn't known whose it is.
+    fn left(&self, instance: &str) -> Option<String> {
+        if self.known(instance) {
+            return None;
+        }
+        // The oldest ones didn't note which server theirs was from. With other accounts
+        // here it may be from any of those, so it takes signing in once more.
+        let unsure = !self.list.is_empty() && self.unbound();
+        let path = self.before(instance, "session");
+        (!unsure || instance != HOME).then(|| instance::saved(&path, instance)).flatten()
     }
 
-    /// The server to begin with, if the settings don't decide that.
-    pub fn instance(&self) -> Option<String> {
-        let at = || self.at.clone().filter(|_| self.before().exists());
-        self.active.as_ref().map(|k| k.instance.clone()).or_else(at)
+    /// Whether there is a session that doesn't say which server it is from.
+    pub fn unbound(&self) -> bool {
+        session(&self.before(HOME, "session")).is_some_and(|t| !t.starts_with('{'))
     }
 
     /// The session to connect to `instance` with.
     pub fn token(&self, instance: &str) -> Option<String> {
         let own = self.active.as_ref().filter(|k| k.instance == instance);
-        own.and_then(|k| session(&self.dir(k).join("session"))).or_else(|| session(&self.fresh(instance))).or_else(
-            || {
-                // Any other server could be the wrong one, so there it takes signing in once more.
-                let first = self.list.is_empty() && instance == OFFICIAL;
-                first.then(|| session(&self.before())).flatten()
-            },
-        )
+        own.and_then(|k| session(&self.dir(k).join("session")))
+            .or_else(|| session(&self.fresh(instance)))
+            .or_else(|| self.left(instance))
     }
 
     /// Keeps a new session until it is known whose it is.
@@ -194,13 +191,15 @@ impl Accounts {
     pub fn arrived(&mut self, instance: &str, user: &User, token: &str) -> std::io::Result<bool> {
         let key = Key { instance: instance.into(), user: user.id };
         let dir = self.dir(&key);
-        let was = (self.active.clone(), self.at.clone(), self.list.clone(), self.old.clone());
-        if self.list.is_empty() && instance == OFFICIAL && session(&self.before()).as_deref() == Some(token) {
-            self.old = Some(key.clone());
+        let was = (self.active.clone(), self.list.clone(), self.old.clone());
+        if self.left(instance).as_deref() == Some(token) {
+            if instance == HOME {
+                self.old = Some(key.clone());
+            }
             // Copies, so that going back to the version before finds everything.
             let _ = crate::os::own_dir(&dir);
             for f in ["drafts", "searches"] {
-                if let Ok(b) = std::fs::read(self.root.join(f)) {
+                if let Ok(b) = std::fs::read(self.before(instance, f)) {
                     let _ = write(&dir.join(f), &b);
                 }
             }
@@ -212,21 +211,21 @@ impl Accounts {
         }
         let other = was.0.as_ref() != Some(&key);
         self.active = Some(key);
-        self.at = None;
         let mut kept = Ok(());
         if !token.is_empty() {
             if session(&dir.join("session")).as_deref() != Some(token) {
                 kept = write(&dir.join("session"), token.as_bytes());
-                let same = session(&self.before()).as_deref() == Some(token);
+                let before = self.before(HOME, "session");
+                let same = instance::saved(&before, HOME).as_deref() == Some(token);
                 if kept.is_ok() && !same && self.old == self.active {
-                    let _ = write(&self.before(), token.as_bytes());
+                    let _ = write(&before, token.as_bytes());
                 }
             }
             if kept.is_ok() && session(&self.fresh(instance)).as_deref() == Some(token) {
                 let _ = std::fs::remove_file(self.fresh(instance));
             }
         }
-        if was != (self.active.clone(), self.at.clone(), self.list.clone(), self.old.clone()) {
+        if was != (self.active.clone(), self.list.clone(), self.old.clone()) {
             self.save();
         }
         kept.map(|()| other)
@@ -238,9 +237,9 @@ impl Accounts {
         let own = self.active.as_ref().map(|k| self.dir(k).join("session"));
         let token = own.as_ref().and_then(|p| session(p));
         // An earlier version may have signed in to another account since.
-        let same = token.is_some() && token == session(&self.before());
-        if same && self.old == self.active || self.list.is_empty() && instance == OFFICIAL {
-            let _ = std::fs::remove_file(self.before());
+        let before = self.before(instance, "session");
+        if !self.known(instance) || token.is_some() && token == instance::saved(&before, instance) {
+            let _ = std::fs::remove_file(before);
         }
         if let Some(p) = own {
             let _ = std::fs::remove_file(p);
@@ -259,18 +258,20 @@ impl Accounts {
     /// Signing out takes everything along that the account had here.
     pub fn forget(&mut self, instance: &str) {
         self.drop_session(instance);
-        if self.old == self.active {
-            // They were copied from there, or belong to a session without an account.
-            for f in ["drafts", "searches"] {
-                let _ = std::fs::remove_file(self.root.join(f));
-            }
-            self.old = None;
-        }
+        let old = self.old == self.active;
         if let Some(k) = self.active.take() {
             let _ = std::fs::remove_dir_all(self.dir(&k));
             self.list.retain(|a| a.key != k);
         }
-        self.at = Some(instance.into());
+        if old || !self.known(instance) {
+            // They were copied from there, or belong to a session without an account.
+            for f in ["drafts", "searches", "places.toml"] {
+                let _ = std::fs::remove_file(self.before(instance, f));
+            }
+        }
+        if old {
+            self.old = None;
+        }
         self.save();
     }
 
@@ -279,9 +280,8 @@ impl Accounts {
         let a = &self.list[i];
         let twin = self.list.iter().any(|b| b.key != a.key && b.name == a.name && b.key.instance == a.key.instance);
         let mut s = crate::text::line(if twin || a.name.is_empty() { &a.handle } else { &a.name }).into_owned();
-        if a.key.instance != OFFICIAL {
-            let host = name(&a.key.instance);
-            s += &format!(" on {}", host.strip_prefix("http://").unwrap_or(host));
+        if a.key.instance != HOME {
+            s += &format!(" on {}", name(&a.key.instance));
         }
         if a.ended {
             s += " (sign in again)";
@@ -293,19 +293,14 @@ impl Accounts {
         self.list.get(i).is_some_and(|a| Some(&a.key) == self.active.as_ref())
     }
 
-    /// Whose notification it is, by its mark.
-    pub fn marked(&self, m: u64) -> Option<String> {
-        let i = self.list.iter().position(|a| mark(&a.key.instance, a.key.user) == m)?;
-        Some(self.label(i))
+    /// Whose notification it is.
+    pub fn marked(&self, n: &crate::notify::Notice) -> Option<String> {
+        let whose = |k: &Key| k.user == n.account && instance::mark(&k.instance) == n.server;
+        self.list.iter().position(|a| whose(&a.key)).map(|i| self.label(i))
     }
 }
 
 impl App {
-    /// This account in notifications.
-    pub fn mark(&self) -> u64 {
-        mark(&self.cfg.instance, self.d.me.id)
-    }
-
     /// READY says whose session it is.
     pub fn account_came(&mut self, user: &User) {
         let (first, token) = (self.cfg.accounts.active.is_none(), self.net.http.token());
@@ -313,11 +308,13 @@ impl App {
         match self.cfg.accounts.arrived(&instance, user, &token) {
             Ok(false) => {}
             Ok(true) => {
-                self.cfg.come(first);
+                self.cfg.arrive(first);
                 self.cfg.save();
             }
             Err(e) => self.say(format!("Couldn't save the session: {e}")),
         }
+        self.back = None;
+        self.adding = false;
     }
 
     pub fn accounts_act(&mut self, d: Do) {
@@ -325,15 +322,19 @@ impl App {
             Do::List => return self.accounts_menu(),
             Do::Use(i) => (Next::Known(i), false),
             Do::SureUse(i) => (Next::Known(i), true),
-            Do::Add => (Next::Add, false),
-            Do::SureAdd => (Next::Add, true),
+            Do::Add(new) => (Next::Add(new), false),
+            Do::SureAdd(new) => (Next::Add(new), true),
         };
         let gone = matches!(next, Next::Known(i) if i >= self.cfg.accounts.list.len());
         if gone || matches!(next, Next::Known(i) if self.cfg.accounts.is_active(i)) {
             return;
         }
         if let Some(what) = self.unfinished().filter(|_| !sure) {
-            let act = if let Next::Known(i) = next { Do::SureUse(i) } else { Do::SureAdd };
+            let act = match next {
+                Next::Known(i) => Do::SureUse(i),
+                Next::Add(new) => Do::SureAdd(new),
+                Next::At(_) => return,
+            };
             let items = vec![(format!("{what} and switch"), Act::Accounts(act)), ("Stay".into(), Act::Close)];
             self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
         } else {
@@ -348,7 +349,7 @@ impl App {
             false => (a.label(i), Act::Accounts(Do::Use(i))),
         };
         let mut items: Vec<_> = (0..a.list.len()).map(row).collect();
-        items.push(("Add account".into(), Act::Accounts(Do::Add)));
+        items.push(("Add account".into(), Act::Accounts(Do::Add(true))));
         self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
 
@@ -385,9 +386,10 @@ impl App {
             }
         }
         // As long as it is clear whose they are.
-        if self.cfg.accounts.active.is_some() {
-            self.save_drafts();
-            self.cfg.save();
+        let from = self.cfg.accounts.active.clone();
+        if from.is_some() && !self.save_drafts() {
+            self.say("Couldn't save drafts. Check the settings folder.");
+            return false;
         }
         self.leave();
         self.stop_audio();
@@ -395,39 +397,36 @@ impl App {
         self.stop_sharing();
         self.give_up();
         self.net.disconnected();
-        let a = &mut self.cfg.accounts;
-        let from = a.list.iter().position(|k| Some(&k.key) == a.active.as_ref());
-        let to = match &next {
-            Next::Known(i) => {
-                a.active = Some(a.list[*i].key.clone());
-                a.at = None;
-                a.save();
-                a.list[*i].key.instance.clone()
-            }
-            Next::Add | Next::At(_) => {
-                let to = if let Next::At(to) = &next { to.clone() } else { OFFICIAL.into() };
-                a.active = None;
-                a.at = Some(to.clone());
-                // Until someone has signed in, a restart goes back to the account before.
-                if a.list.is_empty() {
-                    a.save();
-                }
-                to
-            }
-        };
-        self.cfg.instance.clone_from(&to);
-        self.cfg.come(false);
-        if self.cfg.accounts.list.is_empty() {
-            self.cfg.save();
+        if from.is_none() && !self.headless {
+            // Nobody is left who could open them.
+            crate::os::clear_notifications();
         }
+        let (server, key) = match &next {
+            Next::Known(i) => {
+                let k = self.cfg.accounts.list[*i].key.clone();
+                (k.instance.clone(), Some(k))
+            }
+            Next::Add(_) => (self.cfg.instance.clone(), None),
+            Next::At(to) => (to.clone(), None),
+        };
+        let entered = self.cfg.enter(&server, key);
+        if entered.is_ok() && self.cfg.accounts.active.is_some() {
+            // Until someone has signed in, a restart goes back to the account before.
+            self.cfg.accounts.save();
+        }
+        let back = self.back.take().or(from);
         let cfg = std::mem::take(&mut self.cfg);
-        let root = self.net.root.clone();
-        if next == Next::Add {
-            // Nothing is asked of any server before one is chosen.
-            self.succeed(Net::idle(root), cfg);
-            self.home = Some(crate::home::Asked { q: name(OFFICIAL).into(), from, ..Default::default() });
-        } else {
-            self.succeed(Net::opening(to, root), cfg);
+        self.succeed(Net::opening(self.net.desktop.clone()), cfg);
+        match next {
+            Next::Add(new) if entered.is_ok() => {
+                (self.back, self.adding) = (back, new);
+                // Nothing is asked of any server before one is chosen.
+                self.ask_server();
+            }
+            _ => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
+        }
+        if entered.is_err() {
+            self.say("Couldn't save or load settings, so nothing was switched.");
         }
         crate::give_back_memory();
         true
@@ -483,28 +482,25 @@ mod tests {
         std::fs::write(d.0.join("session"), "one\n").unwrap();
         std::fs::write(d.0.join("drafts"), "text").unwrap();
         std::fs::write(d.0.join("config.toml"), "instance = \"https://fluxer.com\"\nlast_channel = \"7\"\n").unwrap();
-        let mut cfg = Config::load_from(d.0.clone());
-        assert_eq!((cfg.instance.as_str(), cfg.last), (OFFICIAL, 7));
+        let mut cfg = Config::load_in(&d.0);
+        assert_eq!((cfg.instance.as_str(), cfg.last), (HOME, 7));
         // Whose it is wasn't noted, so no other server gets it.
         assert_eq!(cfg.accounts.token(OTHER), None);
-        assert_eq!(cfg.accounts.token(OFFICIAL).as_deref(), Some("one"));
-        assert!(cfg.accounts.arrived(OFFICIAL, &who(5, "me"), "one").unwrap());
-        cfg.come(true);
+        assert_eq!(cfg.accounts.token(HOME).as_deref(), Some("one"));
+        assert!(cfg.accounts.arrived(HOME, &who(5, "me"), "one").unwrap());
+        cfg.arrive(true);
         cfg.save();
         assert_eq!(cfg.last, 7);
         assert_eq!(read(&d, "accounts/fluxer.com/5/session").as_deref(), Some("one"));
         assert_eq!(read(&d, "accounts/fluxer.com/5/drafts").as_deref(), Some("text"));
 
         // The second account is on another server and has the same ID.
-        cfg.accounts.active = None;
-        cfg.accounts.at = Some(OTHER.into());
-        cfg.instance = OTHER.into();
-        cfg.come(false);
+        cfg.enter(OTHER, None).unwrap();
         assert_eq!((cfg.last, cfg.accounts.token(OTHER)), (0, None));
         cfg.accounts.signed_in(OTHER, "two").unwrap();
         assert_eq!(cfg.accounts.token(OTHER).as_deref(), Some("two"));
         assert!(cfg.accounts.arrived(OTHER, &who(5, "me"), "two").unwrap());
-        cfg.come(false);
+        cfg.arrive(true);
         cfg.last = 9;
         cfg.save();
         assert!(!d.0.join("session-chat.example.com").exists());
@@ -512,12 +508,12 @@ mod tests {
         // An earlier version finds its session, and still sends it to the right server.
         assert_eq!(read(&d, "session").as_deref(), Some("one\n"));
         let old: toml::Table = read(&d, "config.toml").unwrap().parse().unwrap();
-        assert_eq!((old["instance"].as_str(), old["last_channel"].as_str()), (Some(OFFICIAL), Some("7")));
+        assert_eq!((old["instance"].as_str(), old.get("last_channel")), (Some(HOME), None));
 
-        let mut cfg = Config::load_from(d.0.clone());
+        let mut cfg = Config::load_in(&d.0);
         assert_eq!((cfg.instance.as_str(), cfg.last, cfg.accounts.list.len()), (OTHER, 9, 2));
         assert_eq!(cfg.accounts.token(OTHER).as_deref(), Some("two"));
-        assert_eq!(cfg.accounts.token(OFFICIAL), None);
+        assert_eq!(cfg.accounts.token(HOME), None);
         // Signing out of one leaves the other alone.
         cfg.accounts.forget(OTHER);
         assert!(!d.0.join("accounts/chat.example.com/5").exists());
@@ -525,8 +521,8 @@ mod tests {
         assert_eq!(read(&d, "session").as_deref(), Some("one\n"));
         // Starting again goes on with it.
         cfg.accounts = Accounts::load(d.0.clone());
-        assert_eq!(cfg.accounts.instance().as_deref(), Some(OFFICIAL));
-        cfg.accounts.forget(OFFICIAL);
+        assert_eq!(cfg.accounts.active.as_ref().unwrap().instance, HOME);
+        cfg.accounts.forget(HOME);
         assert!(read(&d, "session").is_none() && read(&d, "drafts").is_none() && cfg.accounts.list.is_empty());
     }
 
@@ -549,7 +545,7 @@ mod tests {
     #[test]
     fn accounts_are_told_apart_by_server_and_id() {
         let mut a = Accounts { root: PathBuf::from("/dev/null/nyxr"), ..Default::default() };
-        for (instance, id, name) in [(OFFICIAL, 5, "me"), (OTHER, 5, "me"), (OFFICIAL, 6, "dice")] {
+        for (instance, id, name) in [(HOME, 5, "me"), (OTHER, 5, "me"), (HOME, 6, "dice")] {
             a.list.push(Known {
                 key: Key { instance: instance.into(), user: id },
                 name: name.into(),
@@ -559,8 +555,10 @@ mod tests {
         }
         assert_eq!([a.label(0), a.label(1)], ["me", "me on chat.example.com"]);
         assert_eq!(a.label(2), "dice (sign in again)");
-        assert_ne!(mark(OFFICIAL, 5), mark(OTHER, 5));
-        assert_eq!(a.marked(mark(OTHER, 5)).as_deref(), Some("me on chat.example.com"));
+        let n =
+            |server, account| crate::notify::Notice { server: instance::mark(server), account, ..Default::default() };
+        assert_eq!(a.marked(&n(OTHER, 5)).as_deref(), Some("me on chat.example.com"));
+        assert_eq!((a.marked(&n(HOME, 5)).as_deref(), a.marked(&n(OTHER, 6))), (Some("me"), None));
         assert_ne!(a.dir(&a.list[0].key), a.dir(&a.list[1].key));
     }
 
@@ -571,11 +569,11 @@ mod tests {
         a.arrived("http://127.0.0.1:2", &who(1, "dice"), "two").unwrap();
         a.active = None;
         a.arrived(FIRST, &who(1, "me"), "one").unwrap();
-        let cfg = Config::load_from(d.0.clone());
+        let cfg = Config::load_in(&d.0);
         assert_eq!(cfg.instance, FIRST);
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let net = Net::idle(Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
+        let net = Net::opening(Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
         net.http.set_token("one");
         let mut a = App::new(net, cfg, 1.0);
         a.headless = true;
@@ -606,7 +604,7 @@ mod tests {
         // The IDs are the same on both servers, so only the connection tells them apart.
         old(ready("me"));
         old(Ev::LoggedOut);
-        old(Ev::LoggedIn { instance: "http://127.0.0.1:2".into(), token: "one".into() });
+        old(Ev::LoggedIn("one".into()));
         for e in rx.try_iter() {
             a.on_ev(e);
         }
@@ -615,6 +613,50 @@ mod tests {
         assert_eq!(a.cfg.accounts.token("http://127.0.0.1:2").as_deref(), Some("two"));
         assert!(!read(&d, "accounts/127.0.0.1+2+http/1/drafts").unwrap_or_default().contains("secret"));
         assert!(read(&d, "accounts/127.0.0.1+1+http/1/drafts").unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn two_accounts_at_one_server_share_nothing() {
+        let d = dir("same");
+        let mut a = Accounts::load(d.0.clone());
+        a.arrived(HOME, &who(1, "me"), "one").unwrap();
+        a.arrived(HOME, &who(2, "dice"), "two").unwrap();
+        let mut cfg = Config::load_in(&d.0);
+        let key = |user| Some(Key { instance: HOME.into(), user });
+        (cfg.last, cfg.instance) = (20, HOME.into());
+        cfg.enter(HOME, key(1)).unwrap();
+        assert_eq!((cfg.last, cfg.accounts.token(HOME).as_deref()), (0, Some("one")));
+        cfg.last = 10;
+        // Adding a third one starts without a session and leaves nothing behind.
+        cfg.enter(HOME, None).unwrap();
+        assert_eq!((cfg.last, cfg.accounts.token(HOME)), (0, None));
+        cfg.last = 30;
+        cfg.enter(HOME, key(2)).unwrap();
+        assert_eq!((cfg.last, cfg.accounts.token(HOME).as_deref()), (20, Some("two")));
+        cfg.accounts.forget(HOME);
+        cfg.enter(HOME, key(1)).unwrap();
+        cfg.accounts.save();
+        let cfg = Config::load_in(&d.0);
+        assert_eq!((cfg.last, cfg.accounts.token(HOME).as_deref(), cfg.accounts.list.len()), (10, Some("one"), 1));
+    }
+
+    #[test]
+    fn a_login_of_the_version_with_servers_moves_to_its_account() {
+        let d = dir("servers");
+        let old = instance::dir(d.0.clone(), OTHER);
+        let put = |f: &str, s: &str| write(&old.join(f), s.as_bytes()).unwrap();
+        put("session", &json!({"origin": OTHER, "token": "two"}).to_string());
+        put("drafts", "text");
+        put("places.toml", &format!("state_for = \"{OTHER}\"\nlast_channel = \"9\"\n"));
+        std::fs::write(d.0.join("config.toml"), format!("instance = \"{OTHER}\"\n")).unwrap();
+        let mut cfg = Config::load_in(&d.0);
+        assert_eq!((cfg.last, cfg.accounts.token(OTHER).as_deref()), (9, Some("two")));
+        assert!(cfg.accounts.arrived(OTHER, &who(5, "me"), "two").unwrap());
+        cfg.arrive(true);
+        cfg.save();
+        let cfg = Config::load_in(&d.0);
+        assert_eq!((cfg.last, cfg.accounts.token(OTHER).as_deref()), (9, Some("two")));
+        assert_eq!(read(&d, "accounts/chat.example.com/5/drafts").as_deref(), Some("text"));
     }
 
     #[test]

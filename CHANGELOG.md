@@ -1,5 +1,68 @@
 # Changelog
 
+## Not released
+
+**Several accounts**
+
+- Right-click your name at the bottom left and choose "Switch account" to change to another
+  account or add one, also on another server. nyxr stays open and doesn't ask you to sign in
+  again.
+- Every account has its own session, drafts, recent searches, tabs and open channels. Only
+  the one in use is connected, so the others send no notifications.
+- When a session ends, only that account has to sign in again. Signing out goes on with
+  another account, or with the sign-in screen, instead of closing nyxr.
+- nyxr asks first if switching would end a call or lose something that isn't sent yet.
+- "Switch server" goes on with the account you have there. To add a second one on the same
+  server, use "Add account".
+- The login you have now is kept.
+
+**Finding out what is wrong**
+
+- Settings, About has two new switches, both off. One keeps a debug log: requests, errors
+  and lost connections, without your session or what anyone wrote. The other puts a
+  "Something's wrong" button beside the settings button. It saves a picture of the window,
+  what nyxr was doing and the last five minutes in a folder, and asks what went wrong. The
+  picture shows the messages that were in the window. Nothing is sent. The ten newest
+  reports are kept. You can give it a key in Settings, Keys.
+
+**Calls and moderation**
+
+- Someone who is in a voice channel with several devices has one row there, with how many
+  there are behind the name. Click the number to list them. The device you use yourself
+  stays on a row of its own.
+- Someone who is both muted and deafened is shown with both signs.
+- Unlocking a channel you locked brings back exactly what was allowed before, not only
+  what wasn't forbidden.
+
+## 0.7.1
+
+- Clicking a theme saves it at once. Undo in Settings, Look brings back what you had when
+  you opened the settings.
+- New installs choose between nyxr's look and Fluxer's before signing in.
+- The Fluxer layout is closer to Fluxer's own app: direct messages come first, with the
+  quick switcher, Friends and Personal notes above them. Servers show their banner,
+  private channels a lock, names their role's icon, and messages their day.
+- In nyxr's own layout, unread channels stand out more, private channels have a lock, and
+  open folders look like folders. Large reply previews no longer cover names, and long
+  channel names leave room for the topic.
+
+## 0.7.0
+
+**New**
+
+- A second layout, close to Fluxer's own app: wider lists, round servers, a search field
+  above the chat, and your controls below both lists. Choose it in Settings, Look. Two
+  matching themes, Familiar dark and Familiar light, come with it. nyxr's own layout
+  stays the default.
+- Choose the fonts for the interface, for names and for code in Settings, Chat. The list
+  can be searched and shows each font in its own letters. Your choice stays when you
+  change themes.
+- Sign in to a self-hosted Fluxer server and switch between servers without signing in
+  again. Each server keeps its own settings, drafts and recent searches. If you had set
+  another server by hand before, sign in to it once more.
+
+If you go back to an older version, you have to sign in again.
+
 ## 0.6.0
 
 **Moderation, search and writing**, mostly by JoshuuDev
@@ -22,10 +85,6 @@
   Right-click one to react to it, copy it or delete it without leaving the list. Long
   ones open up on a click.
 - Voice channels have a speaker before their name in the channel list.
-- Someone who is in a voice channel with several devices has one row there, with how many
-  there are behind the name. Click the number to list them. The device you use yourself
-  stays on a row of its own.
-- Someone who is both muted and deafened is shown with both signs.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
 - On Linux, videos up to 4K play in the chat instead of opening in another app.
@@ -44,41 +103,6 @@
   real cursor. Click or use the arrows to place it, drag or double-click to select, and
   Ctrl+A, Ctrl+C and Ctrl+X work there.
 - "Stop everyone from writing" in the menu of a channel is now called "Lock channel".
-
-**Finding out what is wrong**
-
-- Settings, About has two new switches, both off. One keeps a debug log: requests, errors
-  and lost connections, without your session or what anyone wrote. The other puts a
-  "Something's wrong" button beside the settings button. It saves a picture of the window,
-  what nyxr was doing and the last five minutes in a folder, and asks what went wrong. The
-  picture shows the messages that were in the window. Nothing is sent. The ten newest
-  reports are kept. You can give it a key in Settings, Keys.
-
-**Several accounts**
-
-- Right-click your name at the bottom left and choose "Switch account" to change to another
-  account or add one, also on another server. nyxr stays open and doesn't ask you to sign in
-  again.
-- Every account has its own session, drafts, recent searches, tabs and open channels. Only
-  the one in use is connected, so the others send no notifications.
-- When a session ends, only that account has to sign in again. Signing out goes on with
-  another account, or with the sign-in screen, instead of closing nyxr.
-- nyxr asks first if switching would end a call or lose something that isn't sent yet.
-- The login you have now is kept, also for an earlier version of nyxr.
-
-**Servers that people host themselves**
-
-- "Use another server" on the sign-in screen signs in to a Fluxer server other than
-  fluxer.com. It is also there when the server can't be reached.
-- A session is only sent to its own server. Before, changing `instance` in `config.toml`
-  while signed in sent the session of the old server to the new one. If you already used
-  another server, you have to sign in there once more.
-- Addresses without `https` are refused, except on the same computer.
-
-**Fixes**
-
-- Unlocking a channel you locked brings back exactly what was allowed before, not only
-  what wasn't forbidden.
 
 **Getting around**
 

@@ -77,8 +77,8 @@ pub fn preview(d: &Data, m: &Message, show: bool, display: &crate::view::display
 /// A desktop click can arrive after signing out or even after a restart.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Notice {
-    /// See `accounts::mark`.
-    pub account: u64,
+    pub server: u128,
+    pub account: Id,
     pub chan: Id,
     /// Zero for a call.
     pub message: Id,
@@ -87,10 +87,19 @@ pub struct Notice {
 }
 
 impl App {
+    pub fn notice_server(&self) -> u128 {
+        crate::instance::mark(&self.cfg.instance)
+    }
+
+    /// Whether it is for the account in use. IDs mean nothing outside their server.
+    fn ours(&self, n: &Notice) -> bool {
+        n.server == self.notice_server() && n.account == self.d.me.id
+    }
+
     /// The desktop may have taken a moment to answer.
     pub fn message_cue(&mut self, n: Notice) {
         if self.screen == Screen::Main
-            && self.mark() == n.account
+            && self.ours(&n)
             && self.cfg.notify
             && !self.cfg.streamer
             && self.d.set.status != "dnd"
@@ -117,17 +126,12 @@ impl App {
     /// The composer may belong to a different chat. Queue a plain reply
     /// directly, without running commands or borrowing its files or mentions.
     pub fn reply_notice(&mut self, n: Notice, text: String) {
-        if self.screen == Screen::Main && self.mark() != n.account && !text.trim().is_empty() {
-            if let Some(who) = self.cfg.accounts.marked(n.account) {
+        if self.screen == Screen::Main && !self.ours(&n) && !text.trim().is_empty() {
+            if let Some(who) = self.cfg.accounts.marked(&n) {
                 self.tell("Reply not sent", &format!("Switch to {who} first."));
             }
         }
-        if self.screen != Screen::Main
-            || self.mark() != n.account
-            || n.message == 0
-            || !n.can_reply
-            || text.trim().is_empty()
-        {
+        if self.screen != Screen::Main || !self.ours(&n) || n.message == 0 || !n.can_reply || text.trim().is_empty() {
             return;
         }
         if !self.can_reply_from_notice(n.chan) || text.encode_utf16().count() as u64 > self.d.max_message {
@@ -155,12 +159,12 @@ impl App {
     }
 
     pub fn clicked_notice(&mut self, n: Notice) {
-        if self.screen == Screen::Main && self.mark() != n.account && !n.read {
-            if let Some(who) = self.cfg.accounts.marked(n.account) {
+        if self.screen == Screen::Main && !self.ours(&n) && !n.read {
+            if let Some(who) = self.cfg.accounts.marked(&n) {
                 self.say(format!("That was for {who}. Switch accounts to see it."));
             }
         }
-        if self.screen != Screen::Main || n.account != self.mark() || !self.d.sees(n.chan) {
+        if self.screen != Screen::Main || !self.ours(&n) || !self.d.sees(n.chan) {
             return;
         }
         if n.read {

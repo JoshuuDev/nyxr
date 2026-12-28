@@ -1164,6 +1164,12 @@ impl App {
         let mut x = area.right() + self.px(4.0);
         if !note.is_empty() || !top.is_empty() {
             for (s, act) in top.into_iter().rev() {
+                if matches!(act, Act::Make(crate::maker::Do::Undo)) {
+                    let w = self.px(72.).min(area.w);
+                    x -= w;
+                    self.undo_button(cv, Rect::new(x, y, w, self.px(30.)));
+                    continue;
+                }
                 let tw = self.tw(s, Face::Ui) + self.px(24.0);
                 x -= tw;
                 self.button(cv, Rect::new(x, y, tw, self.px(30.0)), s, act, false);

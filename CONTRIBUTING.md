@@ -89,7 +89,7 @@ licence texts for a release, and says if one is missing.
 | `src/app_tests.rs` | Tests of what the app does with events, without a server |
 | `src/view.rs` | Layout and drawing |
 | `src/accounts.rs` | The accounts signed in here, their files, and changing between them |
-| `src/home.rs` | The address of the Fluxer server, and choosing another |
+| `src/instance.rs` | The address of the Fluxer server, choosing another, and the settings of each account |
 | `src/admin.rs` | Server settings and moderation |
 | `src/report.rs` | Reporting messages, people and servers to Fluxer |
 | `src/order.rs`, `src/log.rs` | Moving channels and roles, channel permissions, the audit log |

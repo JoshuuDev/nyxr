@@ -182,9 +182,10 @@ define_class!(
             let id = request.identifier().to_string();
             if let Some((account, message)) = id.split_once('/') {
                 let chan = request.content().threadIdentifier().to_string();
-                if let (Ok(account), Ok(chan), Ok(message)) = (account.parse(), chan.parse(), message.parse()) {
+                let thread = chan.split_once('/').and_then(|(s,c)| Some((s.parse().ok()?, c.parse().ok()?)));
+                if let (Ok(account), Some((server, chan)), Ok(message)) = (account.parse(), thread, message.parse()) {
                     let action=r.actionIdentifier().to_string();
-                    let n=Notice {account,chan,message,read:action=="read",can_reply:action=="reply"};
+                    let n=Notice {server,account,chan,message,read:action=="read",can_reply:action=="reply"};
                     if n.can_reply {
                         if let Some(input)=r.downcast_ref::<UNTextInputNotificationResponse>() {
                             (self.ivars())(Ev::ReplyNotice(n,input.userText().to_string()));
@@ -248,6 +249,12 @@ pub fn hear_clicks(tx: Tx) {
     std::mem::forget(me);
 }
 
+pub fn clear_notifications() {
+    if in_app() {
+        UNUserNotificationCenter::currentNotificationCenter().removeAllDeliveredNotifications();
+    }
+}
+
 /// Let Notification Center enforce Focus for the banner and its sound.
 /// Reading Focus status directly would require a separate user permission.
 pub fn quiet() -> bool {
@@ -283,7 +290,7 @@ fn show(title: &str, body: &str, n: Notice, sound: bool) {
     c.setBody(&NSString::from_str(body));
     if n.chan != 0 {
         // Also keeps the notifications of one channel together.
-        c.setThreadIdentifier(&NSString::from_str(&n.chan.to_string()));
+        c.setThreadIdentifier(&NSString::from_str(&format!("{}/{}", n.server, n.chan)));
     }
     if n.message != 0 {
         c.setCategoryIdentifier(&NSString::from_str(if n.can_reply { "writable" } else { "message" }));
@@ -532,6 +539,6 @@ mod tests {
             }
         });
         centre.getDeliveredNotificationsWithCompletionHandler(&list);
-        assert_eq!(rx.recv_timeout(wait), Ok(("42".into(), "Which trail <is> this?".into())));
+        assert_eq!(rx.recv_timeout(wait), Ok(("0/42".into(), "Which trail <is> this?".into())));
     }
 }

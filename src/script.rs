@@ -27,17 +27,21 @@ use crate::app::{App, Config, KeyIn, Screen, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
 use crate::icons::Caption;
-use crate::net::{Ev, Net};
+use crate::net::Ev;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The client as it comes up, with a fresh connection.
 fn start() -> (App, mpsc::Receiver<Ev>) {
-    let cfg = Config::load();
+    let mut cfg = Config::load();
+    // A first-install tour has no settings file to point at the fake server.
+    if let Ok(port) = std::env::var("NYXR_TOUR_PORT") {
+        cfg.instance = format!("http://127.0.0.1:{}", port.parse::<u16>().expect("mock port"));
+        cfg.allow_http = true;
+    }
     let (tx, rx) = mpsc::channel::<Ev>();
     let tx = Mutex::new(tx);
-    let net = Net::opening(cfg.instance.clone(), Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
-    let mut a = App::new(net, cfg, 1.0);
+    let mut a = App::startup(cfg, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
     a.headless = true;
     (a, rx)
 }
@@ -133,7 +137,9 @@ pub fn run(path: &str) {
                 println!("log target {arg}: {target:?}");
             }
             "sign-in" => {
-                if let Screen::Login { error: Some(message), .. } = &a.screen {
+                if let Screen::Login { error: Some(message), .. } | Screen::Server { error: Some(message), .. } =
+                    &a.screen
+                {
                     println!("log sign-in: {message}");
                 }
             }
@@ -404,7 +410,7 @@ pub fn run(path: &str) {
                 println!(
                     "log session {arg}: {}, pictures {}, {}",
                     if a.cfg.accounts.token(&a.cfg.instance).is_some() { "there" } else { "gone" },
-                    there(crate::cache_dir().join("img")),
+                    there(crate::instance::pictures(&a.cfg.instance)),
                     if a.quit { "ends" } else { "goes on" }
                 );
             }
@@ -535,11 +541,8 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
     let next = a.next_wake().map_or(end, |w| w.min(end));
     let event = rx.recv_timeout(next.saturating_duration_since(Instant::now()));
     let start = Instant::now();
-    match event {
-        Ok(Ev::Of(era, _)) if era != a.net.era => {}
-        Ok(Ev::Of(_, e)) => a.on_ev(*e),
-        Ok(e) => a.on_ev(e),
-        Err(_) => {}
+    if let Ok(e) = event {
+        a.on_ev(e);
     }
     a.change_over();
     a.tick();

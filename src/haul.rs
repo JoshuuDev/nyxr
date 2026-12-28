@@ -11,9 +11,8 @@ use crate::view::Face;
 use std::time::{Duration, Instant};
 use winit::window::CursorIcon;
 
-/// The least and the most a list can be wide, and what it is to begin with.
+/// The least and the most a list can be wide, inclusive.
 const WIDTHS: (i32, i32) = (150, 440);
-pub const LISTS: [i32; 2] = [232, 224];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Load {
@@ -84,7 +83,12 @@ impl App {
         if !self.area_side.empty() && near(self.area_side.right()) {
             return Some(0);
         }
-        (self.search.is_none() && !self.mod_open() && !self.area_right.empty() && near(self.area_right.x)).then_some(1)
+        (self.search.is_none()
+            && !self.mod_open()
+            && !self.area_right.empty()
+            && y >= self.area_right.y
+            && near(self.area_right.x))
+        .then_some(1)
     }
 
     /// How the pointer looks where it can take hold of something.
@@ -104,7 +108,8 @@ impl App {
             // A busy test machine may take longer between two presses.
             let twice = Duration::from_millis(if self.headless { 4000 } else { 400 });
             if self.haul.edge.take().is_some_and(|t| t.elapsed() < twice) {
-                self.cfg.lists[e] = LISTS[e];
+                self.cfg.lists[e] = self.metrics().lists[e];
+                self.cfg.resized[e] = false;
                 self.cfg.save();
                 self.all();
                 return true;
@@ -152,6 +157,7 @@ impl App {
             let w = ((w as f32 / scale) as i32).clamp(WIDTHS.0, WIDTHS.1);
             if self.cfg.lists[e] != w {
                 self.cfg.lists[e] = w;
+                self.cfg.resized[e] = true;
                 self.all();
             }
             return true;
@@ -355,7 +361,8 @@ impl App {
             .filter_map(|s| if let Load::Server(w) = s.load { Some((s.r, w)) } else { None })
             .collect();
         let y = self.mouse.1;
-        let gap = self.px(4.0);
+        let m = self.metrics();
+        let gap = if self.fluxer() { (self.px(m.pitch) - self.px(m.server)) / 2 } else { self.px(4.) };
         let i = rows.iter().rposition(|r| y >= r.0.y - gap).unwrap_or(0);
         let (r, at) = *rows.get(i)?;
         let inside = |w: What| match w {
@@ -382,7 +389,7 @@ impl App {
         let mark = match to {
             To::Into(_) => r,
             To::Beside(_, false) if !matches!(at, What::Folder(_)) || part < 0.5 => self.mark_at(r, r.y - gap),
-            _ => self.mark_at(r, r.bottom() + gap),
+            _ => self.mark_at(r, (r.bottom() + gap).max(self.haul.rail.y + self.px(1.))),
         };
         Some((Aim::Server(to), mark))
     }
@@ -406,7 +413,8 @@ impl App {
         let name = match load {
             Load::Edge(e) => {
                 let x = if e == 0 { self.area_side.right() } else { self.area_right.x };
-                return cv.fill(Rect::new(x - self.px(1.0), 0, self.px(2.0), self.size.1), c.accent);
+                let top = if e == 1 { self.area_right.y } else { 0 };
+                return cv.fill(Rect::new(x - self.px(1.0), top, self.px(2.0), self.size.1 - top), c.accent);
             }
             Load::Channel(id) => self.d.channels.get(&id).map(|c| format!("{}{}", c.mark(), c.name)),
             Load::Role(id) => self.haul_guild().and_then(|g| Some(self.d.guild(g)?.roles.get(&id)?.name.clone())),
@@ -447,5 +455,36 @@ impl App {
     /// Whether the channels on show stand in an order that can be changed.
     pub fn haul_channels(&self) -> bool {
         self.popup.is_none() && matches!(self.place, Place::Guild(g) if self.d.can(g, CHANNELS))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::Config;
+
+    #[test]
+    fn dropping_over_rail_actions_comes_after_the_last_open_folder() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.);
+        a.cfg.layout = crate::view::Layout::Fluxer;
+        a.d.guilds = (1..=4).map(|id| Guild { id, ..Default::default() }).collect();
+        a.d.set.guild_folders = serde_json::from_value(serde_json::json!([
+            {"guild_ids":[1,2]}, {"id":7,"guild_ids":[3,4]}
+        ]))
+        .unwrap();
+        let list = Rect::new(0, 0, 72, 240);
+        a.haul.rail = list;
+        for y in [100, -50] {
+            a.haul.spots.clear();
+            let last = Rect::new(14, y, 44, 44);
+            a.haul_spot(last, list, Load::Server(What::Server(4)), true);
+            a.mouse = (36, last.bottom() + 32);
+            let Some((Aim::Server(to), mark)) = a.server_aim(What::Server(1)) else { panic!("no drop") };
+            assert_eq!(to, To::Beside(What::Folder(7), true));
+            assert!(!mark.intersect(&list).empty());
+            a.mouse.1 = last.bottom();
+            assert!(matches!(a.server_aim(What::Server(1)), Some((Aim::Server(To::Beside(What::Server(4), true)), _))));
+        }
     }
 }

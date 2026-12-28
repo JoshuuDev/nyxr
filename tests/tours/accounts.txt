@@ -24,9 +24,10 @@ press Accounts(List
 wait 100
 press Accounts(Add
 wait 200
-key ctrl+a
-type $other
+type $second
 key enter
+wait 100
+press AllowHttp
 wait 800
 shot accounts-sign-in.png
 press Login

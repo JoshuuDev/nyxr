@@ -12,6 +12,17 @@ import argparse, concurrent.futures, json, os, pathlib, re, socket, subprocess, 
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
 EXPECT = {
+    "first-look": [r'log target initial: Some\(\(FirstLook\(Nyxr', r'log target second: Some\(\(FirstLook\(Fluxer',
+                   r'log theme chosen: .*uses familiar-light, shows familiar-light', r'log lists chosen: \[320, 264\]',
+                   r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
+    "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
+    "layout": [r'GET /banners/\d+/skyline\.webp .*"animated": "false"', r'GET /role-icons/\d+/operator\.webp ',
+               r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
+               r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses familiar-dark, shows familiar-dark',
+               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log where direct: Mira', r'log lists restored: \[232, 224\]'],
+    "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
+                r'log composer second: "" reply false edit false files 0', r'log composer first: "First draft"',
+                r'log where away: off-topic', r'log where restored: general', r'log composer restart: "First draft"'],
     "gifts": [r"GET /gifts/free ", r"GET /gifts/used ", r"GET /gifts/old ", r"GET /gifts/missing ",
               r"opened https://gifts.example/free"],
     "copying": [r'copied "def add\(a, b\):\\n    return a \+ b"', r'copied "Remember this\\ndef add',
@@ -148,8 +159,6 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
-    "another-server": [r'log field written: "http://127\.0\.0\.1:\d+/channels/@me"', r'log session moved: gone', r'log session kept: there',
-                       r'log where arrived: \w', r'log where again: \w'],
     "accounts": [r'log account first: accounts/\S+/1000, \S+ of \[".* on 127.0.0.1:\d+"\]', r'log account second: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]',
                  r'log composer second: ""', r'log account back: accounts/\S+/1000, (?!dice)', r'log composer back: "draft of the first"', r'log composer again: "draft of Dice"', r'WS 4 .*"channel_id": "\d+"', r'WS 4 .*"channel_id": null', r'log account after-call: accounts/\S+/1000, dice',
                  r'log account expired: .*"Dice on 127.0.0.1:\d+ \(sign in again\)"', r'log session expired: gone', r'log account other: accounts/\S+/1000, (?!dice)', r'log session other: there',
@@ -212,7 +221,7 @@ EXPECT = {
     "unread": [r'POST /channels/\d+/messages/\d+/ack .*"manual": true', r'POST /channels/\d+/messages/\d+/ack .*"mention_count": 0}'],
     "jump": [r'log where channel: relay', r'log where message: general', r'log where thread: Spare parts', r'log where panel: Cable or weather\?',
               r'log where direct: Teddy', r'log where server: (welcome|general)', r'log toast hidden: That conversation isn.t there, or you can.t see it', r'log toast elsewhere: You don.t have access', r'log where hidden: general',
-              r'log where official: relay', r'log where app: general', r'log where words: relay', r'opened https://fluxer\.com\.example\.org/channels/',
+              r'log where official: general', r'opened https://web\.fluxer\.app/channels/', r'log where app: general', r'log where words: relay', r'opened https://fluxer\.com\.example\.org/channels/',
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
                   r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
@@ -268,11 +277,11 @@ EXPECT = {
                 r'WS 14 .*"thread_member_lists": \["\d+"\]', r'WS 14 .*"thread_member_lists": \[\]', r'POST /channels/\d+/messages/\d+/threads .*"Weather log"', r'PATCH /channels/\d+ .*"name": "Weather log 2"',
                 r'PATCH /channels/\d+/thread-members/@me/settings .*"flags": 2', r'DELETE /channels/\d+/thread-members/@me ', r'PUT /channels/\d+/thread-members/@me ', r'DELETE /channels/\d+ ',
                 r'PATCH /channels/\d+ .*"archived": true', r'PATCH /channels/\d+ .*"archived": false', r'PATCH /channels/\d+ .*"locked": true', r'POST /channels/\d+/threads .*"type": 12'],
-    "theme-picker": [r'log theme trial: .*uses wired, shows porcelain', r'copied "# nyxr theme: porcelain',
+    "theme-picker": [r'log theme trial: .*uses porcelain, shows porcelain', r'copied "# nyxr theme: porcelain',
                      r'log theme undone: .*uses wired, shows wired', r'log theme kept: .*uses kiln, shows kiln',
-                     r'log theme escaped: .*uses kiln, shows kiln', r'log theme light: .*shows page',
+                     r'log theme escaped: .*uses gelato, shows gelato', r'log theme light: .*shows page',
                      r'log theme for-light: .*shows porcelain', r'log theme still-light: .*shows porcelain',
-                     r'log theme dark: .*shows phosphor', r'log theme interrupted: .*uses phosphor, shows gelato',
+                     r'log theme dark: .*shows phosphor', r'log theme interrupted: .*uses porcelain, shows porcelain',
                      r'log theme restored: .*shows porcelain', r'log theme restarted: .*shows phosphor',
                      r'log theme fixed: .*shows phosphor'],
     "themes": [r'log theme my theme: ".*radius = 0.*, uses my theme', r'log theme moss: ".*accent = ..#8fa35f.*, uses moss', r'log theme gone: "none", uses wired',
@@ -346,7 +355,7 @@ EXPECT = {
 
 
 # Requests no tour may make.
-NEVER = [r"GET /gifts/(hidden|private) ", r"POST /gifts/", r"nothing of this may be sent", r'"accent_color": 0,', r' /invites/(hidden|code) ', r"opened http://127\.0\.0\.1:\d+/(channels|users)/", r"opened (https://web\.fluxer\.app|fluxer:)"]
+NEVER = [r"GET /gifts/(hidden|private) ", r"POST /gifts/", r"nothing of this may be sent", r'"accent_color": 0,', r' /invites/(hidden|code) ', r"opened http://127\.0\.0\.1:\d+/(channels|users)/", r"opened fluxer:"]
 
 
 def sample_files(where):
@@ -463,30 +472,22 @@ def run(tour, binary, out, verbose=False, server_args=()):
         wanted = len(re.findall("^check ", tour.read_text(encoding="utf-8"), re.M))
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
-        (conf / "config.toml").write_text(f'instance = "{base}"\n')
-        # User 1000, as on every fake server.
-        own = conf / "accounts" / f"127.0.0.1+{port}+http" / "1000" / "session"
-        servers, other = [], f"http://127.0.0.1:{free_port()}"
-        if tour.stem == "accounts":
-            steps = tour.read_text().replace("$other", other)
-            tour = pathlib.Path(d, tour.name)
-            tour.write_text(steps)
-            servers.append(subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", other.rsplit(":", 1)[1], "--token", "dice-token", "--name", "Dice"], stdout=subprocess.PIPE, text=True))
-        if tour.stem == "another-server":
-            # Nothing answers at the first one. Neither its session nor one from an earlier version may go anywhere else.
-            (conf / "config.toml").write_text('instance = "http://127.0.0.1:1"\n')
-            (conf / "session-127.0.0.1+1+http").write_text("first-token")
-            (conf / "session").write_text("old-token")
-            steps = tour.read_text().replace("$server", base)
-            tour = pathlib.Path(d, tour.name)
-            tour.write_text(steps)
+        if tour.stem != "first-look":
+            (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
+        def session(url):
+            # User 1000, as on every fake server.
+            return conf / "accounts" / (url.removeprefix("http://").replace(":", "+") + "+http") / "1000" / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
+        if tour.stem == "first-look":
+            env["NYXR_TOUR_PORT"] = str(port)
         # In the afternoon, so that no line between two days gets in the way.
         env.setdefault("TZ", f"UTC{time.gmtime().tm_hour - 15:+d}")
         if tour.stem in ("drafts", "files"):
             sample_files(pathlib.Path(out or d))
         args = {"returning": ["--lose"], "first": ["--first"], "network": ["--faults"]}.get(tour.stem, [])
+        if tour.stem == "layout":
+            args = ["--layout"]
         if tour.stem == "devices":
             args = ["--devices"]
         if tour.stem in ("uploads", "forum-upload"):
@@ -498,26 +499,49 @@ def run(tour, binary, out, verbose=False, server_args=()):
                 for i in range(11):
                     file.seek(i * (10 << 20))
                     file.write(bytes([i + 1]))
+        other = None
+        if tour.stem == "servers":
+            args = ["--instance", "first"]
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
-            for s in [server, *servers]:
-                s.stdout.readline()
+            server.stdout.readline()
+            if tour.stem in ("servers", "accounts"):
+                second = f"http://127.0.0.1:{free_port()}"
+                kind = ["--instance", "second"] if tour.stem == "servers" else ["--token", "dice-token", "--name", "Dice"]
+                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1], *kind],
+                                         stdout=subprocess.PIPE, text=True)
+                other.stdout.readline()
+                steps = tour.read_text().replace("$first", base).replace("$second", second)
+                tour = pathlib.Path(d, tour.name)
+                tour.write_text(steps)
             time.sleep(.2)
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
-            others = json.load(urllib.request.urlopen(other + "/log")) if servers else []
+            others = json.load(urllib.request.urlopen(second + "/log")) if other else []
+            if tour.stem == "servers":
+                for url, requests, token in [(base, log, "mock-token"), (second, others, "other-token")]:
+                    if sum(x[:2] == ["POST", "/auth/handoff/initiate"] for x in requests) != 1:
+                        bad.append("expected exactly one sign-in per server")
+                    if not session(url).is_file() or session(url).read_text() != token:
+                        bad.append("missing or misplaced session")
+                if sum(x[:2] == ["WS", 2] for x in log) != 3:
+                    bad.append("the original session did not resume")
+                log += others
         except subprocess.TimeoutExpired:
             return tour.stem, ["took longer than 90 seconds"], time.monotonic() - t0
         finally:
-            for s in [server, *servers]:
-                s.kill()
-                s.wait()
-                if s.stdout:
-                    s.stdout.close()
+            if other:
+                other.kill()
+                other.wait()
+                other.stdout.close()
+            server.kill()
+            server.wait()
+            if server.stdout:
+                server.stdout.close()
         # Switched off, nothing about what went on is kept.
         kept = pathlib.Path(d, "cache/nyxr")
         if tour.stem == "trouble":
-            bad += trouble_kept(kept, own.read_text().strip())
+            bad += trouble_kept(kept, session(base).read_text().strip())
         elif (kept / "trouble").exists() or (kept / "debug.log").exists():
             bad.append("a debug log or report was made without being asked for")
         if tour.stem == "devices":
@@ -531,21 +555,11 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem == "network":
             import mock_network
             bad += mock_network.check(log, p.stdout)
-        elif tour.stem != "leaving" and not own.exists():
+        elif tour.stem != "leaving" and not session(base).exists():
             bad.append("the session was not saved")
-        if tour.stem == "another-server":
-            if (conf / "session").read_text() != "old-token" or (conf / "session-127.0.0.1+1+http").read_text() != "first-token":
-                bad.append("the wrong session was kept or forgotten")
-            # An earlier version would send the session it knows to the server named here.
-            if 'instance = "http://127.0.0.1:1"' not in (conf / "config.toml").read_text():
-                bad.append("an earlier version would send its session to another server")
-            if base not in (conf / "accounts.toml").read_text():
-                bad.append("the other server was not remembered")
-            if ["FOREIGN SESSION"] in log or ["WS", 2, "identify"] not in log:
-                bad.append("the session of one server was sent to another")
         if tour.stem == "accounts":
             for name, l, signed_in in (("first", log, 1), ("second", others, 2)):
-                if ["FOREIGN SESSION"] in l or ["WS", 2, "identify"] not in l:
+                if any("Foreign" in x for x in l if isinstance(x, str)) or ["WS", 2, "identify"] not in l:
                     bad.append(f"the {name} server got the session of the other")
                 if sum(isinstance(x, list) and x[1] == "/auth/handoff/initiate" for x in l if len(x) > 1) != signed_in:
                     bad.append(f"expected {signed_in} sign-ins at the {name} server")

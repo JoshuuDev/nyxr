@@ -2405,7 +2405,14 @@ fn hiding_the_window_or_losing_the_gateway_drops_the_password_form() {
 fn notice_opens_the_exact_message_for_its_account() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
-    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 989, read: false, can_reply: true };
+    let n = crate::notify::Notice {
+        server: d.a.notice_server(),
+        account: ME,
+        chan: RANDOM,
+        message: 989,
+        read: false,
+        can_reply: true,
+    };
     d.on(Ev::Notice(crate::notify::Notice { account: MIRA, ..n }));
     assert_eq!(d.a.chan, GENERAL);
     d.on(Ev::Notice(n));
@@ -2421,7 +2428,14 @@ fn notice_marks_read_without_opening_or_clearing_newer_messages() {
     d.open(GENERAL, 990..1001);
     d.said(1001, RANDOM, MIRA);
     d.said(1002, RANDOM, MIRA);
-    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 1001, read: true, can_reply: false };
+    let n = crate::notify::Notice {
+        server: d.a.notice_server(),
+        account: ME,
+        chan: RANDOM,
+        message: 1001,
+        read: true,
+        can_reply: false,
+    };
     d.on(Ev::Notice(n));
     assert_eq!(d.a.d.read_to(RANDOM), 1000);
     d.on(Ev::Notice(crate::notify::Notice { message: 1002, ..n }));
@@ -2696,7 +2710,14 @@ fn writing_finds_the_open_draft_and_parked_files_by_channel() {
 fn a_delayed_message_cue_cannot_outlive_a_change_to_quiet_or_another_account() {
     let mut d = desk();
     d.a.cfg.notify = true;
-    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 1001, read: false, can_reply: true };
+    let n = crate::notify::Notice {
+        server: d.a.notice_server(),
+        account: ME,
+        chan: RANDOM,
+        message: 1001,
+        read: false,
+        can_reply: true,
+    };
     d.a.d.set.status = "dnd".into();
     d.on(Ev::MessageCue(n));
     d.a.d.set.status = "online".into();
@@ -2714,7 +2735,14 @@ fn inline_reply_uses_the_notified_message_and_leaves_the_composer_alone() {
     let mut d = desk();
     d.open(GENERAL, 990..1001);
     d.a.typed("Draft in general");
-    let n = crate::notify::Notice { account: ME, chan: RANDOM, message: 984, read: false, can_reply: true };
+    let n = crate::notify::Notice {
+        server: d.a.notice_server(),
+        account: ME,
+        chan: RANDOM,
+        message: 984,
+        read: false,
+        can_reply: true,
+    };
     d.on(Ev::ReplyNotice(crate::notify::Notice { account: MIRA, ..n }, "wrong account".into()));
     d.on(Ev::ReplyNotice(crate::notify::Notice { chan: 999, ..n }, "gone".into()));
     d.on(Ev::ReplyNotice(n, "   ".into()));

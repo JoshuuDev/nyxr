@@ -123,7 +123,7 @@ const INVALID: &str = "Invalid upload plan. Try sending again.";
 
 /// A file never goes out in the open when the instance itself is reached over HTTPS.
 fn allowed(api: &str, to: &str) -> bool {
-    to.starts_with("https://") || (to.starts_with("http://") && !api.starts_with("https://"))
+    crate::instance::transfer(api, to)
 }
 
 impl Transfer<'_> {

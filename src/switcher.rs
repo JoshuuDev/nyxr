@@ -41,7 +41,7 @@ fn keywords(page: Page) -> &'static str {
         Page::Voice => "audio microphone mic speakers input output push to talk noise echo",
         Page::Keys => "keyboard shortcuts keybinds hotkeys",
         Page::Privacy => "streamer mode friend requests direct messages groups blocked people",
-        Page::Account => "devices sessions sign out logout",
+        Page::Account => "devices sessions sign out logout switch server instance",
         Page::Apps => "authorized apps access",
         Page::Connections => "connections linked accounts",
         Page::About => "version updates debug log something's wrong report problem bug",

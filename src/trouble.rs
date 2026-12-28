@@ -71,6 +71,7 @@ fn kind(p: &Popup) -> String {
         Popup::Ask(_) => "a question",
         Popup::Verify(_) => "confirming who you are",
         Popup::Zone(_) => "time zone",
+        Popup::Fonts(_) => "choosing a font",
         Popup::Note(_) => "a note",
         Popup::Way(_) => "opening a link",
         Popup::Admin(a) => return format!("server settings {:?}", a.page),

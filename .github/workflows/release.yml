@@ -70,13 +70,23 @@ jobs:
   mac:
     permissions: { contents: read }
     uses: ./.github/workflows/mac.yml
-  # May change the repository, so it runs nothing but gh.
+  # May change the repository, so it runs nothing but gh. Macs take far longer to
+  # build and test, so they are added afterwards.
   publish:
-    needs: [build, windows, mac]
+    needs: [build, windows]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with: { pattern: "{linux,windows,mac-*}", merge-multiple: true }
+        with: { pattern: "{linux,windows}", merge-multiple: true }
       - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
         run: gh release create "$GITHUB_REF_NAME" nyxr-*.tar.gz nyxr-*.zip nyxr-*.bin.gz nyxr-*.sha256 --title "nyxr ${GITHUB_REF_NAME#v}" --notes-file notes.md --verify-tag
+  publish-mac:
+    needs: [publish, mac]
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { pattern: "mac-*", merge-multiple: true }
+      - env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: gh release upload "$GITHUB_REF_NAME" nyxr-*.zip nyxr-*.sha256

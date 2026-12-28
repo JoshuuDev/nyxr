@@ -23,7 +23,7 @@ impl History {
     }
 
     fn save(&self, dir: &Path) -> std::io::Result<()> {
-        crate::accounts::write(&dir.join("searches"), &serde_json::to_vec(self)?)
+        crate::instance::write(&dir.join("searches"), &serde_json::to_vec(self)?)
     }
 
     fn remember(&mut self, place: Id, q: &str) {

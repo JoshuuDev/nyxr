@@ -226,7 +226,7 @@ impl App {
         let ordered: std::collections::BTreeMap<_, _> = drafts.into_iter().collect();
         let text = json!({"user": self.d.me.id, "drafts": ordered}).to_string();
         if text != self.drafts_written {
-            if crate::accounts::write(&self.cfg.accounts.home().join("drafts"), text.as_bytes()).is_err() {
+            if crate::instance::write(&self.cfg.accounts.home().join("drafts"), text.as_bytes()).is_err() {
                 return false;
             }
             self.drafts_written = text;

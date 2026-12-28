@@ -24,12 +24,16 @@ use std::time::{Duration, Instant};
 
 mod activity;
 mod blocks;
+mod direct;
 pub mod display;
 mod edges;
 mod embeds;
+pub mod fonts;
 pub mod found;
 mod long;
 mod menu;
+mod metrics;
+pub use metrics::Layout;
 mod sidebar;
 mod topic;
 
@@ -55,8 +59,6 @@ const WAITING: usize = 6;
 pub(crate) const EDGE: f32 = 16.0;
 /// Where the text of messages begins.
 pub(crate) const TEXT: f32 = 64.0;
-/// How tall the line between days is.
-const DAY_LINE: f32 = 28.0;
 
 const HEAD: u8 = 1;
 const DAY: u8 = 2;
@@ -108,6 +110,7 @@ pub(crate) struct Lay {
 
 #[derive(Default)]
 pub struct Cache {
+    pub(crate) banner: Option<u64>,
     // Partial repaints still need the same click targets.
     rail_edges: edges::Edges,
     side_edges: edges::Edges,
@@ -171,6 +174,7 @@ pub enum Face {
     /// Keep the port or selection at the end of long device names.
     Device,
     Small,
+    Regular,
     Name,
     Big,
     Emoji,
@@ -191,6 +195,7 @@ impl Face {
             Face::Ui | Face::Device | Face::Msg => (&t.fonts.ui, t.fonts.size, false),
             Face::Tag | Face::MsgTag => (&t.fonts.ui, (t.fonts.size * 0.72).round(), true),
             Face::Small | Face::MsgSmall => (&t.fonts.ui, (t.fonts.size * 0.82).round(), false),
+            Face::Regular => (&t.fonts.names, t.fonts.name_size, false),
             Face::Name | Face::MsgName => (&t.fonts.names, t.fonts.name_size, t.shape.bold_names),
             Face::Big => (&t.fonts.names, t.fonts.name_size * 2.0, t.shape.bold_names),
             Face::Emoji => return (text::EMOJI_FONT, 24.0 * scale, false),
@@ -301,7 +306,7 @@ impl App {
         let t = self.theme.clone();
         let (fam, size, bold) = f.get(&t, self.scale, self.cfg.size(Sz::Text));
         let low = self.fonts.cap(fam, size, bold) / 2;
-        self.fonts.text(cv, s, r.x + (r.w - w) / 2, r.y + r.h / 2, low, r.w, fam, size, bold, c, false);
+        self.fonts.text(cv, s, r.x + (r.w - w) / 2, r.y + r.h / 2, low, r.w, fam, size, bold, c, f == Face::Device);
     }
 
     /// Lights up something that is filled already.
@@ -479,7 +484,9 @@ impl App {
         {
             self.ime.caret = None;
         }
+        let last_banner = self.lay.banner.take();
         self.stop_trying();
+        self.fonts.previews(matches!(self.popup, Some(Popup::Fonts(_))));
         self.line_anew();
         self.hits.clear();
         self.signs.clear();
@@ -515,8 +522,8 @@ impl App {
                 self.all();
             }
         }
-        let left = 86400 - 3600 * hour - 60 * min;
-        self.midnight.get_or_insert_with(|| Instant::now() + Duration::from_secs(left.max(60) as u64));
+        let left = 86400 - 3600 * hour - 60 * min - now.rem_euclid(60) as i32;
+        self.midnight.get_or_insert_with(|| Instant::now() + Duration::from_secs(left.max(1) as u64));
         let anims = std::mem::take(&mut self.anims);
         if whole || !self.area_msgs.empty() && self.area_msgs.intersect(&cv.clip) == self.area_msgs {
             self.imgs.begin(cv.clip, whole);
@@ -526,8 +533,8 @@ impl App {
         self.popup_goes(cv);
         cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
         match self.screen.clone() {
-            Screen::Login { .. } | Screen::Connecting if self.home_view(cv) => {}
             Screen::Login { code, error, busy } => self.login_view(cv, code, error, busy),
+            Screen::Server { address, error, warn, busy } => self.server_view(cv, &address, error, warn, busy),
             Screen::Leaving => self.centre(cv, "Signing out", Rect::new(0, 0, w, h), Face::Ui, t.colors.muted),
             Screen::Incompatible => self.centre(
                 cv,
@@ -538,28 +545,24 @@ impl App {
             ),
             Screen::Connecting => {
                 let s = match &self.offline {
-                    Some(e) if self.cfg.instance == crate::home::OFFICIAL => {
-                        format!("Can't reach Fluxer: {e}. Trying again.")
-                    }
-                    Some(e) => format!("Can't reach {}: {e}. Trying again.", crate::home::name(&self.cfg.instance)),
+                    Some(e) => format!("{} · Trying again", e.trim_end_matches('.')),
                     None => "Connecting".into(),
                 };
                 self.centre(cv, &s, Rect::new(0, 0, w, h), Face::Ui, t.colors.muted);
-                // Nobody should be stuck with a server that is gone.
-                if self.offline.is_some() {
-                    let (bw, line) = (self.px(260.0), self.px(40.0));
-                    let mut r = Rect::new((w - bw) / 2, h / 2 + line, bw, line);
-                    if self.net.http.api.is_empty() {
-                        self.button(cv, r, "Use another server", Act::Home(crate::home::Do::Ask), false);
-                        r.y += line + self.px(8.0);
-                    }
-                    self.others_view(cv, r);
-                }
             }
             Screen::Main => {
                 self.main_view(cv);
                 self.movie_over(cv);
                 self.watch_over(cv);
+            }
+        }
+        if matches!(self.screen, Screen::Connecting | Screen::Incompatible) {
+            let bw = self.px(220.0).min(w);
+            let line = self.px(36.0).min(h / 4);
+            self.button(cv, Rect::new((w - bw) / 2, h / 2 + line, bw, line), "Change server", Act::ChangeServer, false);
+            // Nobody should be stuck with a server that is gone.
+            if self.offline.is_some() || self.screen == Screen::Incompatible {
+                self.others_view(cv, Rect::new((w - bw) / 2, h / 2 + 2 * line + self.px(8.0), bw, line));
             }
         }
         self.popup_moves();
@@ -588,6 +591,9 @@ impl App {
             }
         }
         // Scrolling the last animation away may leave no next tick.
+        if let Some(key) = last_banner.filter(|_| last_banner != self.lay.banner) {
+            self.imgs.discard(key);
+        }
         self.imgs.only(&self.anims);
         self.imgs.evict();
         let frame = self.imgs.frame;
@@ -614,38 +620,96 @@ impl App {
         }
     }
 
+    fn server_view(&mut self, cv: &mut Canvas, address: &str, error: Option<String>, warn: bool, busy: bool) {
+        let c = self.theme.colors.clone();
+        let (w, h) = self.size;
+        let line = self.px(40.0).min(h / 7);
+        let width = self.px(360.0).min((w - self.px(24.0)).max(1));
+        let mut r = Rect::new((w - width) / 2, h / 2 - 3 * line, width, line);
+        self.centre(cv, "Fluxer server", r, Face::Name, c.bright);
+        r.y += line;
+        if busy {
+            self.centre(cv, address, r, Face::Device, c.text);
+            r.y += line;
+            self.centre(cv, "Checking server…", r, Face::Ui, c.muted);
+            r.y += line;
+            self.button(cv, r, "Cancel", Act::ChangeServer, false);
+            return;
+        }
+        self.field(cv, r, address, "chat.example.org");
+        r.y += line;
+        let message = if warn { "HTTP exposes your login to this network." } else { error.as_deref().unwrap_or("") };
+        self.centre(cv, message, r, Face::Small, c.danger);
+        r.y += line;
+        if warn {
+            self.button(cv, r, "Use insecure HTTP", Act::AllowHttp, true);
+        } else {
+            self.button(cv, r, "Continue", Act::CheckServer, true);
+        }
+        r.y += line + line / 5;
+        self.button(cv, r, "Use fluxer.com", Act::HomeServer, false);
+        if self.back.is_some() || self.cfg.instance != crate::instance::HOME {
+            r.y += line;
+            self.button(cv, r, "Back", Act::BackServer, false);
+        }
+    }
+
     fn login_view(&mut self, cv: &mut Canvas, code: Option<(String, String)>, error: Option<String>, busy: bool) {
         let c = self.theme.colors.clone();
         let (w, h) = self.size;
-        let line = self.px(40.0);
-        let mut r = Rect::new(0, h / 2 - 3 * line, w, line);
+        let fresh = self.first_look.is_some() && !busy && code.is_none();
+        let line = self.px(40.0).min(h / if fresh { 10 } else { 8 });
+        let pad = self.px(12.0);
+        let mut r = Rect::new(pad, h / 2 - if fresh { line * 19 / 4 } else { 3 * line }, (w - 2 * pad).max(1), line);
         self.centre(cv, "nyxr", r, Face::Big, c.bright);
-        r.y += line + line / 2;
-        let bw = self.px(260.0);
+        r.y += line;
+        let server = self.cfg.instance.strip_prefix("https://").unwrap_or(&self.cfg.instance).to_owned();
+        self.centre(cv, &server, r, Face::Device, c.text);
+        r.y += line;
+        let bw = self.px(260.0).min(r.w);
         let btn = |r: Rect| Rect::new((w - bw) / 2, r.y, bw, line);
         if let Some((code, url)) = code {
             self.centre(cv, "Approve this code in your browser.", r, Face::Ui, c.muted);
             r.y += line;
             self.centre(cv, &code, r, Face::Big, c.accent);
-            r.y += line + line / 2;
+            r.y += line;
             self.button(cv, btn(r), "Open in browser", Act::Url(url), true);
-            r.y += line + self.px(8.0);
+            r.y += line + line / 5;
             self.button(cv, btn(r), "Copy code", Act::CopyText(code), false);
         } else if busy {
             self.centre(cv, "Getting a sign-in code", r, Face::Ui, c.muted);
         } else {
-            let s = error.clone().unwrap_or_else(|| "Sign in to get a code for your browser.".into());
-            self.centre(cv, &s, r, Face::Ui, if error.is_some() { c.danger } else { c.muted });
-            r.y += line + line / 2;
+            if let Some(s) = error {
+                for message in s.lines().take(2) {
+                    self.centre(cv, message, r, Face::Ui, c.danger);
+                    r.y += line;
+                }
+            }
+            if fresh {
+                let title = Rect { h: line * 3 / 4, ..r };
+                self.centre(cv, "Choose a look", title, Face::Ui, c.text);
+                r.y += title.h;
+                self.first_cards(cv, Rect { y: r.y + line / 4, h: 2 * line, ..r });
+                r.y += 2 * line;
+            }
+            r.y += line / 2;
             self.button(cv, btn(r), "Sign in", Act::Login, true);
-            r.y += line + self.px(8.0);
-            self.button(cv, btn(r), "Use another server", Act::Home(crate::home::Do::Ask), false);
         }
-        r.y += line + self.px(8.0);
-        let s = format!("Server: {}", crate::home::name(&self.cfg.instance));
-        self.centre(cv, &s, r, Face::Ui, c.faint);
+        r.y += line + line / 5;
+        self.button(cv, btn(r), "Change server", Act::ChangeServer, false);
         r.y += line + self.px(8.0);
         self.others_view(cv, btn(r));
+    }
+
+    /// The call panel and the user strip share the same left edge.
+    pub(crate) fn footer(&self, side: Rect) -> (Rect, Rect) {
+        let inset = self.px(self.metrics().inset);
+        let x = if self.fluxer() { inset } else { side.x };
+        let w = side.right() - self.px(1.) - inset - x;
+        let h = self.px(self.metrics().user);
+        let user = Rect::new(x, side.bottom() - inset - h, w, h);
+        let bars = self.bars_height(w);
+        (Rect::new(x, user.y - bars, w, bars), user)
     }
 
     fn main_view(&mut self, cv: &mut Canvas) {
@@ -657,12 +721,19 @@ impl App {
             self.watch_view(cv, Rect::new(0, 0, w, h));
             return;
         }
-        let rail = self.px(60.0);
+        let rail = self.px(self.metrics().rail).min(w);
         // Narrow windows give the space to the conversation.
         let side = if w < self.px(640.0) { 0 } else { self.px(self.cfg.lists[0] as f32).min(w / 3) };
-        self.rail_view(cv, Rect::new(0, 0, rail, h));
+        let side_area = Rect::new(rail, 0, side, h);
+        let rail_h = if side > 0 && self.fluxer() {
+            cv.fill(Rect::new(0, 0, rail, h), self.theme.colors.rail);
+            self.footer(side_area).0.y.max(0)
+        } else {
+            h
+        };
+        self.rail_view(cv, Rect::new(0, 0, rail, rail_h));
         if side > 0 {
-            self.side_view(cv, Rect::new(rail, 0, side, h));
+            self.side_view(cv, side_area);
         } else {
             self.area_side = Rect::default();
         }
@@ -689,15 +760,17 @@ impl App {
             // After a jump, show the conversation. Search brings the list back in place.
             right = if self.search.as_ref().is_some_and(|s| s.focus) { left } else { 0 };
         }
+        let shared = list && self.fluxer() && self.chan != 0;
         if right < left {
             let chat = Rect::new(x, 0, left - right, h);
-            self.chat_view(cv, chat);
+            self.chat_view(cv, chat, if shared { right } else { 0 });
             self.drop_view(cv, chat);
         } else {
             (self.area_msgs, self.area_ed) = (Rect::default(), Rect::default());
             self.area_box = Rect::default();
         }
-        self.area_right = Rect::new(w - right, 0, right, h);
+        let top = if shared && right > 0 { (self.px(self.metrics().header) + self.px(1.)).min(h) } else { 0 };
+        self.area_right = Rect::new(w - right, top, right, h - top);
         if right == 0 || !list {
             self.follow_people(None);
         }
@@ -705,7 +778,7 @@ impl App {
             let area = self.area_right;
             let c = self.theme.colors.clone();
             let old = cv.push_clip(area);
-            cv.fill(area, c.sidebar);
+            cv.fill(area, if shared { c.bg } else { c.sidebar });
             if self.search.is_some() {
                 self.search_view(cv, area);
             } else if mods {
@@ -713,7 +786,7 @@ impl App {
             } else {
                 self.people_view(cv, area);
             }
-            cv.fill(Rect::new(area.x, 0, self.px(1.0), h), c.border);
+            cv.fill(Rect::new(area.x, area.y, self.px(1.0), area.h), c.border);
             cv.clip = old;
         }
     }
@@ -721,10 +794,11 @@ impl App {
     pub(crate) fn badge(&mut self, cv: &mut Canvas, right: i32, cy: i32, n: u32) {
         let c = self.theme.colors.clone();
         let s = if n > 99 { "99+".to_string() } else { n.to_string() };
-        let bh = self.px(16.0);
+        let bh = self.px(if self.fluxer() { 18. } else { 16. });
         let bw = (self.tw(&s, Face::Small) + self.px(8.0)).max(bh);
         let r = Rect::new(right - bw, cy - bh / 2, bw, bh);
-        cv.rrect(r, self.px(self.theme.shape.radius as f32).min(bh / 2), c.danger);
+        let rad = if self.fluxer() { bh / 2 } else { self.px(self.theme.shape.radius as f32).min(bh / 2) };
+        cv.rrect(r, rad, c.danger);
         self.centre(cv, &s, r, Face::Small, c.on_danger);
     }
 
@@ -763,14 +837,25 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         cv.fill(area, c.rail);
-        cv.fill(Rect::new(area.right() - self.px(1.0), 0, self.px(1.0), area.h), c.border);
-        let s = self.px(40.0);
-        let gap = self.px(8.0);
+        let m = self.metrics();
+        let flux = self.fluxer();
+        if !flux {
+            cv.fill(Rect::new(area.right() - self.px(1.0), 0, self.px(1.0), area.h), c.border);
+        }
+        let s = self.px(m.server);
+        let gap = if flux { self.px(m.pitch) - s } else { self.px(m.pitch - m.server) };
+        let start = if flux { self.px(6.) } else { gap };
         let news = self.updates.news.is_some() || self.updates.since.is_some() && !self.updates.seen;
-        let foot = (4 + i32::from(news)) * (self.px(30.0) + self.px(4.0)) + gap;
-        let list = Rect::new(area.x, 0, area.w, area.h - foot);
+        let count = 4 + i32::from(news) - i32::from(flux);
+        let stride = self.px(30.) + self.px(4.);
+        let short = flux && area.h < count * stride + gap + s + start;
+        let foot = (if short { stride } else { count * stride }) + gap;
+        let list = Rect::new(area.x, 0, area.w, (area.h - foot).max(0));
         let mut entries: Vec<Entry> =
             vec![(Place::Favs, "★".into(), None, 0, None), (Place::Dms, "@".into(), None, 0, None)];
+        if flux {
+            entries.swap(0, 1);
+        }
         // Whoever wrote stands below the direct messages until that is read.
         let waits = |id: &Id| self.d.attention(&self.d.channels[id]) > 0;
         let waiting: Vec<Id> = self.d.dms().into_iter().filter(waits).take(WAITING).collect();
@@ -793,11 +878,12 @@ impl App {
         }
         // A line divides them from the servers.
         let own = 2 + waiting.len();
-        let total = entries.len() as i32 * (s + gap) + 2 * gap + self.px(2.0);
+        let actions = if flux { 1 + usize::from(self.net.http.discovery) } else { 0 };
+        let total = (entries.len() + actions) as i32 * (s + gap) + start + gap + self.px(2.0);
         self.rail_scroll = self.rail_scroll.min((total - list.h).max(0) as f32);
         self.haul.rail = list;
         let old = cv.push_clip(list);
-        let mut y = gap - self.rail_scroll as i32;
+        let mut y = start - self.rail_scroll as i32;
         // One pass over the channels instead of one per guild.
         let mut pings: HashMap<Id, (u32, bool)> = HashMap::new();
         let shown = !area.intersect(&old).empty();
@@ -811,6 +897,7 @@ impl App {
             }
         }
         let mut edges = edges::Edges::default();
+        let end = entries.len();
         for (i, (p, name, url, id, tile)) in entries.into_iter().enumerate() {
             if i == own {
                 let w = s / 2 + self.px(4.0);
@@ -819,17 +906,21 @@ impl App {
             }
             let r = Rect::new(area.x + (area.w - s) / 2, y, s, s);
             y += s + gap;
-            if r.intersect(&list).empty() {
+            // The final drop position survives scrolling past the last server.
+            let visible = !r.intersect(&list).empty();
+            if visible || flux && i + 1 == end && r.bottom() <= list.y {
+                match (&tile, p) {
+                    (_, Place::Guild(g)) => self.haul_spot(r, list, Load::Server(What::Server(g)), true),
+                    (Some(f), _) => self.haul_spot(r, list, Load::Server(What::Folder(f.key)), true),
+                    _ => {}
+                }
+            }
+            if !visible {
                 if shown {
                     let mark = edges::Edges::rail_mark(self, p, id, tile.as_ref(), &pings);
                     edges.note(list, r, mark);
                 }
                 continue;
-            }
-            match (&tile, p) {
-                (_, Place::Guild(g)) => self.haul_spot(r, list, Load::Server(What::Server(g)), true),
-                (Some(f), _) => self.haul_spot(r, list, Load::Server(What::Folder(f.key)), true),
-                _ => {}
             }
             if let Some(f) = &tile {
                 if f.key == -1 {
@@ -847,9 +938,7 @@ impl App {
                         }
                         let here = matches!(self.place, Place::Guild(g) if f.servers.contains(&g));
                         if here || new || self.hot(&r) {
-                            let bh = if here { s } else { s / 3 };
-                            let col = if here { c.accent } else { c.text };
-                            cv.fill(Rect::new(area.x, r.y + (s - bh) / 2, self.px(3.0), bh), col);
+                            self.server_mark(cv, r, self.indicator(s, here, self.hot(&r), new), here);
                         }
                         if n > 0 {
                             self.badge(cv, r.right() + self.px(5.0), r.bottom() - self.px(5.0), n);
@@ -866,9 +955,19 @@ impl App {
                 continue;
             }
             let on = self.place == p;
-            let rad = self.px((t.shape.radius * 3 / 2) as f32);
+            let rad = if flux {
+                if on || self.hot(&r) {
+                    s * 3 / 10
+                } else {
+                    s / 2
+                }
+            } else {
+                self.px((t.shape.radius * 3 / 2) as f32)
+            };
             if id == 0 {
-                let bg = if on {
+                let bg = if flux && on {
+                    c.accent
+                } else if on {
                     c.selected
                 } else if self.hot(&r) {
                     c.hover
@@ -877,7 +976,13 @@ impl App {
                 };
                 cv.rrect(r, rad, bg);
                 let s = if p == Place::Favs { Sign::Favourites } else { Sign::Messages };
-                self.sign(cv, s, r, Face::Name, if on { c.selected_text } else { c.accent });
+                let ink = match (flux, on) {
+                    (true, true) => c.on_accent,
+                    (true, false) => c.bright,
+                    (false, true) => c.selected_text,
+                    (false, false) => c.accent,
+                };
+                self.sign(cv, s, r, Face::Name, ink);
             } else {
                 self.icon(cv, r, url, &name, id, rad);
             }
@@ -889,16 +994,11 @@ impl App {
                 }
                 Place::Guild(g) => pings.get(&g).copied().unwrap_or_default(),
             };
-            let bar = self.px(3.0);
-            let want = match on {
-                true => s,
-                false if unread || self.hot(&r) => s / 3,
-                false => 0,
-            };
+            let want = self.indicator(s, on, self.hot(&r), unread);
             // Partial repaints outside the rail did not count unread messages.
             let bh = if shown { self.rail_bar(p, want) } else { 0 };
             if bh > 0 {
-                cv.fill(Rect::new(area.x, r.y + (s - bh) / 2, bar, bh), if on { c.accent } else { c.text });
+                self.server_mark(cv, r, bh, on);
             }
             if n > 0 {
                 self.badge(cv, r.right() + self.px(5.0), r.bottom() - self.px(5.0), n);
@@ -907,6 +1007,30 @@ impl App {
             let alt = if let Place::Guild(g) = p { Some(Act::GuildMenu(g)) } else { None };
             self.hits.push(Hit { r: hit, act: Act::View(p), alt });
         }
+        if flux && end == own {
+            let w = s / 2 + self.px(4.);
+            cv.fill(Rect::new(area.x + (area.w - w) / 2, y, w, self.px(2.)), c.border);
+            y += gap + self.px(2.);
+        }
+        use crate::join::Do as Server;
+        for (sign, action) in [(Sign::Explore, Server::Explore), (Sign::Add, Server::Open)] {
+            if !flux || sign == Sign::Explore && !self.net.http.discovery {
+                continue;
+            }
+            let r = Rect::new(area.x + (area.w - s) / 2, y, s, s);
+            y += s + gap;
+            let hit = r.intersect(&list);
+            if hit.empty() {
+                continue;
+            }
+            let hot = self.hot(&hit);
+            if hot {
+                cv.rrect(r, s / 2, c.hover);
+            }
+            self.drawing(cv, Sign::Dashed, r, s, if hot { c.accent } else { c.border });
+            self.sign(cv, sign, r, Face::Small, c.bright);
+            self.on(hit, Act::Servers(action));
+        }
         if shown {
             self.lay.rail_edges = edges;
         }
@@ -914,18 +1038,59 @@ impl App {
         cv.clip = old;
         let b = self.px(30.0);
         let mut r = Rect::new(area.x + self.px(6.0), area.bottom() - foot + gap / 2, area.w - self.px(13.0), b);
+        if short {
+            let mut items = vec![
+                ("Inbox".into(), Act::Inbox(crate::inbox::Do::Open)),
+                ("Find".into(), Act::Switcher),
+                ("Look".into(), Act::Settings(crate::me::Page::Look)),
+            ];
+            if news {
+                items.push(("News".into(), Act::News(false)));
+            }
+            self.sign_button(cv, r.intersect(&area), Sign::More, Act::More(items));
+            return;
+        }
         if news {
             self.button(cv, r, "", Act::News(false), false);
             self.sign(cv, Sign::News, r, Face::Ui, c.accent);
             r.y += b + self.px(4.0);
         }
-        self.sign_button(cv, r, Sign::Add, Act::Servers(crate::join::Do::Open));
-        r.y += b + self.px(4.0);
+        if !flux {
+            self.sign_button(cv, r, Sign::Add, Act::Servers(Server::Open));
+            r.y += b + self.px(4.0);
+        }
         self.sign_button(cv, r, Sign::Inbox, Act::Inbox(crate::inbox::Do::Open));
         r.y += b + self.px(4.0);
         self.sign_button(cv, r, Sign::Find, Act::Switcher);
         r.y += b + self.px(4.0);
         self.sign_button(cv, r, Sign::Look, Act::Settings(crate::me::Page::Look));
+    }
+
+    fn indicator(&self, side: i32, on: bool, hot: bool, unread: bool) -> i32 {
+        match (on, hot, unread) {
+            (false, false, false) => 0,
+            _ if !self.fluxer() => {
+                if on {
+                    side
+                } else {
+                    side / 3
+                }
+            }
+            (true, ..) => self.px(40.),
+            (_, true, _) => self.px(20.),
+            _ => self.px(8.),
+        }
+    }
+
+    fn server_mark(&self, cv: &mut Canvas, r: Rect, h: i32, on: bool) {
+        let c = &self.theme.colors;
+        let y = r.y + (r.h - h) / 2;
+        let w = self.px(3.);
+        if self.fluxer() {
+            cv.rrect(Rect::new(-w, y, 2 * w, h), w, c.bright);
+        } else {
+            cv.fill(Rect::new(0, y, w, h), if on { c.accent } else { c.text });
+        }
     }
 
     /// A conversation with something new, among the servers.
@@ -938,8 +1103,14 @@ impl App {
                 self.icon(cv, r, self.group_picture(&ch), name, id, rad);
             }
         }
-        let bh = if self.hot(&r) { r.h / 2 } else { r.h / 3 };
-        cv.fill(Rect::new(list.x, r.y + (r.h - bh) / 2, self.px(3.0), bh), self.theme.colors.text);
+        let bh = if self.fluxer() {
+            self.indicator(r.h, false, self.hot(&r), true)
+        } else if self.hot(&r) {
+            r.h / 2
+        } else {
+            r.h / 3
+        };
+        self.server_mark(cv, r, bh, false);
         self.badge(cv, r.right() + self.px(5.0), r.bottom() - self.px(5.0), self.d.attention(&ch));
         self.hits.push(Hit { r: r.intersect(&list), act: Act::Open(id), alt: Some(Act::ChanMenu(id)) });
     }
@@ -951,7 +1122,93 @@ impl App {
         cv.fill(area, c.sidebar);
         let line = self.px(1.0);
         cv.fill(Rect::new(area.right() - line, 0, line, area.h), c.border);
-        let hh = self.px(48.0);
+        let m = self.metrics();
+        let flux = self.fluxer();
+        let hh = self.px(m.header);
+        let direct = flux && place == Place::Dms;
+        let mut chans = self.side_channels().into_iter().peekable();
+        let notes = if direct { chans.next_if(|id| self.d.channels[id].kind == 999) } else { None };
+        // People are listed below the voice channel they are in.
+        let mut rows: Vec<(Id, Row)> = Vec::new();
+        for id in chans {
+            rows.push((id, Row::Channel));
+            if matches!(place, Place::Guild(_)) && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
+                rows.extend(self.seat_rows(id).into_iter().map(|row| (id, row)));
+            }
+        }
+        let (bars, user) = self.footer(area);
+        let mut list = Rect::new(area.x, hh + line, area.w - line, (bars.y - hh - line).max(0));
+        self.voice.spots.clear();
+        let guild = matches!(place, Place::Guild(1..));
+        let rh = self.px(if guild { m.channel } else { m.member });
+        let start = self.px(if direct {
+            8.
+        } else if flux {
+            4.
+        } else {
+            7.
+        });
+        let banner = match place {
+            Place::Guild(id) if flux => {
+                self.d.guild(id).and_then(|g| g.banner.as_deref()).filter(|hash| !hash.is_empty()).map(|hash| {
+                    let w = list.w;
+                    let h = (w * 9 / 16).min(area.h * 3 / 10).min(bars.y - rh).max(hh);
+                    let url = format!("{}/banners/{id}/{hash}.webp?size={w}&animated=false", self.net.http.media);
+                    ImgReq { url, w: w as u32, h: h as u32, animate: false }
+                })
+            }
+            _ => None,
+        };
+        if banner.is_some() {
+            // The picture takes the place of the line below the title, and moves with the list.
+            (list.y, list.h) = (hh, (bars.y - hh).max(0));
+        }
+        self.area_side = list;
+        let extra = banner.as_ref().map_or(0, |b| b.h as i32 - hh);
+        let nav = if direct { (2 + i32::from(notes.is_some())) * rh } else { extra };
+        let height = |a: &App, id, person| {
+            if !flux || !guild {
+                rh
+            } else if person {
+                a.px(m.voice)
+            } else if a.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
+                a.px(m.category)
+            } else {
+                rh
+            }
+        };
+        let mut reveal = std::mem::take(&mut self.reveal_channel);
+        if reveal && notes == Some(self.chan) {
+            self.side_scroll = 0.;
+        }
+        let mut total = rows.len() as i32 * rh;
+        if reveal || flux && guild {
+            total = 0;
+            for (id, who) in &rows {
+                let h = height(self, *id, *who != Row::Channel);
+                if reveal && *id == self.chan {
+                    let top = start + nav + total;
+                    self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
+                    reveal = false;
+                }
+                total += h;
+            }
+        }
+        total += nav + self.px(16.0);
+        self.side_scroll = self.side_scroll.min((total - list.h).max(0) as f32);
+        let mut title_col = c.bright;
+        let mut count_col = c.muted;
+        if let Some(req) = &banner {
+            self.lay.banner = Some(req.key());
+            let r = Rect::new(area.x, 0, list.w, req.h as i32);
+            // Clip the same still as the list moves, keeping the title in place.
+            let old = cv.push_clip(Rect { h: hh + (extra - self.side_scroll as i32).max(0), ..r });
+            self.pic(cv, r, req, 0);
+            cv.fill(Rect { h: hh, ..r }, 0xa800_0000);
+            cv.clip = old;
+            title_col = 0xffff_ffff;
+            count_col = 0xffee_eeee;
+        }
         let title = match place {
             Place::Favs => "Favourites".into(),
             Place::Dms => "Messages".into(),
@@ -959,7 +1216,9 @@ impl App {
         };
         let edge = self.px(EDGE);
         let mut tw = area.w - 2 * edge;
-        if place == Place::Dms {
+        if direct {
+            self.quick_switcher(cv, Rect::new(area.x, 0, area.w - line, hh));
+        } else if place == Place::Dms {
             let n = self.d.requests();
             let circle = if n > 0 { Circle::Requests } else { Circle::Friends };
             let mut right = area.right() - self.px(9.0);
@@ -978,44 +1237,43 @@ impl App {
                 tw -= w;
             }
         }
+        if let Place::Guild(g) = place {
+            if flux {
+                let r = Rect::new(area.x, 0, area.w - line, hh);
+                if self.hot(&r) {
+                    cv.fill(r, if banner.is_some() { 0x2000_0000 } else { c.hover });
+                }
+                tw -= edge;
+                self.centre(
+                    cv,
+                    "⌄",
+                    Rect::new(area.x + edge + tw, 0, edge, hh),
+                    Face::Name,
+                    if banner.is_some() { title_col } else { c.text },
+                );
+                self.hits.push(Hit { r, act: Act::GuildMenu(g), alt: Some(Act::GuildMenu(g)) });
+            }
+        }
         let count = if let Place::Guild(g) = place { self.d.guild(g).and_then(|g| g.count) } else { None };
         let mut mid = hh / 2;
         if let Some((online, members)) = count {
             mid -= self.px(8.0);
             let s = crate::counts::label(online, members);
-            self.txt(cv, &s, area.x + edge, hh / 2 + self.px(10.0), tw, Face::Small, c.muted);
+            self.txt(cv, &s, area.x + edge, hh / 2 + self.px(10.0), tw, Face::Small, count_col);
         }
-        self.txt(cv, &title, area.x + edge, mid, tw, Face::Name, c.bright);
-        self.rule(cv, area.x, hh, area.w - line);
+        if !direct {
+            self.txt(cv, &title, area.x + edge, mid, tw, Face::Name, title_col);
+        }
+        if banner.is_none() {
+            self.rule(cv, area.x, hh, area.w - line);
+        }
 
-        let chans = self.side_channels();
-        // People are listed below the voice channel they are in.
-        let mut rows: Vec<(Id, Row)> = Vec::new();
-        for id in chans {
-            rows.push((id, Row::Channel));
-            if matches!(place, Place::Guild(_)) && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
-                rows.extend(self.seat_rows(id).into_iter().map(|row| (id, row)));
-            }
-        }
-        let own = self.px(44.0);
-        let bars = self.bars_height(area.w - line);
-        let foot = own + bars;
-        let list = Rect::new(area.x, hh + line, area.w - line, area.h - hh - line - foot);
-        self.area_side = list;
-        self.voice.spots.clear();
-        let rh =
-            if place == Place::Guild(0) || !matches!(place, Place::Guild(_)) { self.px(40.0) } else { self.px(28.0) };
-        let total = rows.len() as i32 * rh + self.px(16.0);
-        if std::mem::take(&mut self.reveal_channel) {
-            if let Some(i) = rows.iter().position(|row| row.0 == self.chan) {
-                let top = self.px(7.0) + i as i32 * rh;
-                self.side_scroll = self.side_scroll.clamp((top + rh - list.h).clamp(0, top) as f32, top as f32);
-            }
-        }
-        self.side_scroll = self.side_scroll.min((total - list.h).max(0) as f32);
         let old = cv.push_clip(list);
-        let mut y = list.y + self.px(7.0) - self.side_scroll as i32;
-        if rows.is_empty() {
+        let mut y = list.y + start + extra - self.side_scroll as i32;
+        if direct {
+            self.direct_nav(cv, list, y, rh, notes);
+            y += nav;
+        } else if rows.is_empty() {
             let s = match place {
                 Place::Favs => "Right-click a channel to add it here.",
                 Place::Dms => "Open Friends to start a chat.",
@@ -1025,12 +1283,13 @@ impl App {
         }
         let order = self.haul_channels();
         // Signs have a column, and so do the names after them.
-        let (inset, col_w, step) = (self.px(8.0), self.px(8.0), self.px(12.0));
+        let (inset, col_w, step) = (self.px(8.0), self.px(m.icon), self.px(m.step));
         let shown = !list.intersect(&old).empty();
         let mut edges = edges::Edges::default();
         for (id, who) in rows {
-            let r = Rect::new(area.x + inset, y, area.w - 2 * inset - line, rh - line);
-            y += rh;
+            let h = height(self, id, who != Row::Channel);
+            let r = Rect::new(area.x + inset, y + (h - rh).max(0), area.w - 2 * inset - line, h.min(rh) - line);
+            y += h;
             if r.intersect(&list).empty() {
                 if shown && who == Row::Channel && id != self.chan {
                     let mark = (self.d.badge_mentions(id), self.d.lit(id));
@@ -1088,10 +1347,30 @@ impl App {
             if ch.kind == 4 {
                 let n = if t.shape.lowercase_categories { ch.name.to_lowercase() } else { ch.name.clone() };
                 let open = !self.cfg.collapsed.contains(&id);
-                let col = if self.hot(&r) { c.text } else { c.muted };
-                self.mark_txt(cv, if open { "-" } else { "+" }, Rect::new(r.x + inset, r.y, col_w, r.h), col);
-                let x = r.x + inset + step;
-                self.txt(cv, &n, x, cy, r.right() - inset - x, Face::Small, col);
+                let mark = match (flux, open) {
+                    (true, true) => "⌄",
+                    (true, false) => "›",
+                    (false, true) => "-",
+                    _ => "+",
+                };
+                let w = if flux { self.px(12.) } else { col_w };
+                let col = if self.hot(&r) {
+                    c.text
+                } else if flux && self.d.hushed(id) {
+                    crate::tint::mix(c.muted, c.sidebar, 0.35)
+                } else if flux {
+                    c.faint
+                } else {
+                    c.muted
+                };
+                let (x, arrow, right) = if flux {
+                    let arrow = r.right() - inset - w;
+                    (r.x + inset, arrow, arrow - self.px(4.))
+                } else {
+                    (r.x + inset + step, r.x + inset, r.right() - inset)
+                };
+                self.mark_txt(cv, mark, Rect::new(arrow, r.y, w, r.h), col);
+                self.txt(cv, &n, x, cy, right - x, Face::Small, col);
                 self.hits.push(Hit { r: hit, act: Act::Collapse(id), alt: Some(Act::ChanMenu(id)) });
                 continue;
             }
@@ -1110,13 +1389,30 @@ impl App {
             } else if unread {
                 c.bright
             } else if muted && !self.hot(&r) {
-                dim
+                if flux && guild {
+                    crate::tint::mix(c.faint, c.sidebar, 0.35)
+                } else {
+                    dim
+                }
+            } else if flux && guild {
+                if self.hot(&r) {
+                    c.text
+                } else {
+                    c.faint
+                }
             } else {
                 c.muted
             };
             if unread {
-                let b = self.px(14.0);
-                cv.fill(Rect::new(area.x, cy - b / 2, self.px(3.0), b), c.bright);
+                if flux {
+                    let b = self.px(8.);
+                    let clip = cv.push_clip(list);
+                    cv.rrect(Rect::new(area.x - b / 2, cy - b / 2, b, b), b / 2, c.bright);
+                    cv.clip = clip;
+                } else {
+                    let b = self.px(14.0);
+                    cv.fill(Rect::new(area.x, cy - b / 2, self.px(3.0), b), c.bright);
+                }
             }
             let n = self.d.badge_mentions(id);
             let mut x = r.x + inset;
@@ -1154,26 +1450,20 @@ impl App {
                 self.sign(cv, Sign::PinnedChat, Rect::new(right, r.y, w, r.h), Face::Small, col);
             }
             if ch.is_dm() {
-                let s = self.px(28.0);
+                let s = self.px(m.picture);
                 let av = Rect::new(x, cy - s / 2, s, s);
-                match ch.recipients.first() {
-                    Some(u) if ch.kind == 1 => {
-                        let (m, under) = (self.mark_of(u.id), if on { c.selected } else { c.sidebar });
-                        self.avatar_in(cv, &r, av, &u.clone(), 0);
-                        self.mark_view(cv, av, m, under);
-                    }
-                    _ => {
-                        let rad = s * self.round() / 100;
-                        let url = self.group_picture(&ch);
-                        self.icon(cv, av, url, &name, id, rad)
-                    }
-                }
+                self.direct_picture(cv, &ch, av, &r, &name, if on { c.selected } else { c.sidebar });
                 x += s + self.px(8.0);
             } else {
                 if ch.is_thread() && place != Place::Favs {
                     x += step;
                 }
-                self.chan_mark(cv, &ch, Rect::new(x, r.y, col_w, r.h), if on || muted { col } else { c.faint });
+                self.chan_mark(
+                    cv,
+                    &ch,
+                    Rect::new(x, r.y, col_w, r.h),
+                    if on || muted || flux && guild { col } else { c.faint },
+                );
                 x += step;
             }
             if place == Place::Favs {
@@ -1190,7 +1480,8 @@ impl App {
             }
             let bot = ch.kind == 1 && ch.recipients.first().is_some_and(|u| u.bot);
             let room = if bot { right - x - self.px(38.0) } else { right - x };
-            let nw = self.txt(cv, &name, x, cy, room, Face::Name, col);
+            let face = if guild && !on && !unread { Face::Regular } else { Face::Name };
+            let nw = self.txt(cv, &name, x, cy, room, face, col);
             if bot {
                 let mut v = Vec::new();
                 self.tag(&mut v, "BOT", x + nw + self.px(6.0), cy);
@@ -1210,35 +1501,57 @@ impl App {
         cv.clip = old;
         // Who is signed in.
         let me = self.d.me.clone();
-        self.bars_view(cv, Rect::new(area.x, area.h - foot, area.w - line, bars));
-        let foot = own;
-        let y = area.h - foot;
-        cv.fill(Rect::new(area.x, y, area.w - line, line), c.border);
-        let s = self.px(28.0);
-        let cy = y + foot / 2;
-        let av = Rect::new(area.x + edge, cy - s / 2, s, s);
+        if flux {
+            cv.boxed(user.union(&bars), self.px(t.shape.radius as f32 + 2.), line, c.border, c.input);
+        }
+        self.bars_view(cv, bars);
+        if !flux || bars.h > 0 {
+            cv.fill(Rect { h: line, ..user }, c.border);
+        }
+        let s = self.px(m.picture);
+        let cy = user.y + user.h / 2;
+        let av = Rect::new(user.x + if flux { self.px(14.) } else { edge }, cy - s / 2, s, s);
         self.avatar_in(cv, &av, av, &me, 0);
-        self.mark_view(cv, av, self.mark_of(me.id), c.sidebar);
-        let r = Rect::new(area.x, y, area.w - line, foot);
-        self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
-        let sw = self.sign_w(Sign::Settings);
-        let sr = Rect::new(area.right() - sw - self.px(9.0), cy - self.px(14.0), sw, self.px(28.0));
+        self.mark_view(cv, av, self.mark_of(me.id), if flux { c.input } else { c.sidebar });
         let x = av.right() + self.px(8.0);
-        let mut w = sr.x - x - self.px(4.0);
-        if self.cfg.trouble {
-            let tw = self.sign_w(Sign::Trouble);
-            let r = Rect { x: sr.x - tw, w: tw, ..sr };
-            w -= tw;
+        let h = self.px(m.button);
+        let mut right = if flux { user.right() - inset } else { area.right() - self.px(9.) };
+        let sw = self.sign_w(Sign::Settings);
+        let sr = Rect::new(right - sw, cy - self.px(m.button / 2.), sw, h);
+        right = sr.x;
+        let trouble = self.cfg.trouble.then(|| {
+            let w = self.sign_w(Sign::Trouble);
+            right -= w;
+            Rect { x: right, w, ..sr }
+        });
+        if flux && self.net.http.voice {
+            let (mute, deaf) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
+            let mut tools = Vec::new();
+            if self.my_part().is_none_or(|p| p == crate::stage::Part::Speaks) {
+                tools.push((if mute { Sign::Unmute } else { Sign::Mute }, Act::Mute, mute));
+            }
+            tools.push((if deaf { Sign::Undeafen } else { Sign::Deafen }, Act::Deafen, deaf));
+            let gap = self.px(4.);
+            self.fit_tools(&mut tools, right - x - 2 * gap);
+            for (sign, act, on) in tools.into_iter().rev() {
+                let w = self.sign_w(sign);
+                right -= w + gap;
+                self.call_button(cv, Rect::new(right, cy - h / 2, w, h), sign, act, on);
+            }
+        }
+        let r = if flux { Rect { w: right - user.x, ..user } } else { user };
+        self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
+        if let Some(r) = trouble {
             self.sign_button(cv, r, Sign::Trouble, Act::Trouble(crate::trouble::Do::Report));
         }
         // With words instead of icons, a narrow list has no room for a name.
-        let w = w.max(0);
+        let w = (right - x - self.px(4.0)).max(0);
         let doing = self.my_status();
         let emoji = self.d.set.custom_status.symbol().filter(|_| !self.cfg.streamer);
         let up = if doing.is_empty() && emoji.is_none() { 0 } else { self.px(8.0) };
         self.txt(cv, me.display(), x, cy - up, w, Face::Name, c.text);
         let mut dx = 0;
-        if let Some(e) = emoji {
+        if let Some(e) = emoji.filter(|_| !flux || w >= self.px(16.)) {
             let side = self.px(16.0);
             self.pic(cv, Rect::new(x, cy, side, side), &self.emoji_req(&e, side), 0);
             dx = side + self.px(4.0);
@@ -1247,12 +1560,13 @@ impl App {
         self.sign_button(cv, sr, Sign::Settings, Act::Settings(crate::me::Page::Profile));
     }
 
-    fn chat_view(&mut self, cv: &mut Canvas, area: Rect) {
+    fn chat_view(&mut self, cv: &mut Canvas, chat: Rect, extension: i32) {
         let t = self.theme.clone();
         let c = &t.colors;
         self.area_msgs = Rect::default();
         self.area_ed = Rect::default();
         self.area_box = Rect::default();
+        let area = Rect { w: chat.w + extension, ..chat };
         if self.chan == 0 {
             if self.d.guilds.is_empty() {
                 let add = if self.cfg.icons { "+" } else { "add" };
@@ -1264,13 +1578,30 @@ impl App {
             self.centre(cv, &hint, area, Face::Ui, c.muted);
             return;
         }
-        let hh = self.px(48.0);
+        let m = self.metrics();
+        let flux = self.fluxer();
+        let hh = self.px(m.header);
+        if flux {
+            let rad = self.px((t.shape.radius + 6).min(14) as f32).min(hh / 2).min(area.w / 2);
+            let corner = Rect::new(area.x, 0, rad, rad);
+            let old = cv.push_clip(corner);
+            cv.fill(corner, c.sidebar);
+            cv.rrect(Rect { h: hh, ..area }, rad, c.bg);
+            cv.clip = old;
+        }
         let mut tool_hits = Vec::new();
         let ch = self.d.channels.get(&self.chan).cloned().unwrap_or_default();
         let name = self.d.chan_name(ch.id);
         let mut x = area.x + self.px(EDGE);
         // Icons have room around them. What shows of the last one ends at the edge.
-        let end = area.right() - self.px(if self.cfg.icons { 9.0 } else { 8.0 });
+        let end = area.right()
+            - self.px(if flux {
+                EDGE
+            } else if self.cfg.icons {
+                9.0
+            } else {
+                8.0
+            });
         let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic);
         let topic = text::plain(&self.cfg.display, &self.veil(about), &|s| self.d.mention(s, ch.guild_id).0);
         let mut right = end;
@@ -1293,6 +1624,7 @@ impl App {
         }
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == ch.id);
         match ch.kind {
+            _ if !self.net.http.voice => {}
             1..=3 | 13 if ours => tools.push((Sign::Leave, Act::Leave, true)),
             2 | 13 => tools.push((Sign::Join, Act::Join(ch.id), false)),
             1 | 3 if !self.d.in_voice(ch.id).is_empty() => tools.push((Sign::JoinCall, Act::Join(ch.id), false)),
@@ -1301,17 +1633,45 @@ impl App {
             }
             _ => {}
         }
-        self.fit_tools(&mut tools, end - x - self.px(62.0));
+        let gap = self.px(m.tool_gap);
+        let room = end - x - self.px(62.);
+        if flux && self.search.is_none() {
+            let used: i32 = tools.iter().filter(|t| t.0 != Sign::Search).map(|t| self.sign_w(t.0) + gap).sum();
+            let w = (room - used - self.px(96.)).min(self.px(244.));
+            if w >= self.px(124.) {
+                tools.retain(|t| t.0 != Sign::Search);
+                let h = self.px(36.);
+                let r = Rect::new(end - w, (hh - h) / 2, w, h);
+                cv.rrect(r, self.px(12.), c.sidebar);
+                if self.hot(&r) {
+                    cv.rrect(r, self.px(12.), c.hover);
+                }
+                self.txt(cv, "Search", r.x + self.px(12.), hh / 2, w - self.px(44.), Face::Small, c.muted);
+                if self.cfg.icons {
+                    self.drawing(cv, Sign::Search, Rect { x: end - h, w: h, ..r }, self.px(16.), c.muted);
+                }
+                tool_hits.push(Hit { r, act: Act::Search, alt: None });
+                right = r.x - gap;
+            }
+        }
+        let gaps = (tools.len() as i32 - 1).max(0) * gap;
+        self.fit_tools(&mut tools, right - x - self.px(62.) - gaps);
         for (s, act, on) in tools.into_iter().rev() {
-            let (w, h) = (self.sign_w(s), self.px(28.0));
+            let (w, h) = (self.sign_w(s), self.px(m.button));
             let r = Rect::new(right - w, (hh - h) / 2, w, h);
             let hot = self.hot(&r);
             if hot {
                 cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
             }
-            self.sign(cv, s, r, Face::Small, if on || hot { c.bright } else { c.muted });
+            let col = if on || hot { c.bright } else { c.muted };
+            if flux && self.cfg.icons {
+                self.signs.push((r, Caption::Icon(s)));
+                self.drawing(cv, s, r, self.px(24.), col);
+            } else {
+                self.sign(cv, s, r, Face::Small, col);
+            }
             tool_hits.push(Hit { r, act, alt: None });
-            right -= w;
+            right -= w + gap;
         }
         right -= self.px(10.0);
         if let Some(why) = self.offline.clone() {
@@ -1328,9 +1688,27 @@ impl App {
             tool_hits.push(Hit { r, act: Act::Open(id), alt: Some(Act::ChanMenu(id)) });
             x = r.right() + self.px(8.0);
         }
-        let nw = self.marked(cv, ch.mark(), &name, Rect::new(x, 0, right - x, hh), c.bright);
-        let tx = x + nw + self.px(16.0);
-        if !topic.is_empty() && right - tx > self.px(40.0) {
+        let nw = if flux && matches!(ch.kind, 1 | 3) {
+            let s = self.px(m.picture).min((right - x).max(0));
+            let av = Rect::new(x, (hh - s) / 2, s, s);
+            if s > 0 {
+                self.direct_picture(cv, &ch, av, &av, &name, c.bg);
+            }
+            x += s + self.px(12.);
+            self.txt(cv, &name, x, hh / 2, right - x, Face::Name, c.bright)
+        } else if right - x > self.px(68.) && (flux || !ch.is_dm()) {
+            let w = self.px(if flux { 24. } else { m.icon });
+            self.chan_mark(cv, &ch, Rect::new(x, 0, w, hh), c.muted);
+            x += if flux { w + self.px(12.) } else { self.px(m.step) };
+            // A long name must leave a way to open the full topic.
+            let room = right - x;
+            let reserved = if !flux && !topic.is_empty() && room >= self.px(148.) { self.px(76.) } else { 0 };
+            self.txt(cv, &name, x, hh / 2, room - reserved, Face::Name, c.bright)
+        } else {
+            self.marked(cv, ch.mark(), &name, Rect::new(x, 0, right - x, hh), c.bright)
+        };
+        let tx = x + nw + self.px(if flux { 16. } else { 12. });
+        if !topic.is_empty() && right - tx > self.px(if flux { 40. } else { 32. }) {
             let r = Rect::new(tx, 0, right - tx, hh);
             self.txt(cv, &topic, tx, hh / 2, r.w, Face::Small, if self.hot(&r) { c.bright } else { c.muted });
             tool_hits.push(Hit { r, act: Act::Topic, alt: Some(Act::ChanMenu(ch.id)) });
@@ -1338,6 +1716,7 @@ impl App {
         self.rule(cv, area.x, hh, area.w);
         self.hits.push(Hit { r: Rect::new(area.x, 0, area.w, hh), act: Act::Row, alt: Some(Act::ChanMenu(ch.id)) });
         self.hits.extend(tool_hits);
+        let area = chat;
         let mut below = hh + self.px(1.0);
         below += self.tabs_view(cv, Rect::new(area.x, below, area.w, area.h - below));
         below += self.watch_view(cv, Rect::new(area.x, below, area.w, area.h - below));
@@ -1379,9 +1758,11 @@ impl App {
     fn composer(&mut self, cv: &mut Canvas, area: Rect) -> i32 {
         let t = self.theme.clone();
         let c = &t.colors;
-        let pad = self.px(EDGE);
+        let m = self.metrics();
+        let flux = self.fluxer();
+        let pad = self.px(if flux { m.inset } else { EDGE });
         let foot = self.px(24.0);
-        let btn = self.px(36.0);
+        let btn = self.px(if flux { 40. } else { 36. });
         if let Some(why) = self.why_silenced(self.chan) {
             let left = self.d.quiet_until(self.chan) - crate::now();
             self.hush = (left > 0).then(|| Instant::now() + Duration::from_secs(left as u64 + 1));
@@ -1405,7 +1786,8 @@ impl App {
         }
         let (inner, small) = (self.px(8.0), self.px(4.0));
         // What is written stands below what was written.
-        let ex = area.x + self.px(TEXT);
+        let ex = area.x + self.px(m.text);
+        let ex = if flux { ex.min((area.right() - pad - inner - self.px(40.)).max(area.x + pad + inner)) } else { ex };
         let (iw, gw) = (self.px(32.0), self.px(40.0));
         // The microphone makes way for what is written, but keeps the rest where it is.
         let voice = self.can_record();
@@ -1414,7 +1796,7 @@ impl App {
         let room = area.right() - pad - inner - ex;
         let tight = room - if voice { iw + small } else { 0 };
         let compact = tight - 2 * iw - gw - 3 * small < self.px(72.0);
-        let separate = tight - iw - small < self.px(48.0);
+        let separate = tight - iw - small < self.px(48.0) || flux && ex < area.x + self.px(m.text);
         let ew = if separate {
             room
         } else {
@@ -1428,19 +1810,21 @@ impl App {
         }
         let (lines, lh) =
             self.ed.with_buffer(|b| (b.layout_runs().count().max(1) as i32, b.metrics().line_height as i32));
-        let ctx_h = self.px(30.0);
+        let ctx_h = self.px(if flux { 40. } else { 30. });
         let has_ctx = self.reply.is_some() || self.editing.is_some();
         let files_w = area.w - 2 * pad - 2 * inner;
         let files_h = self.strip_height(files_w);
         let extra = if has_ctx { ctx_h } else { 0 } + files_h;
         // Leave the title and at least one line of chat above a long draft.
         let controls = if separate { btn } else { 0 };
-        let space = area.h - self.px(96.0) - foot - extra - controls - 2 * inner;
+        let floor = self.px(m.inset);
+        let space = area.h - self.px(m.header + 48.) - foot - floor - extra - controls - 2 * inner;
         let shown = lines.min((space / lh.max(1)).clamp(1, 9));
-        let box_h = (shown * lh + 2 * inner).max(btn);
+        let box_h = (shown * lh + 2 * inner).max(self.px(m.composer));
         let height = box_h + extra + controls;
-        let outer = Rect::new(area.x + pad, area.bottom() - foot - height, area.w - 2 * pad, height);
-        let rad = self.px(t.shape.radius as f32);
+        let bottom = area.bottom() - if flux { floor } else { foot };
+        let outer = Rect::new(area.x + pad, bottom - height, area.w - 2 * pad, height);
+        let rad = self.px(t.shape.radius as f32 + if flux { 2. } else { 0. });
         cv.boxed(outer, rad, self.px(t.shape.border as f32), c.border, c.input);
         let mut y = outer.y;
         let tx = outer.x + inner + self.px(4.0);
@@ -1478,10 +1862,15 @@ impl App {
         self.strip_view(cv, (outer.x + inner, y), files_w);
         y += files_h;
         // On the last line of what is written.
-        let by = if separate { outer.bottom() - btn } else { outer.bottom() - (lh + 2 * inner).max(btn) / 2 - btn / 2 };
+        let by = if separate {
+            outer.bottom() - btn
+        } else {
+            outer.bottom() - (lh + 2 * inner).max(self.px(m.composer)) / 2 - btn / 2
+        };
         let polls = self.can_poll(self.chan);
         if polls || self.d.can_attach(self.chan) {
-            let r = Rect::new(outer.x + small, by + small, btn - 2 * small, btn - 2 * small);
+            let ax = if flux { area.x + self.px(EDGE) } else { outer.x };
+            let r = Rect::new(ax + small, by + small, btn - 2 * small, btn - 2 * small);
             let (sign, act) = match polls {
                 true => (Sign::Plus, Act::Poll(crate::polls::PollAct::Plus)),
                 false => (Sign::Attach, Act::Attach),
@@ -1490,6 +1879,9 @@ impl App {
         }
         let mut bx = outer.right() - small;
         for (s, tab) in [(Some(Sign::Emoji), Tab::Emoji), (None, Tab::Gifs), (Some(Sign::Saved), Tab::Favs)] {
+            if tab == Tab::Gifs && !self.net.http.gifs {
+                continue;
+            }
             if compact && tab != Tab::Emoji {
                 break;
             }
@@ -1524,7 +1916,12 @@ impl App {
             let s = if self.in_forum() {
                 "What do you want to say?".into()
             } else {
-                format!("Message {}", self.d.chan_name(self.chan))
+                let prefix = match self.d.channels.get(&self.chan).filter(|_| flux) {
+                    Some(ch) if ch.guild_id != 0 => "#",
+                    Some(ch) if ch.kind == 1 => "@",
+                    _ => "",
+                };
+                format!("Message {prefix}{}", self.d.chan_name(self.chan))
             };
             // Beside the cursor, not under it.
             self.txt(cv, &s, ex + small, vis.y + lh / 2, ew - small, Face::Msg, c.faint);
@@ -1548,7 +1945,9 @@ impl App {
                 (self.d.user_name(t.1, guild), col)
             })
             .collect();
-        let footer = Rect::new(outer.x + small, area.bottom() - foot, outer.w - 2 * small, foot);
+        let status_y = if flux { outer.y - foot } else { area.bottom() - foot };
+        let footer = Rect::new(outer.x + small, status_y, outer.w - 2 * small, foot);
+        let mid = if flux { status_y + foot / 2 } else { area.bottom() - foot / 2 };
         self.lay.draft = vis.union(&footer);
         // What is on the left ends before what is on the right.
         let mut end = self.count_view(cv, footer);
@@ -1557,9 +1956,9 @@ impl App {
         if let Some((s, waits)) = self.slow_words(self.chan) {
             let col = if waits { c.accent } else { c.faint };
             let w = self.tw(&s, Face::Small).min((end - footer.x).max(0));
-            self.txt(cv, &s, end - w, area.bottom() - foot / 2, w, Face::Small, col);
+            self.txt(cv, &s, end - w, mid, w, Face::Small, col);
             end -= w + inner;
-            self.slow_at = Rect::new(outer.x, area.bottom() - foot, outer.w, foot);
+            self.slow_at = Rect::new(outer.x, status_y, outer.w, foot);
         }
         // Everyone in the colour of their role.
         let mut line: Vec<(String, Color)> = Vec::new();
@@ -1578,9 +1977,13 @@ impl App {
         }
         let mut x = outer.x + self.px(4.0);
         for (s, col) in line {
-            x += self.txt(cv, &s, x, area.bottom() - foot / 2, (end - x).max(0), Face::Small, col);
+            x += self.txt(cv, &s, x, mid, (end - x).max(0), Face::Small, col);
         }
-        outer.y - self.px(8.0)
+        if flux {
+            status_y
+        } else {
+            outer.y - self.px(8.0)
+        }
     }
 
     /// Text being written, with its selection and cursor.
@@ -1830,7 +2233,8 @@ impl App {
             self.bar = Some((log.msgs[i].id, log.scroll, at));
         }
         let fy = area.bottom() - pad - down + log.scroll as i32 + self.px(6.0);
-        self.pending_view(cv, chan, area.x + self.px(TEXT), fy, area.w - self.px(TEXT + EDGE));
+        let text = self.metrics().text;
+        self.pending_view(cv, chan, area.x + self.px(text), fy, area.w - self.px(text + EDGE));
         let need = top_seen && log.more && !log.loading && log.error.is_none();
         let oldest = log.msgs.first().map_or(0, |m| m.id);
         let fresh = log.newer && !log.loading && log.error.is_none() && log.scroll < area.h as f32;
@@ -1965,6 +2369,16 @@ impl App {
         let Some((f, lay, used)) = self.lay.lays.remove(&m.id) else { return false };
         let guild = self.guild_of(m.channel_id);
         let area = self.area_msgs;
+        if hot && self.fluxer() && f & HEAD == 0 && !self.cfg.display.compact && !self.picking() {
+            let at = unix_secs(m.id);
+            let when = self.cfg.display.clock(at);
+            let w = self.px(self.metrics().text - 6.);
+            let clock = Rect::new(r.x, r.y, w, self.px(self.metrics().name * self.cfg.size(Sz::Text)).min(r.h));
+            if self.tw(&when, Face::MsgSmall) <= w {
+                self.centre(cv, &when, clock, Face::MsgSmall, c.faint);
+            }
+            self.signs.push((clock.intersect(&area), Caption::Time(at)));
+        }
         self.lively = hot;
         self.parts_view(cv, &lay.parts, (r.x, r.y), area, m.id, guild);
         self.lively = false;
@@ -1976,10 +2390,20 @@ impl App {
         hot
     }
 
+    fn divider(&self, flags: u8) -> i32 {
+        if flags & (DAY | NEW) == 0 {
+            0
+        } else if self.fluxer() && flags & DAY == 0 {
+            self.px(16.)
+        } else {
+            self.px(self.metrics().divider)
+        }
+    }
+
     /// A message without the line above it that says which day it is.
     fn under_line(&self, id: Id, r: Rect) -> Rect {
         let f = self.lay.lays.get(&id).map_or(0, |l| l.0);
-        let line = if f & (DAY | NEW) != 0 { self.px(DAY_LINE) } else { 0 };
+        let line = self.divider(f);
         // The same room above the picture as below it.
         let h = line
             + if f & HEAD != 0 {
@@ -1995,7 +2419,7 @@ impl App {
         let c = &t.colors;
         {
             let r = self.under_line(m.id, r);
-            let (bw, bh) = (self.px(if self.cfg.icons { 32.0 } else { 52.0 }), self.px(28.0));
+            let (bw, bh) = (self.px(if self.cfg.icons { 32.0 } else { 52.0 }), self.px(self.metrics().button));
             let mut acts = Vec::new();
             if self.shift && self.may_delete(m) {
                 acts.push((Sign::Delete, Act::Delete(m.id)));
@@ -2018,6 +2442,9 @@ impl App {
             }
             if acts.len() as i32 * bw > room {
                 acts.retain(|(s, _)| *s != Sign::Reply);
+            }
+            if self.fluxer() && acts.len() as i32 * bw > room {
+                acts.retain(|(s, _)| *s != Sign::Delete);
             }
             let n = acts.len() as i32;
             let y = (r.y - bh / 2).min(self.area_msgs.bottom() - bh).max(self.area_msgs.y + self.px(2.0));
@@ -2751,28 +3178,40 @@ impl App {
         let guild = self.guild_of(m.channel_id);
         let mut out = Vec::new();
         let compact = self.cfg.display.compact;
-        let x = self.px(if compact { EDGE } else { TEXT });
-        let w = (width - x - self.px(EDGE)).max(self.px(80.0));
+        let x = self.px(if compact { EDGE } else { self.metrics().text });
+        // Leave the toolbar clear of long lines when the chat has room.
+        let actions = if width >= self.px(340.) { self.metrics().actions } else { 0. };
+        let w = (width - x - self.px(EDGE + actions)).max(self.px(80.0));
         let mut y = 0;
         if f & (DAY | NEW) != 0 {
-            let h = self.px(DAY_LINE);
+            let h = self.divider(f);
+            let badge_w = if self.fluxer() && f & NEW != 0 { self.tw("NEW", Face::Tag) + self.px(16.) } else { 0 };
+            let badge = badge_w > 0 && (f & DAY == 0 || width >= self.px(224.));
             let (s, col) = match (f & NEW != 0, f & DAY != 0) {
+                (true, true) if badge => (crate::day_name(unix_secs(m.id)), c.danger),
                 (true, true) => (format!("new, {}", crate::day_name(unix_secs(m.id))), c.danger),
                 (true, false) => ("new".into(), c.danger),
                 _ => (crate::day_name(unix_secs(m.id)), c.muted),
             };
-            let tw = self.tw(&s, Face::Small) + self.px(20.0);
+            let tw = if badge && f & DAY == 0 { 0 } else { self.tw(&s, Face::Small) + self.px(20.0) };
             let line = if f & NEW != 0 { c.danger } else { c.border };
-            let edge = self.px(EDGE);
+            let edge = self.px(if self.fluxer() { 20. } else { EDGE });
             let side = ((width - 2 * edge - tw) / 2).max(0);
             for lx in [edge, width - edge - side] {
                 out.push(Part {
-                    r: Rect::new(lx, y + h / 2, side, self.px(1.0)),
+                    r: Rect::new(lx, y + h / 2, side, self.px(if self.fluxer() { 2. } else { 1. })),
                     k: Pk::Box(line, line, 0),
                     act: None,
                 });
             }
-            out.push(Part { r: Rect::new(edge + side, y, tw, h), k: Pk::Centre(s, Face::Small, col), act: None });
+            if tw > 0 {
+                out.push(Part { r: Rect::new(edge + side, y, tw, h), k: Pk::Centre(s, Face::Small, col), act: None });
+            }
+            if badge {
+                let r = Rect::new(width - edge - badge_w, y, badge_w, h);
+                out.push(Part { r, k: Pk::Box(c.danger, c.danger, self.px(3.)), act: None });
+                out.push(Part { r, k: Pk::Centre("NEW".into(), Face::Tag, c.on_danger), act: None });
+            }
             y += h;
         }
         let mut least = self.px(4.0);
@@ -2822,7 +3261,7 @@ impl App {
             return Lay { h: y + th + self.px(4.0), parts: out };
         }
         if m.kind == 19 {
-            let h = self.px(22.0);
+            let h = self.px(22.0 * self.cfg.size(Sz::Text).max(1.));
             let (who, col, said) = match &m.referenced_message {
                 Some(r) => self.quoted(r, guild),
                 None => (String::new(), None, "The message was deleted".into()),
@@ -2878,7 +3317,7 @@ impl App {
             } else {
                 (self.d.user_name(m.author.id, guild), self.d.guild(guild).and_then(|g| g.color_of(m.author.id)))
             };
-            let h = self.px(20.0 * self.cfg.size(Sz::Text));
+            let h = self.px(self.metrics().name * self.cfg.size(Sz::Text));
             let tag = if m.webhook_id != 0 {
                 "WEBHOOK"
             } else if m.author.bot {
@@ -2892,6 +3331,40 @@ impl App {
                 if tag.is_empty() { 0 } else { self.tw(tag, Face::MsgTag) + self.px(10.0 * self.cfg.size(Sz::Text)) };
             let separate = tag_w > 0 && tag_w + gap + self.px(40.0) > w;
             let mut name_w = if separate || tag_w == 0 { w } else { w - tag_w - gap };
+            let icon_size = self.px(16. * self.cfg.size(Sz::Text));
+            let icon = if self.fluxer()
+                && m.webhook_id == 0
+                && f & display::SAMPLE == 0
+                && name_w > self.px(72.) + icon_size + gap
+            {
+                self.d.guild(guild).and_then(|g| g.icon_role(m.author.id)).and_then(|role| {
+                    if let Some(hash) = role.icon.as_deref().filter(|s| !s.is_empty()) {
+                        let size = icon_size.clamp(16, 512);
+                        let url = format!(
+                            "{}/role-icons/{}/{hash}.webp?size={size}&animated=false",
+                            self.net.http.media, role.id
+                        );
+                        Some(Pk::Pic(ImgReq { url, w: icon_size as u32, h: icon_size as u32, animate: false }, 0))
+                    } else {
+                        role.unicode_emoji.as_deref().map(|s| Pk::Centre(s.into(), Face::Msg, c.text))
+                    }
+                })
+            } else {
+                None
+            };
+            if icon.is_some() {
+                name_w -= icon_size + gap;
+            }
+            let when = if self.fluxer() && !compact && f & display::SAMPLE == 0 {
+                let full = self.cfg.display.by_name(at, self.lay.day);
+                if !separate && name_w - self.tw(&full, Face::MsgSmall) - gap >= self.px(72.) {
+                    full
+                } else {
+                    when
+                }
+            } else {
+                when
+            };
             let sw = self.tw(&when, Face::MsgSmall);
             if !separate && name_w - sw - gap >= self.px(72.0) {
                 name_w -= sw + gap;
@@ -2914,6 +3387,11 @@ impl App {
                 let width = self.tw(&s, Face::MsgName).min(room);
                 out.push(Part { r: Rect::new(nx, y, width + 1, h), k: Pk::Label(s, Face::MsgName, col), act });
                 nx += width;
+            }
+            if let Some(k) = icon {
+                let r = Rect::new(nx + gap, y + (h - icon_size) / 2, icon_size, icon_size);
+                out.push(Part { r, k, act: None });
+                nx = r.right();
             }
             if tag_w > 0 {
                 if separate {
@@ -3012,8 +3490,8 @@ impl App {
         }
         if !m.reactions.is_empty() {
             let k = self.cfg.size(Sz::Reactions);
-            let (h, gap) = (self.px(26.0 * k), self.px(5.0));
-            let es = self.px(18.0 * k);
+            let (h, gap) = (self.px(self.metrics().reaction * k), self.px(if self.fluxer() { 4. } else { 5. }));
+            let es = self.px(k * if self.fluxer() { 20. } else { 18. });
             let mut rx = x;
             y += self.px(2.0);
             for r in &m.reactions {
@@ -3028,9 +3506,10 @@ impl App {
                 let (b, bg, fg) = if r.me { (c.accent, c.mention_bg, c.bright) } else { (c.border, c.raised, c.text) };
                 let chip = Rect::new(rx, y, cw, h);
                 let rad = self.px(t.shape.radius as f32);
-                // Drawn opaque first so a translucent fill doesn't show the border.
-                out.push(Part { r: chip, k: Pk::Box(b, c.raised, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
-                if r.me {
+                // A separate square wash would show through the rounded corners.
+                let fill = if r.me && !self.fluxer() { crate::tint::over(c.raised, bg) } else { c.raised };
+                out.push(Part { r: chip, k: Pk::Box(b, fill, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
+                if r.me && self.fluxer() {
                     out.push(Part { r: chip.inset(self.px(1.0)), k: Pk::Box(bg, bg, 0), act: None });
                 }
                 let er = Rect::new(rx + self.px(7.0), y + (h - es) / 2, es, es);
@@ -3231,10 +3710,19 @@ impl App {
     fn people_view(&mut self, cv: &mut Canvas, area: Rect) {
         let t = self.theme.clone();
         let c = &t.colors;
-        let (rh, pad) = (self.px(40.0), self.px(8.0));
+        let m = self.metrics();
+        let flux = self.fluxer();
+        let bg = if flux { c.bg } else { c.sidebar };
+        let (rh, pad) = (self.px(m.member), self.px(8.0));
         let guild = self.guild_of(self.chan);
         // Servers begin with a heading, which goes on the line of the titles.
-        let top = if guild == 0 { pad } else { -self.px(4.0) };
+        let top = if flux {
+            self.px(4.)
+        } else if guild == 0 {
+            pad
+        } else {
+            -self.px(4.0)
+        };
         let mut rows: Vec<(usize, MemberRow)> = Vec::new();
         let mut scroll = 0;
         let total;
@@ -3242,7 +3730,7 @@ impl App {
             self.follow_people(None);
             let Some(chan) = self.d.channels.get(&self.chan) else { return };
             total = chan.recipients.len() + 1;
-            self.group_scroll = self.group_scroll.min((total as i32 * rh + 2 * pad - area.h).max(0) as f32);
+            self.group_scroll = self.group_scroll.min((total as i32 * rh + top + pad - area.h).max(0) as f32);
             scroll = self.group_scroll as i32;
             let first = ((scroll - top).max(0) / rh) as usize;
             let all = chan.recipients.iter().map(|u| u.id).chain([self.d.me.id]);
@@ -3269,14 +3757,15 @@ impl App {
         if total == 0 {
             let Some(chan) = self.d.channels.get(&self.chan) else { return };
             let s = if self.people_hidden(chan) { "You can't see the members here." } else { "Loading" };
-            self.txt(cv, s, area.x + 2 * pad, self.px(24.0), area.w - 3 * pad, Face::Small, c.muted);
+            self.txt(cv, s, area.x + 2 * pad, area.y + self.px(24.0), area.w - 3 * pad, Face::Small, c.muted);
         }
         for (i, row) in rows {
-            let r = Rect::new(area.x + pad, top + i as i32 * rh - scroll, area.w - 2 * pad, rh);
+            let y = area.y + top + i as i32 * rh - scroll;
+            let r = Rect::new(area.x + pad, y, area.w - 2 * pad, rh - if flux { self.px(2.) } else { 0 });
             let x = r.x + pad;
             match row {
                 MemberRow::Group(name, n) => {
-                    let s = format!("{name} {n}");
+                    let s = if flux { format!("{name} — {n}") } else { format!("{name} {n}") };
                     self.txt(cv, &s, x, r.bottom() - self.px(12.0), r.w - 2 * pad, Face::Small, c.muted);
                 }
                 MemberRow::Person(id, mark, status) => {
@@ -3286,17 +3775,18 @@ impl App {
                         cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
                     }
                     let u = self.d.users.get(&id).cloned().unwrap_or_default();
-                    let s = self.px(28.0);
+                    let rh = r.h;
+                    let s = self.px(m.picture);
                     let ar = Rect::new(x, r.y + (rh - s) / 2, s, s);
                     self.avatar_in(cv, &r, ar, &u, guild);
                     if !here {
-                        cv.fill(ar, with_alpha(c.sidebar, 150));
+                        cv.fill(ar, with_alpha(bg, 150));
                     }
-                    self.mark_view(cv, ar, mark.unwrap_or_default(), c.sidebar);
+                    self.mark_view(cv, ar, mark.unwrap_or_default(), bg);
                     let role = self.d.guild(guild).and_then(|g| g.color_of(id));
                     let (col, dot) = self.role_ink(role, c.text);
                     let col = if here { col } else { c.faint };
-                    let mut tx = ar.right() + pad;
+                    let mut tx = ar.right() + if flux { self.px(10.) } else { pad };
                     if let Some(col) = dot.filter(|_| here) {
                         let d = self.px(8.0);
                         cv.rrect(Rect::new(tx, r.y + (rh - d) / 2, d, d), d / 2, col);
@@ -3502,6 +3992,7 @@ impl App {
             Popup::Ask(a) => self.ask_view(cv, a),
             Popup::Verify(f) => self.verify_view(cv, f),
             Popup::Zone(p) => self.zone_view(cv, p),
+            Popup::Fonts(p) => self.font_list(cv, p),
             Popup::Note(f) => self.note_view(cv, f),
             Popup::Way(w) => self.way_view(cv, w),
             Popup::Picker { tab, q, react, scroll } => *scroll = self.picker_view(cv, *tab, q, *react, *scroll),
@@ -4221,8 +4712,9 @@ impl App {
         if react.is_none() && !self.choosing_status() {
             let tabs =
                 [("Favourites", Tab::Favs), ("GIFs", Tab::Gifs), ("Emoji", Tab::Emoji), ("Stickers", Tab::Stickers)];
-            let tw = (w - 2 * p) / 4;
-            for (i, (s, k)) in tabs.into_iter().enumerate() {
+            let gifs = self.net.http.gifs;
+            let tw = (w - 2 * p) / if gifs { 4 } else { 3 };
+            for (i, (s, k)) in tabs.into_iter().filter(|(_, k)| gifs || *k != Tab::Gifs).enumerate() {
                 let b = Rect::new(r.x + p + i as i32 * tw, y, tw, th);
                 let on = k == tab;
                 if on || self.hot(&b) {

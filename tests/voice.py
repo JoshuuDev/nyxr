@@ -689,7 +689,7 @@ async def whole(url, port=17899):
     the speakers too, and that must not come back to the other side."""
     d = tempfile.mkdtemp()
     os.mkdir(d + "/nyxr")
-    open(d + "/nyxr/config.toml", "w").write(f'instance = "http://127.0.0.1:{port}"\nnoise_removal = false\necho_removal = {ECHO}\n')
+    open(d + "/nyxr/config.toml", "w").write(f'instance = "http://127.0.0.1:{port}"\nallow_http = "http://127.0.0.1:{port}"\nnoise_removal = false\necho_removal = {ECHO}\n')
     open(d + "/script", "w").write("size 1000 700\nwait 300\npress Login\nwait 4000\nkey ctrl+k\ntype off\nkey enter\nwait 900\npress Voice(\n" + "wait 1000\n" * 8
                                  + "press-right Profile(1001)\nwait 200\nslide Volume(1001 25\nrelease\n" + "wait 1000\n" * 5)
     mock = subprocess.Popen([os.environ.get("MOCK_PYTHON", "/usr/bin/python3"), ROOT + "/tests/mock_server.py", "--port", str(port), "--voice", url, KEY, SECRET], stdout=subprocess.PIPE)
@@ -744,7 +744,7 @@ async def eyes(url, port=17898):
     """The client itself, from "live" in the sidebar to a picture of 1080p, and what that costs. NYXR_BIN names another build."""
     d = tempfile.mkdtemp()
     os.mkdir(d + "/nyxr")
-    open(d + "/nyxr/config.toml", "w").write(f'instance = "http://127.0.0.1:{port}"\nnoise_removal = false\necho_removal = false\n')
+    open(d + "/nyxr/config.toml", "w").write(f'instance = "http://127.0.0.1:{port}"\nallow_http = "http://127.0.0.1:{port}"\nnoise_removal = false\necho_removal = false\n')
     second = "wait 1000\n"
     steps = ["press Voice(\n" + second * 11, "press Watch(\n" + second * 11, "size 1920 1080\npress WatchFull(true\n" + second * 9 + "watching large\nshot shown.png\n",
              "press StopWatching\nsize 1180 820\n" + "press Watch(\nwait 1500\npress StopWatching\nwait 200\n" * 4 + second * 9]

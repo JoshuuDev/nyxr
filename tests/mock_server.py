@@ -20,17 +20,20 @@ import mock_places
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=8471)
 ap.add_argument("--guilds", type=int, default=4)
+ap.add_argument("--layout", action="store_true")
 ap.add_argument("--devices", action="store_true")
+ap.add_argument("--instance", choices=["first", "second"])
 ap.add_argument("--uploads", action="store_true")
 ap.add_argument("--first", action="store_true", help="two failed codes and a new account")
 ap.add_argument("--faults", action="store_true", help="drop connections and interrupt requests")
 ap.add_argument("--speed", action="store_true", help="large server for tests/speed.py")
 ap.add_argument("--lose", action="store_true", help="drop the first question about members, as Fluxer does under load")
 ap.add_argument("--voice", metavar="URL KEY SECRET", nargs=3, help="a real LiveKit server for calls")
-ap.add_argument("--token", default="mock-token", help="the session this server gives and takes")
+ap.add_argument("--token", help="the session this server gives and takes")
 ap.add_argument("--name", help="what you are called here")
 opt = ap.parse_args()
 BASE = f"http://127.0.0.1:{opt.port}"
+opt.token = opt.token or ("other-token" if opt.instance == "second" else "mock-token")
 rnd = random.Random(4)
 lock = threading.RLock()
 EPOCH = 1420070400000
@@ -157,6 +160,9 @@ for g in range(opt.guilds):
              channel(gid, "general", 0, cat["id"], 0, "Everything that fits **nowhere else**. See the channel guide for more details.\nhttps://example.org/guide <:nod:5004>"), channel(gid, "off-topic", 0, cat["id"], 1),
              channel(gid, "news", 5, cat["id"], 2), channel(gid, "Lounge", 2, cat["id"], 3), cat2] + \
             [channel(gid, n, 0, cat2["id"], i) for i, n in enumerate(["relay", "antennas", "a-channel-with-a-really-long-name-here", "logs"])]
+    if opt.instance and not g:
+        # Same account and channel IDs on two unrelated instances.
+        chans[2]["id"] = "900000000000000001"
     roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True},
              {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0"},
              {"id": gid, "name": "@everyone", "color": 0, "position": 0, "permissions": "70368745245760"}]
@@ -168,6 +174,15 @@ for g in range(opt.guilds):
 for i in (1, 2, 3):
     DMS.append({"id": snow(8e6), "type": 1, "recipients": [USERS[i]], "last_message_id": None})
 DMS.append({"id": snow(8e6), "type": 3, "name": "Trip planning", "owner_id": "1000", "recipients": USERS[4:7], "last_message_id": None})
+
+if opt.layout:
+    DMS.append({"id": snow(8e6), "type": 999, "recipients": [], "last_message_id": None})
+    for g in GUILDS:
+        g["properties"]["banner"] = "skyline"
+        g["roles"][0]["icon"] = "operator"
+        for c in g["channels"]:
+            if c["name"] in ("off-topic", "Lounge"):
+                c["permission_overwrites"] = [{"id": g["id"], "type": 0, "allow": "0", "deny": str(1 << (20 if c["type"] == 2 else 10))}]
 
 for c in [c for g in GUILDS for c in g["channels"] if c["type"] in (0, 5, 2)] + DMS:
     n = 260 if c.get("name") == "general" else 14
@@ -744,6 +759,13 @@ class H(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         path = unquote(u.path)
         if path == "/.well-known/fluxer":
+            if self.headers.get("Authorization"):
+                LOG.append("Token sent during discovery")
+            if opt.instance == "second":
+                return self.out({"api_code_version": 1, "codename": "tungsten",
+                                 "endpoints": {"api": BASE + "/api", "gateway": BASE.replace("http", "ws") + "/gw",
+                                               "webapp": BASE, "media": BASE, "static_cdn": BASE},
+                                 "features": {"self_hosted": True, "premium_enabled": False, "discovery_enabled": False}})
             return self.out({"endpoints": {"api_public": f"{BASE}/api", "gateway": BASE.replace("http", "ws") + "/gw", "media": BASE, "webapp": BASE, "invite": "https://fluxer.example", "gift": "https://gifts.example"}, "features": {"self_hosted": False, "presigned_attachment_uploads": opt.uploads}, "limits": {"version": 2, "rules": [{"id": "default", "overrides": {"max_attachment_file_size": (110 if opt.uploads else 2) << 20, "feature_global_expressions": 1}},
                 {"id": "premium", "filters": {"traits": ["premium"]}, "overrides": {"feature_per_guild_profiles": 1}}]}})
         if not path.startswith("/api/v1"):
@@ -806,6 +828,8 @@ class H(BaseHTTPRequestHandler):
                 return self.out(LOG)
             if "a0" in path or path == "/files/broken":
                 return self.out({"message": "no"}, 404)
+            if opt.layout and path.startswith(("/banners/", "/role-icons/")):
+                LOG.append(["GET", path, q])
             s = int(q.get("size", 0))
             w, h = int(q.get("w0", s or 128)), int(q.get("h0", s or 128))
             # A media proxy may send the original GIF even when asked to shrink it.
@@ -813,6 +837,8 @@ class H(BaseHTTPRequestHandler):
                 h = max(1, h * int(q["width"]) // w); w = int(q["width"])
             return self.out(picture(path, w, h, q.get("animated") == "true"), kind="image/webp")
         path = path[7:]
+        if self.headers.get("Authorization") not in (None, opt.token, *ENDED):
+            LOG.append("Foreign session at API")
         if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels,view_channel_members_permission":
             LOG.append("NO THREADS HEADER " + path)
         if path in ("/auth/sessions/logout", "/users/@me/sudo/email-code") or opt.devices and path == "/auth/sessions":
@@ -829,7 +855,8 @@ class H(BaseHTTPRequestHandler):
             b = {}
         if method != "GET":
             why = self.headers.get("X-Audit-Log-Reason")
-            LOG.append([method, path, {**(b or {}), "!why": unquote(why)} if why else b])
+            logged = {} if path.startswith("/auth/handoff/") else b
+            LOG.append([method, path, {**(logged or {}), "!why": unquote(why)} if why else logged])
         with lock:
             return self.rest(method, path, q, b)
 
@@ -855,8 +882,6 @@ class H(BaseHTTPRequestHandler):
             if opt.first and (status := next(first_codes, None)):
                 return self.out({"status": status})
             return self.out({"status": "completed", "token": opt.token})
-        if self.headers.get("Authorization") not in (None, opt.token, *ENDED):
-            LOG.append(["FOREIGN SESSION"])
         if self.headers.get("Authorization") != opt.token:
             return self.out({"message": "Unauthorized"}, 401)
         if m := re.fullmatch(r"/reports/flows/(message|user|guild)(/submissions)?", path):
@@ -1720,6 +1745,8 @@ class H(BaseHTTPRequestHandler):
     # ---- gateway ----
 
     def gateway(self):
+        if opt.instance and urlparse(self.path).path != "/gw":
+            LOG.append("Wrong gateway path")
         key = self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
         self.send_response(101)
         for k, v in [("Upgrade", "websocket"), ("Connection", "Upgrade"), ("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode()).digest()).decode())]:
@@ -1747,9 +1774,11 @@ class H(BaseHTTPRequestHandler):
             SOCKS.pop(id(self), None)
 
     def op(self, f):
-        LOG.append(["WS", f["op"], f["d"] if f["op"] != 2 else "identify"])
-        if f["op"] in (2, 6) and f["d"]["token"] != opt.token:
-            LOG.append(["FOREIGN SESSION"])
+        if f["op"] in (2, 6) and f["d"].get("token") != opt.token:
+            if f["d"].get("token") not in ENDED:
+                LOG.append("Foreign session at gateway")
+            return self.close()
+        LOG.append(["WS", f["op"], "identify" if f["op"] in (2, 6) else f["d"]])
         if f["op"] == 1:
             self.frame({"op": 11})
         elif f["op"] == 6 and STALE:

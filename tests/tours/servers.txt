@@ -1,0 +1,68 @@
+size 480 360
+wait 400
+press ChangeServer
+type chat.example.or
+key home
+key end
+type g
+field edited
+check edited
+theme page
+key ctrl+a
+paste http://server.invalid
+key enter
+sign-in
+check public-http
+key ctrl+a
+paste $first/
+key enter
+check warning
+key tab
+target warning
+key enter
+wait 500
+check first
+size 1180 820
+press Login
+key ctrl+k
+type gen night
+key enter
+wait 800
+type First draft
+key ctrl+,
+press Settings(Account
+press ChangeServer
+theme dusk
+paste $second
+key enter
+press AllowHttp
+wait 600
+check second
+press Login
+key ctrl+k
+type gen night
+key enter
+wait 800
+text second
+type Second draft
+key ctrl+k
+type off-topic night
+key enter
+wait 800
+restart
+wait 2200
+where away
+key ctrl+,
+press Settings(Account
+press ChangeServer
+paste $first
+key enter
+press AllowHttp
+wait 2200
+where restored
+text first
+check restored
+restart
+wait 2200
+text restart
+check restart

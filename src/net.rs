@@ -11,11 +11,12 @@ use crate::trace;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue, Value};
 use std::net::TcpStream;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tungstenite::{protocol::WebSocketConfig, stream::MaybeTlsStream, Message as Ws, WebSocket};
 
+mod discovery;
 mod recovery;
 pub mod verify;
 
@@ -23,8 +24,6 @@ pub type Tx = Arc<dyn Fn(Ev) + Send + Sync>;
 type Res<T> = Result<T, String>;
 
 pub enum Ev {
-    /// From the connection with this number. Late ones of an earlier account are dropped.
-    Of(u64, Box<Ev>),
     Input(crate::attach::Target, Box<Ev>),
     Reduced(Option<bool>),
     /// The desktop prefers dark, light, or has no preference.
@@ -37,7 +36,8 @@ pub enum Ev {
     ReportFlow(Instant, Result<Value, String>),
     Reported(Instant, Result<(), (String, String)>),
     Checked(Result<Option<crate::updates::News>, ()>),
-    Discovered(Box<Http>),
+    From(std::sync::Weak<()>, Box<Ev>),
+    Discovered(String, Res<Box<Http>>),
     Ready(Box<Ready>),
     Resumed,
     /// Connection problem to show, or None when it is over.
@@ -53,11 +53,7 @@ pub enum Ev {
         code: String,
         url: String,
     },
-    /// From which server the session is.
-    LoggedIn {
-        instance: String,
-        token: String,
-    },
+    LoggedIn(String),
     LoginFailed(String),
     Create(Box<Message>),
     Update(Box<MessagePatch>),
@@ -331,13 +327,17 @@ pub enum Clip {
 
 pub struct Http {
     pub(crate) agent: ureq::Agent,
+    pub origin: String,
+    newer: bool,
+    pub discovery: bool,
+    pub voice: bool,
+    pub gifs: bool,
     pub presigned: bool,
     pub dms_disabled: bool,
     pub enforced: bool,
-    /// The address this was looked up at.
-    pub instance: String,
     pub api: String,
     pub media: String,
+    pub cdn: String,
     pub gateway: String,
     pub web: String,
     pub invite: String,
@@ -354,10 +354,15 @@ pub struct Http {
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-fn agent() -> ureq::Agent {
+fn agent(server: &str) -> ureq::Agent {
+    let config = ureq::Agent::config_builder();
+    // A LAN login must not travel via a proxy outside the network.
+    let config = if server.starts_with("http://") { config.proxy(None) } else { config };
     ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
+        config
             .http_status_as_error(false)
+            // Even a redirect which strips Authorization can forward a request body.
+            .max_redirects(0)
             .user_agent(format!("nyxr/{VERSION} ({})", crate::os::NAME))
             .timeout_connect(Some(Duration::from_secs(10)))
             .timeout_global(Some(Duration::from_secs(120)))
@@ -396,16 +401,21 @@ const KNOW: (&str, &str) =
 impl Http {
     fn empty() -> Self {
         Self {
-            agent: agent(),
-            instance: String::new(),
+            agent: agent(""),
             api: String::new(),
             media: String::new(),
+            cdn: String::new(),
             gateway: String::new(),
             web: String::new(),
             invite: String::new(),
             gift: String::new(),
             hosts: vec![],
             limits: Value::Null,
+            origin: String::new(),
+            newer: false,
+            discovery: true,
+            voice: true,
+            gifs: true,
             presigned: false,
             dms_disabled: false,
             enforced: false,
@@ -413,49 +423,6 @@ impl Http {
             expired: None,
             per_server: None,
         }
-    }
-
-    /// Reads the instance's discovery document to find its endpoints.
-    pub fn discover(instance: &str) -> Res<Http> {
-        // The settings can be edited by hand.
-        crate::home::address(instance)?;
-        let agent = agent();
-        let request = agent.get(format!("{instance}/.well-known/fluxer")).config();
-        let request = request.https_only(instance.starts_with("https://"));
-        let mut r = request.timeout_global(Some(Duration::from_secs(15))).build().call().map_err(|e| {
-            trace::note(|| format!("looking up the instance failed ({})", trace::why(&e.to_string())));
-            "check your connection".to_string()
-        })?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status().as_u16()));
-        }
-        let v: Value = r.body_mut().read_json().map_err(|_| "incomplete reply".to_string())?;
-        let ep = |k: &str| v["endpoints"][k].as_str().unwrap_or_default().trim_end_matches('/').to_string();
-        let api = ep("api_public");
-        if api.is_empty() || ep("gateway").is_empty() {
-            return Err(format!("{instance} is not a Fluxer instance"));
-        }
-        if ![&api, &ep("gateway"), &ep("webapp")].iter().all(|e| e.is_empty() || crate::home::safe(instance, e)) {
-            return Err(format!("{instance} wants a connection without https"));
-        }
-        Ok(Http {
-            instance: instance.into(),
-            api,
-            media: ep("media"),
-            gateway: ep("gateway"),
-            web: ep("webapp"),
-            invite: ep("invite"),
-            gift: ep("gift"),
-            per_server: crate::here::gate(&v["limits"]),
-            hosts: crate::jump::hosts(&v, instance),
-            limits: v["limits"].clone(),
-            enforced: v["features"]["interaction_tier"] == "enforced",
-            dms_disabled: v["community"]["direct_messages_disabled"] == true,
-            presigned: v["features"]["presigned_attachment_uploads"] == true,
-            auth: Mutex::default(),
-            expired: None,
-            agent,
-        })
     }
 
     pub fn set_token(&self, t: &str) {
@@ -632,19 +599,36 @@ impl Http {
         self.run("POST", path, Body::Files(payload, files, tell), &mut String::new())
     }
 
+    /// URLs in messages don't authorize arbitrary API requests. Fluxer's
+    /// attachment proxy accepts both versioned and unversioned paths.
+    fn api_file(&self, url: &str) -> bool {
+        let Some(path) = url.strip_prefix(&self.api).and_then(|p| p.strip_prefix('/')) else { return false };
+        let path = path.split(['?', '#']).next().unwrap_or_default();
+        let lower = path.to_ascii_lowercase();
+        if self.api.is_empty() || ["%2e", "%2f", "%5c"].iter().any(|s| lower.contains(*s)) {
+            return false;
+        }
+        let mut parts = path.strip_prefix("v1/").unwrap_or(path).split('/');
+        let id = |s: Option<&str>| s.is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()));
+        parts.next() == Some("channels")
+            && id(parts.next())
+            && parts.next() == Some("attachments")
+            && id(parts.next())
+            && parts.next().is_some_and(|s| !matches!(s, "" | "." | ".."))
+            && parts.next().is_none()
+    }
+
     /// Writes what is at `url` into `to`, without holding it in memory.
     pub fn download(&self, url: &str, to: &mut dyn std::io::Write) -> Res<()> {
-        let url = &escaped(url);
-        let rq = self.agent.get(url).config().timeout_global(None);
-        let rq = rq.timeout_recv_response(Some(Duration::from_secs(60)));
-        let mut rq = rq.timeout_recv_body(Some(Duration::from_secs(3600))).build();
-        if url.starts_with(&format!("{}/", self.api)) {
-            rq = rq.header("Authorization", self.token());
-        }
-        let mut r = rq.call().map_err(|e| e.to_string())?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status()));
-        }
+        let mut r = self.send_media(url, 3, |url| {
+            self.agent
+                .get(url)
+                .config()
+                .timeout_global(None)
+                .timeout_recv_response(Some(Duration::from_secs(60)))
+                .timeout_recv_body(Some(Duration::from_secs(3600)))
+                .build()
+        })?;
         std::io::copy(&mut r.body_mut().as_reader(), to).map(drop).map_err(|e| e.to_string())
     }
 
@@ -668,43 +652,84 @@ impl Http {
     }
 
     pub fn media_request(&self, url: &str, range: Option<(usize, usize)>) -> Res<ureq::http::Response<ureq::Body>> {
-        let url = &escaped(url);
-        let mut rq = self.agent.get(url);
-        if let Some((lo, hi)) = range {
-            rq = rq
-                .header("Range", format!("bytes={lo}-{hi}"))
+        self.send_media(url, 3, |url| {
+            let rq = self.agent.get(url);
+            let Some((lo, hi)) = range else { return rq };
+            rq.header("Range", format!("bytes={lo}-{hi}"))
                 .header("Accept-Encoding", "identity")
                 .config()
                 .timeout_global(None)
                 .timeout_recv_response(Some(Duration::from_secs(10)))
                 // Pausing a movie can leave this response open for minutes.
                 .timeout_per_read(Some(Duration::from_secs(10)))
-                .build();
-        }
-        self.send_media(url, rq)
+                .build()
+        })
     }
 
     /// An inline text preview stays at the checked URL even if the server redirects.
     pub fn text_request(&self, url: &str) -> Res<ureq::http::Response<ureq::Body>> {
-        self.send_media(url, self.agent.get(url).config().max_redirects(0).build())
+        self.send_media(url, 0, |url| self.agent.get(url))
     }
 
     fn send_media(
         &self,
         url: &str,
-        mut rq: ureq::RequestBuilder<ureq::typestate::WithoutBody>,
+        redirects: u8,
+        request: impl Fn(&str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody>,
     ) -> Res<ureq::http::Response<ureq::Body>> {
-        // Some instances serve attachments from the API, which needs the token.
-        // It must never go anywhere else.
-        if url.starts_with(&format!("{}/", self.api)) {
-            rq = rq.header("Authorization", self.token());
+        let mut url = escaped(url);
+        // Decide once. A public URL pointing at an API attachment never
+        // acquires credentials, and authenticated requests never redirect.
+        let authenticated = self.api_file(&url);
+        let mut left = if authenticated { 0 } else { redirects };
+        loop {
+            if !crate::instance::transfer(&self.api, &url) {
+                return Err("Unsafe media address.".into());
+            }
+            let mut rq = request(&url);
+            if authenticated {
+                rq = rq.header("Authorization", self.token());
+            }
+            let r = rq.call().map_err(|_| "Couldn't fetch media.")?;
+            if r.status().is_success() {
+                return Ok(r);
+            }
+            if left == 0 || !matches!(r.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Err(format!("HTTP {}", r.status()));
+            }
+            let mut locations = r.headers().get_all("location").iter();
+            let next = locations
+                .next()
+                .and_then(|v| v.to_str().ok())
+                .filter(|_| locations.next().is_none())
+                .and_then(|to| media_location(&url, to))
+                .ok_or("Unsafe media redirect.")?;
+            url = next;
+            left -= 1;
         }
-        let r = rq.call().map_err(|e| e.to_string())?;
-        if !r.status().is_success() {
-            return Err(format!("HTTP {}", r.status()));
-        }
-        Ok(r)
     }
+}
+
+fn media_location(from: &str, location: &str) -> Option<String> {
+    let to = location.split('#').next()?;
+    if to.is_empty() || to.contains('\\') || !to.bytes().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    let base = crate::instance::base(from)?;
+    let source = from.parse::<ureq::http::Uri>().ok()?;
+    let next = if to.starts_with("//") {
+        format!("{}:{to}", source.scheme_str()?)
+    } else if to.starts_with('/') {
+        format!("{base}{to}")
+    } else if to.starts_with('?') {
+        format!("{base}{}{to}", source.path())
+    } else if to.split(['/', '?']).next()?.contains(':') {
+        to.to_owned()
+    } else {
+        let (dir, _) = source.path().rsplit_once('/')?;
+        format!("{base}{dir}/{to}")
+    };
+    (!from.starts_with("https://") || next.starts_with("https://")).then_some(next)
 }
 
 enum Body<'a> {
@@ -796,12 +821,11 @@ pub struct Net {
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
     live: Arc<Live>,
-    /// Tells which account's connection this is.
-    pub era: u64,
     /// For what belongs to the account: a late answer reaches nobody after a change.
     pub tx: Tx,
     /// For what belongs to the window and the desktop.
-    pub root: Tx,
+    pub desktop: Tx,
+    scope: Arc<()>,
 }
 
 /// Whether Fluxer tells what moderators watch: who comes and goes, bans and the log.
@@ -817,46 +841,58 @@ pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 impl Net {
-    /// Open the window even if the instance is unreachable. The login and
-    /// request workers start only once discovery has supplied the addresses.
-    pub fn opening(instance: String, root: Tx) -> Net {
-        let net = Net::idle(root);
-        let (waiting, tell) = (Arc::downgrade(&net.http), net.tx.clone());
-        spawn("discovery", move || {
-            let mut delay = 1;
-            while waiting.strong_count() != 0 {
-                let found = Http::discover(&instance);
-                if waiting.strong_count() == 0 {
-                    return;
-                }
-                match found {
-                    Ok(h) => return tell(Ev::Discovered(Box::new(h))),
-                    Err(e) => tell(Ev::Offline(Some(e))),
-                }
-                std::thread::sleep(Duration::from_secs(delay));
-                delay = (delay * 2).min(60);
+    /// Workers keep only a weak reference. A queued event from a previous
+    /// server must be discarded even if all the account and channel IDs match.
+    pub fn opening(desktop: Tx) -> Net {
+        let scope = Arc::new(());
+        let alive = Arc::downgrade(&scope);
+        let send = desktop.clone();
+        let tx: Tx = Arc::new(move |ev| {
+            if alive.strong_count() != 0 {
+                send(Ev::From(alive.clone(), Box::new(ev)));
             }
         });
+        let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
+        Net { http: Arc::new(Http::empty()), api, post, img, cmd: None, live: Default::default(), tx, desktop, scope }
+    }
+
+    pub fn lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.scope)
+    }
+
+    pub fn probe(&self, server: String, startup: bool) {
+        let (tx, alive) = (self.tx.clone(), self.lifetime());
+        spawn("discovery", move || {
+            let mut delay = 1;
+            while alive.strong_count() != 0 {
+                let result = Http::discover(&server).map(Box::new);
+                if startup && matches!(&result, Err(e) if e == discovery::OFFLINE) {
+                    tx(Ev::Offline(Some(discovery::OFFLINE.into())));
+                    std::thread::sleep(Duration::from_secs(delay));
+                    delay = (delay * 2).min(60);
+                } else {
+                    return tx(Ev::Discovered(server, result));
+                }
+            }
+        });
+    }
+
+    pub fn discovered(&mut self, http: Http) {
+        let server = http.origin.clone();
+        spawn("prune", move || images::prune_disk(&server));
+        self.workers(http);
+    }
+
+    #[cfg(test)]
+    fn start(http: Http, tx: Tx) -> Net {
+        let mut net = Self::opening(tx.clone());
+        net.tx = tx;
+        net.workers(http);
         net
     }
 
-    /// Knows no server yet.
-    pub fn idle(root: Tx) -> Net {
-        static ERA: AtomicU64 = AtomicU64::new(1);
-        let era = ERA.fetch_add(1, Relaxed);
-        let to = root.clone();
-        let tx: Tx = Arc::new(move |e| to(Ev::Of(era, Box::new(e))));
-        let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
-        let http = Arc::new(Http::empty());
-        Net { http, api, post, img, cmd: None, live: Default::default(), era, tx, root }
-    }
-
-    /// Goes on with the addresses that were found.
-    pub fn found(&self, http: Http) -> Net {
-        Net::start(http, self.era, self.tx.clone(), self.root.clone())
-    }
-
-    fn start(mut http: Http, era: u64, tx: Tx, root: Tx) -> Net {
+    fn workers(&mut self, mut http: Http) {
+        let tx = self.tx.clone();
         http.expired = Some(tx.clone());
         let http = Arc::new(http);
         let (api, post) = (queue("api", &http, &tx), queue("post", &http, &tx));
@@ -864,14 +900,18 @@ impl Net {
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..3 {
             let (h, t, rx) = (http.clone(), tx.clone(), rx.clone());
+            let alive = self.lifetime();
             spawn("image", move || loop {
                 let next = rx.lock().unwrap().recv();
                 let Ok(req) = next else { return };
+                if alive.strong_count() == 0 {
+                    return;
+                }
                 let key = req.key();
                 t(Ev::Image(key, images::fetch(&h, &req)));
             });
         }
-        Net { http, api, post, img, cmd: None, live: Default::default(), era, tx, root }
+        (self.http, self.api, self.post, self.img) = (http, api, post, img);
     }
 
     fn scoped(&self, f: impl FnOnce(&Http) -> Option<Ev> + Send + 'static) -> Job {
@@ -950,25 +990,26 @@ impl Net {
         self.cmd = None;
         let token = self.http.take_token();
         self.side(move |h| {
-            images::forget();
+            images::forget(&h.origin);
             let done = h.sign_out(token);
             // Some may have been on their way.
-            images::forget();
+            images::forget(&h.origin);
             Some(Ev::SignedOut(done))
         });
     }
 
     pub fn login(&self) {
         let (h, t) = (self.http.clone(), self.tx.clone());
+        let alive = self.lifetime();
         spawn("login", move || {
-            if let Err(e) = login(&h, &t) {
-                t(Ev::LoginFailed(e));
+            if let Err(e) = login(&h, &t, alive) {
+                t(Ev::LoginFailed(h.login_error(&e)));
             }
         });
     }
 }
 
-fn login(h: &Http, tx: &Tx) -> Res<()> {
+fn login(h: &Http, tx: &Tx, alive: std::sync::Weak<()>) -> Res<()> {
     #[derive(serde::Deserialize)]
     struct Start {
         code: String,
@@ -979,24 +1020,28 @@ fn login(h: &Http, tx: &Tx) -> Res<()> {
         status: String,
         token: Option<String>,
     }
-    let s: Start = serde_json::from_slice(&h.call("POST", "/auth/handoff/initiate", Some(json!({})))?)
-        .map_err(|e| e.to_string())?;
+    let invalid = "This server couldn't issue a sign-in code.";
+    let s: Start =
+        serde_json::from_slice(&h.call("POST", "/auth/handoff/initiate", Some(json!({})))?).map_err(|_| invalid)?;
+    if s.code.is_empty() || s.code.len() > 64 || s.poll_secret.is_empty() {
+        return Err(invalid.into());
+    }
     let url = format!("{}/login?handoff=1&code={}", h.web, enc(&s.code));
     tx(Ev::LoginCode { code: s.code.clone(), url });
     let session = h.session();
     for _ in 0..100 {
         std::thread::sleep(Duration::from_secs(3));
-        if h.session() != session {
+        if alive.strong_count() == 0 || h.session() != session {
             return Ok(());
         }
         let body = json!({"poll_secret": s.poll_secret});
         let p: Poll =
             serde_json::from_slice(&h.call("POST", &format!("/auth/handoff/{}/status", enc(&s.code)), Some(body))?)
-                .map_err(|e| e.to_string())?;
+                .map_err(|_| "The server didn't confirm sign-in.")?;
         match (p.status.as_str(), p.token) {
             ("pending", _) => {}
-            ("completed", Some(t)) => {
-                tx(Ev::LoggedIn { instance: h.instance.clone(), token: t });
+            ("completed", Some(t)) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic()) => {
+                tx(Ev::LoggedIn(t));
                 return Ok(());
             }
             ("denied", _) => return Err("Sign-in declined. Sign in again for a new code.".into()),
@@ -1140,7 +1185,14 @@ fn run_gateway(
     ses: &mut Session,
     live: &Arc<Live>,
 ) -> End {
-    let sep = if url.contains('?') { "&" } else { "/?" };
+    // A reverse proxy can serve /gateway and /gateway/ differently.
+    let sep = if url.contains('?') {
+        "&"
+    } else if url.split_once("://").is_some_and(|(_, rest)| rest.contains('/')) {
+        "?"
+    } else {
+        "/?"
+    };
     let mut ws = match dial(&format!("{url}{sep}v=1&encoding=json")) {
         Ok(w) => w,
         Err(e) => {
@@ -1395,6 +1447,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         properties: Option<GuildProps>,
         name: Option<String>,
         icon: Option<String>,
+        banner: Option<Box<str>>,
         default_message_notifications: Option<i32>,
         nsfw: Option<bool>,
         features: Option<Vec<String>>,
@@ -1575,6 +1628,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                     let props = x.properties.or(x.name.map(|name| GuildProps {
                         name,
                         icon: x.icon.unwrap_or_default(),
+                        banner: x.banner,
                         owner_id: x.owner_id,
                         default_message_notifications: x.default_message_notifications,
                         nsfw: x.nsfw,
@@ -1622,12 +1676,6 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
     }
 }
 
-/// One whose events say nothing about where they are from.
-#[cfg(test)]
-fn plain(http: Http, tx: Tx) -> Net {
-    Net::start(http, 0, tx.clone(), tx)
-}
-
 /// The network for tests: requests go to `api`, and what would go to the
 /// gateway comes out at the end.
 #[cfg(test)]
@@ -1636,7 +1684,7 @@ pub fn fake(api: String) -> (Net, mpsc::Receiver<Ev>, mpsc::Receiver<Value>) {
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
     let tx: Tx = Arc::new(move |e| drop(tx.lock().unwrap().send(e)));
-    let mut net = plain(http, tx);
+    let mut net = Net::start(http, tx);
     let (cmd, sent) = mpsc::channel();
     net.cmd = Some((cmd, Wake::pair().unwrap().0));
     (net, rx, sent)
@@ -1671,6 +1719,61 @@ mod tests {
     }
 
     #[test]
+    fn public_media_can_move_without_acquiring_the_session() {
+        use std::io::{BufRead, BufReader, Write};
+        let entry = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let host = format!("http://{}", entry.local_addr().unwrap());
+        let http = Http { agent: agent(&host), api: format!("{host}/api"), ..Http::empty() };
+        http.set_token("bound");
+        let file = "/api/v1/channels/1/attachments/2/a.txt";
+        let join = std::thread::spawn(move || {
+            // The fourth response is an API path reached from a public URL.
+            // Only a direct request to that path may use the session.
+            for (path, redirect, auth) in [
+                ("/start", "next", false),
+                ("/next", "/last", false),
+                ("/last", file, false),
+                (file, "", false),
+                (file, "/forbidden", true),
+                ("/preview", "/forbidden", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/loop", false),
+                ("/loop", "/forbidden", false),
+                ("/done", "", false),
+            ] {
+                let (mut client, _) = entry.accept().unwrap();
+                let mut lines = BufReader::new(&client).lines().map_while(Result::ok);
+                assert_eq!(lines.next().unwrap(), format!("GET {path} HTTP/1.1"));
+                let mut authorized = false;
+                for line in lines.take_while(|line| !line.is_empty()) {
+                    authorized |= line.to_ascii_lowercase().starts_with("authorization:");
+                }
+                assert_eq!(authorized, auth);
+                if redirect.is_empty() {
+                    write!(client, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").unwrap();
+                } else {
+                    write!(
+                        client,
+                        "HTTP/1.1 302 Found\r\nLocation: {redirect}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                }
+            }
+        });
+        assert_eq!(http.media_bytes(&format!("{host}/start")).unwrap(), b"ok");
+        assert!(http.media_bytes(&format!("{host}{file}")).is_err());
+        assert!(http.text_request(&format!("{host}/preview")).is_err());
+        assert!(http.download(&format!("{host}/loop"), &mut Vec::new()).is_err());
+        assert_eq!(http.media_bytes(&format!("{host}/done")).unwrap(), b"ok");
+        join.join().unwrap();
+        let secure = "https://media.example.org/path/image";
+        assert!(media_location(secure, "http://127.0.0.1/a").is_none());
+        assert_eq!(media_location(secure, "//cdn.example.org/a").as_deref(), Some("https://cdn.example.org/a"));
+        assert!(!crate::instance::transfer(&http.api, "http://127.0.0.1:1/a"));
+    }
+
+    #[test]
     fn files_with_any_name_can_be_fetched() {
         use std::io::{Read, Write};
         assert_eq!(escaped("https://m/a/Ж é.png?ex=1&hm=a%2Fb"), "https://m/a/%D0%96%20%C3%A9.png?ex=1&hm=a%2Fb");
@@ -1695,11 +1798,11 @@ mod tests {
         });
         let http = Http { api: format!("{host}/api"), ..Http::empty() };
         http.set_token("secret");
-        let sent = "/a/%D0%A1%D0%BD%D0%B8%D0%BC%D0%BE%D0%BA.png?ex=1 HTTP/1.1";
+        let sent = "/v1/channels/1/attachments/2/%D0%A1%D0%BD%D0%B8%D0%BC%D0%BE%D0%BA.png?ex=1 HTTP/1.1";
         let mut file = vec![];
         // The session still goes to the API and nowhere else.
         for (at, own) in [("", false), ("/api", true)] {
-            let url = format!("{host}{at}/a/Снимок.png?ex=1");
+            let url = format!("{host}{at}/v1/channels/1/attachments/2/Снимок.png?ex=1");
             assert_eq!(http.media_bytes(&url).as_deref(), Ok(&b"ok"[..]));
             assert_eq!(http.media_request(&url, Some((0, 1))).map(|r| r.status().as_u16()), Ok(200));
             http.download(&url, &mut file).unwrap();
@@ -1787,7 +1890,7 @@ mod tests {
 
     fn offline() -> Net {
         let http = Http { gateway: "ws://127.0.0.1:1".into(), ..Http::empty() };
-        plain(http, Arc::new(|_| {}))
+        Net::start(http, Arc::new(|_| {}))
     }
 
     #[test]
@@ -1852,7 +1955,7 @@ mod tests {
         let http = Http { gateway: url, ..Http::empty() };
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        let mut net = plain(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
+        let mut net = Net::start(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
         net.connect("account_a".into());
         got_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         net.disconnected();

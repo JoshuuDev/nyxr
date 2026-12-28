@@ -111,6 +111,8 @@ pub struct Role {
     pub name: String,
     #[serde(deserialize_with = "nul")]
     pub color: u32,
+    pub icon: Option<Box<str>>,
+    pub unicode_emoji: Option<Box<str>>,
     pub position: i32,
     /// A bit field, sent as text. Bots' own roles are managed.
     #[serde(deserialize_with = "oid")]
@@ -313,6 +315,7 @@ pub struct GuildProps {
     pub name: String,
     #[serde(deserialize_with = "nul")]
     pub icon: String,
+    pub banner: Option<Box<str>>,
     #[serde(deserialize_with = "oid")]
     pub owner_id: Id,
     /// 0 for all messages, 1 for only mentions.
@@ -1155,6 +1158,7 @@ pub struct Guild {
     pub owner: Id,
     pub name: String,
     pub icon: String,
+    pub banner: Option<Box<str>>,
     pub roles: HashMap<Id, Role>,
     pub emojis: Vec<Emoji>,
     pub stickers: Vec<crate::stickers::GuildSticker>,
@@ -1178,6 +1182,16 @@ impl Guild {
         }
         self.members.insert(user, new);
         true
+    }
+
+    pub fn icon_role(&self, user: Id) -> Option<&Role> {
+        self.members
+            .get(&user)?
+            .roles
+            .iter()
+            .filter_map(|id| self.roles.get(id))
+            .filter(|r| r.icon.is_some() || r.unicode_emoji.is_some())
+            .max_by_key(|r| (r.position, std::cmp::Reverse(r.id)))
     }
 
     pub fn color_of(&self, user: Id) -> Option<u32> {

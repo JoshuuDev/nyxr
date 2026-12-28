@@ -1,0 +1,25 @@
+size 1050 740
+wait 1200
+scheme dark
+shot first-looks-dark.png
+scheme light
+wait 250
+shot first-looks-light.png
+key tab
+target initial
+key right
+target second
+key enter
+wait 250
+check chosen
+theme-file chosen
+lists chosen
+restart
+wait 1200
+key tab
+target again
+theme-file again
+key enter
+wait 4000
+check signed in
+shot first-looks-chat.png
