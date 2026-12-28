@@ -369,3 +369,87 @@ fn the_microphone_label_fits_beside_its_percentage_in_print() {
     let percent = d.a.tw("100%", crate::view::Face::Small);
     assert!(label + percent + d.a.px(8.0) <= track.w);
 }
+
+#[test]
+fn old_settings_keep_the_nyxr_layout_and_custom_widths() {
+    use crate::view::Layout;
+    let mut d = desk();
+    let a = &mut d.a;
+    a.cfg = Config::from_table("lists = [232, 180]".parse().unwrap());
+    assert_eq!(a.cfg.layout, Layout::Nyxr);
+    let m = a.metrics();
+    assert_eq!(m.lists, [232, 224]);
+    assert_eq!([m.rail, m.server, m.pitch, m.header, m.channel, m.user], [60., 40., 48., 48., 28., 44.]);
+    assert_eq!([m.text, m.member, m.composer, m.reaction, m.divider], [64., 40., 36., 26., 28.]);
+    a.act(Act::Layout(Layout::Fluxer));
+    let saved = Config::from_table(a.cfg.table());
+    assert_eq!(saved.layout, Layout::Fluxer);
+    assert_eq!(saved.lists, [320, 180]);
+    assert_eq!(saved.theme, "wired");
+    a.cfg = saved;
+    a.act(Act::Layout(Layout::Nyxr));
+    assert_eq!(a.cfg.lists, [232, 180]);
+}
+
+#[test]
+fn layout_hits_follow_the_drawn_rows_and_panels() {
+    use crate::view::Layout;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    for layout in [Layout::Nyxr, Layout::Fluxer] {
+        d.a.act(Act::Layout(layout));
+        for (w, h, scale) in [(1320, 800, 1.), (1000, 680, 1.5), (420, 500, 2.)] {
+            d.a.resize(w, h, scale);
+            d.paint();
+            on_screen(&d);
+            let a = &d.a;
+            let m = a.metrics();
+            let panels = [a.area_rail, a.area_side, a.area_msgs, a.area_box, a.area_right];
+            for (i, r) in panels.iter().enumerate() {
+                assert!(panels[..i].iter().all(|other| r.intersect(other).empty()), "{panels:?}");
+            }
+            assert_eq!(a.area_rail.w, a.px(m.rail));
+            assert_eq!(a.area_ed.x, a.area_msgs.x + a.px(m.text));
+            assert!(!a.area_msgs.empty());
+            let text = a.find_text("words 1000").unwrap();
+            assert_eq!(text.x, a.area_msgs.x + a.px(m.text));
+            let hit = a.hit(text.x, text.y + text.h / 2).unwrap();
+            assert!(matches!(hit.alt, Some(Act::MsgMenu(1000))));
+            if !a.area_side.empty() {
+                let x = a.area_side.x + a.px(50.);
+                let y = a.area_side.y + a.px(if a.fluxer() { 4. } else { 7. });
+                let row = a.hit(x, y + a.px(m.channel) / 2).unwrap();
+                assert_eq!(row.r.y, y);
+                assert_eq!(row.r.h, a.px(m.channel) - a.px(1.));
+                assert!(matches!(row.act, Act::Open(GENERAL)));
+                let settings = a.hits.iter().find(|h| matches!(h.act, Act::Settings(me::Page::Profile))).unwrap();
+                assert!(settings.r.y >= a.area_side.bottom());
+            }
+            if !a.area_right.empty() {
+                assert_eq!(a.area_right.w, a.px(m.lists[1] as f32));
+                if a.fluxer() {
+                    let r = a.hits.iter().find(|h| matches!(h.act, Act::Search)).unwrap().r;
+                    assert_eq!(r.h, a.px(36.));
+                    assert!(r.bottom() <= a.area_right.y);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn changing_layout_preserves_the_reading_position() {
+    use crate::view::Layout;
+    let mut d = desk();
+    d.open(GENERAL, 910..1001);
+    d.a.resize(1200, 550, 1.);
+    d.a.log().scroll = 330.;
+    d.paint();
+    let (id, offset, _) = d.a.log().anchor.unwrap();
+    for layout in [Layout::Fluxer, Layout::Nyxr] {
+        d.a.act(Act::Layout(layout));
+        d.paint();
+        let (now, y, _) = d.a.log().anchor.unwrap();
+        assert_eq!((now, y), (id, offset));
+    }
+}
