@@ -486,18 +486,7 @@ impl App {
         if w.grid || w.screen.portrait {
             return true;
         }
-        let to = (w.zoom * k).clamp(1.0, MOST);
-        // Back to all of it, without a rest that can't be seen.
-        let to = if to < 1.05 { 1.0 } else { to };
-        let k = to / w.zoom;
-        let keep = |p: i32, at: i32, size: i32, room: i32, start: i32| {
-            // What is under the pointer stays there.
-            let part = (p - at) as f32 / size.max(1) as f32;
-            let size = size as f32 * k;
-            (start as f32 + room as f32 / 2.0 - (p as f32 - part * size)) / size
-        };
-        w.mid = (keep(x, w.pic.x, w.pic.w, w.area.w, w.area.x), keep(y, w.pic.y, w.pic.h, w.area.h, w.area.y));
-        w.zoom = to;
+        w.enlarge(x, y, k);
         self.all();
         true
     }
@@ -640,20 +629,18 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         w.painted = true;
-        let state = w.screen.state();
         let bar = self.px(BAR);
         w.all = all;
         let room = Rect { y: all.y + bar, h: (all.h - bar).max(1), ..all };
-        // As large as fits, and then as much larger as was asked for.
-        let high = tall(room.w, w.of).min(room.h).max(1);
-        let wide = if tall(room.w, w.of) <= room.h { room.w } else { broad(high, w.of).min(room.w) };
-        let (pw, ph) = ((wide as f32 * w.zoom) as i32, (high as f32 * w.zoom) as i32);
-        let (x, mx) = place(room.x, room.w, pw, w.mid.0);
-        let (y, my) = place(room.y, room.h, ph, w.mid.1);
-        (w.pic, w.mid) = (Rect::new(x, y, pw, ph), (mx, my));
-        w.area = room.intersect(&w.pic);
-
         cv.fill(all, c.sidebar);
+        self.watch_picture(cv, w, room);
+        self.watch_bar(cv, w, Rect { h: bar, ..all });
+    }
+
+    fn watch_bar(&mut self, cv: &mut Canvas, w: &Watch, all: Rect) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let bar = all.h;
         let name = self.d.user_name(w.screen.user, self.voice.call.as_ref().map_or(0, |c| c.guild));
         let mid = all.y + bar / 2;
         let mut right = all.right() - self.px(8.0);
@@ -736,6 +723,26 @@ impl App {
                     false,
                 );
             }
+            return;
+        }
+        let title = if w.screen.camera { name } else { format!("{name}'s screen") };
+        self.txt(cv, &title, x, mid, right - x, Face::Small, c.muted);
+    }
+
+    fn watch_picture(&mut self, cv: &mut Canvas, w: &mut Watch, room: Rect) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let state = w.screen.state();
+        // As large as fits, and then as much larger as was asked for.
+        let high = tall(room.w, w.of).min(room.h).max(1);
+        let wide = if tall(room.w, w.of) <= room.h { room.w } else { broad(high, w.of).min(room.w) };
+        let (pw, ph) = ((wide as f32 * w.zoom) as i32, (high as f32 * w.zoom) as i32);
+        let (x, mx) = place(room.x, room.w, pw, w.mid.0);
+        let (y, my) = place(room.y, room.h, ph, w.mid.1);
+        (w.pic, w.mid) = (Rect::new(x, y, pw, ph), (mx, my));
+        w.area = room.intersect(&w.pic);
+
+        if w.grid {
             w.area = room;
             self.draw_tiles(cv, w, room);
             return;
@@ -745,9 +752,6 @@ impl App {
             self.tile_fade(cv, w);
             return;
         }
-        let title = if w.screen.camera { name } else { format!("{name}'s screen") };
-        self.txt(cv, &title, x, mid, right - x, Face::Small, c.muted);
-
         if state == State::Playing && cv.visible(&w.area) {
             let old = cv.push_clip(w.area);
             cv.video(w.pic, &w.screen.pic.lock().unwrap());
@@ -779,7 +783,7 @@ impl App {
                 _ => "Waiting for the picture",
             };
             // Not only as wide as the last picture was.
-            let r = Rect { x: all.x, w: all.w, ..w.area };
+            let r = Rect { x: room.x, w: room.w, ..w.area };
             self.centre(cv, s, r.inset(self.px(10.0)), Face::Ui, c.muted);
         }
     }
@@ -908,6 +912,24 @@ impl App {
 }
 
 impl Watch {
+    fn enlarge(&mut self, x: i32, y: i32, k: f32) {
+        let to = (self.zoom * k).clamp(1.0, MOST);
+        // Back to all of it, without a rest that can't be seen.
+        let to = if to < 1.05 { 1.0 } else { to };
+        let k = to / self.zoom;
+        let keep = |p: i32, at: i32, size: i32, room: i32, start: i32| {
+            // What is under the pointer stays there.
+            let part = (p - at) as f32 / size.max(1) as f32;
+            let size = size as f32 * k;
+            (start as f32 + room as f32 / 2.0 - (p as f32 - part * size)) / size
+        };
+        self.mid = (
+            keep(x, self.pic.x, self.pic.w, self.area.w, self.area.x),
+            keep(y, self.pic.y, self.pic.h, self.area.h, self.area.y),
+        );
+        self.zoom = to;
+    }
+
     fn shown(&self) -> &[Arc<Screen>] {
         if self.grid {
             &self.tiles[self.page * 4..self.tiles.len().min(self.page * 4 + 4)]
