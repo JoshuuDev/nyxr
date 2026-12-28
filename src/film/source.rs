@@ -298,7 +298,7 @@ mod tests {
     fn serve(body: Vec<u8>, ranges: bool, hangs: bool) -> (Source, Asked) {
         use std::io::Write;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/film", l.local_addr().unwrap());
+        let host = format!("http://{}", l.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(vec![]));
         let log = seen.clone();
         std::thread::spawn(move || {
@@ -325,7 +325,9 @@ mod tests {
                 let _ = s.write_all(&body[lo..end]);
             }
         });
-        let http = crate::net::fake(String::new()).0.http.clone();
+        let url = format!("{host}/film");
+        // Without HTTPS, media may only come from the server itself.
+        let http = crate::net::fake(host).0.http.clone();
         (Source::fetch(http, url, Arc::default()).unwrap(), seen)
     }
     fn film() -> Vec<u8> {
