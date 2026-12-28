@@ -329,6 +329,18 @@ impl App {
         self.run_command(cmd)
     }
 
+    /// The video window has no editor or chat to send other keys to.
+    pub fn pop_shortcut(&mut self, e: &KeyIn) {
+        match Combo::of(e).and_then(|c| self.cfg.keys.cmd(c)) {
+            Some(Cmd::Mute) => self.hush_self(false),
+            Some(Cmd::Deafen) => self.hush_self(true),
+            Some(Cmd::Quit) => {
+                self.run_command(Cmd::Quit);
+            }
+            _ => {}
+        }
+    }
+
     pub fn run_command(&mut self, cmd: Cmd) -> bool {
         match cmd {
             // Where they mean nothing, the keys are left to whatever has the focus.

@@ -2,6 +2,7 @@
 //! is room for. How it gets here is in voice/.
 
 mod people;
+mod popout;
 
 use crate::app::{Act, App, Hit};
 use crate::canvas::{with_alpha, Canvas, Rect};
@@ -31,6 +32,7 @@ pub struct Watch {
     pub changed: Option<Instant>,
     /// It has the whole window.
     full: bool,
+    pop: Option<Box<popout::Pop>>,
     /// Where it is drawn, and how large the picture was that this was made for.
     area: Rect,
     of: (usize, usize),
@@ -130,7 +132,9 @@ impl App {
     }
 
     fn open_video(&mut self, screen: Arc<Screen>, tiles: Vec<Arc<Screen>>, grid: bool, everyone: bool) {
+        let mut pop = None;
         if let Some(old) = self.watch.take() {
+            pop = old.pop;
             for (tile, _) in old.visible {
                 tile.hide();
             }
@@ -146,6 +150,7 @@ impl App {
             cells: Default::default(),
             changed: None,
             full: false,
+            pop,
             area: Rect::default(),
             of: (0, 0),
             zoom: 1.0,
@@ -231,7 +236,9 @@ impl App {
         let moves = self.moves();
         if let Some(w) = &mut self.watch {
             (w.zoom, w.mid, w.grip, w.pressed) = (1., (0.5, 0.5), None, None);
-            if moves && w.tiles.iter().any(|t| t.camera) {
+            if let Some(p) = &mut w.pop {
+                p.reset();
+            } else if moves && w.tiles.iter().any(|t| t.camera) {
                 w.changed = Some(Instant::now());
                 self.move_on();
             }
@@ -268,7 +275,9 @@ impl App {
     /// Ends it when the screen is no longer shared, or we are no longer there.
     pub fn check_watch(&mut self) {
         let Some(w) = &self.watch else { return };
-        if !w.grid && !w.tiles.iter().any(|t| t.camera) {
+        // An individual share in its own window ends with the share, even
+        // when there are still cameras to go back to in the call.
+        if !w.grid && !w.screen.camera && (w.pop.is_some() || !w.tiles.iter().any(|t| t.camera)) {
             if self
                 .d
                 .voices
@@ -296,7 +305,7 @@ impl App {
 
     /// Larger or smaller. Says whether there was anything to change.
     pub fn watch_size(&mut self, full: bool) -> bool {
-        let Some(w) = self.watch.as_mut().filter(|w| w.full != full) else { return false };
+        let Some(w) = self.watch.as_mut().filter(|w| w.pop.is_none() && w.full != full) else { return false };
         (w.full, w.zoom, w.grip) = (full, 1.0, None);
         self.all();
         true
@@ -307,7 +316,7 @@ impl App {
         self.popup = None;
         let (size, pad) = (self.size, self.px(16.0));
         let (wide, top) = (self.px(440.0).min(size.0 - 2 * pad), self.px(64.0));
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = self.watch.as_mut().filter(|w| w.pop.is_none()) {
             (w.full, w.zoom) = (false, 1.0);
             self.floats = on.then_some(Float { x: size.0 - wide - pad, y: top, w: wide });
         }
@@ -322,7 +331,7 @@ impl App {
     }
 
     fn watch_floats(&self) -> bool {
-        self.floats.is_some() && self.watch.as_ref().is_some_and(|w| !w.full)
+        self.floats.is_some() && self.watch.as_ref().is_some_and(|w| w.pop.is_none() && !w.full)
     }
 
     // ---- the mouse ----
@@ -330,7 +339,7 @@ impl App {
     /// Where the pointer is on it: sides that can be pulled, the picture, the bar.
     fn watch_at(&self) -> Option<Hold> {
         let (x, y) = self.mouse;
-        let w = self.watch.as_ref().filter(|_| self.popup.is_none())?;
+        let w = self.watch.as_ref().filter(|w| w.pop.is_none() && self.popup.is_none())?;
         let near = |a: i32, b: i32| (a - b).abs() <= self.px(5.0);
         let r = w.all;
         if self.watch_floats() {
@@ -482,7 +491,7 @@ impl App {
     /// Enlarges the picture around the pointer. Says whether it was there.
     pub fn watch_wheel(&mut self, dy: f32) -> bool {
         let ((x, y), k) = (self.mouse, 1.25f32.powf(dy / (60.0 * self.scale)));
-        let Some(w) = self.watch.as_mut().filter(|w| w.area.contains(x, y)) else { return false };
+        let Some(w) = self.watch.as_mut().filter(|w| w.pop.is_none() && w.area.contains(x, y)) else { return false };
         if w.grid || w.screen.portrait {
             return true;
         }
@@ -499,7 +508,11 @@ impl App {
 
     /// There is another picture, or something else about it changed.
     pub fn watch_news(&mut self) {
-        let Some(w) = &self.watch else { return };
+        let Some(w) = &mut self.watch else { return };
+        if let Some(p) = &mut w.pop {
+            p.dirty = true;
+            return;
+        }
         if w.grid {
             // A new frame should cost only its own tile.
             for (s, r) in w.shown().iter().zip(&w.cells) {
@@ -543,6 +556,7 @@ impl App {
             } else {
                 ("Let it float".into(), Act::WatchFloat(true))
             },
+            ("Open in its own window".into(), Act::WatchPop(true)),
             ("Stop watching".into(), Act::StopWatching),
         ];
         if let Some(screen) = w.shown().iter().find(|s| !s.camera) {
@@ -565,6 +579,11 @@ impl App {
     pub fn watch_view(&mut self, cv: &mut Canvas, room: Rect) -> i32 {
         let floats = self.watch_floats();
         let Some(mut w) = self.watch.take() else { return 0 };
+        if w.pop.is_some() {
+            let height = self.away_bar(cv, room, &w);
+            self.watch = Some(w);
+            return height;
+        }
         w.dock = if w.full { w.dock } else { room };
         if floats {
             self.watch = Some(w);
@@ -585,7 +604,7 @@ impl App {
 
     /// What a floating screen will cover, so that nothing lights up below it.
     pub fn watch_covers(&mut self) {
-        if let Some(w) = &mut self.watch {
+        if let Some(w) = self.watch.as_mut().filter(|w| w.pop.is_none()) {
             w.painted = false;
         }
         self.cover = Rect::default();
@@ -641,40 +660,49 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let bar = all.h;
-        let name = self.d.user_name(w.screen.user, self.voice.call.as_ref().map_or(0, |c| c.guild));
         let mid = all.y + bar / 2;
         let mut right = all.right() - self.px(8.0);
         // The bar and the picture can be dragged; the buttons lie on top.
         self.hits.push(Hit { r: Rect { h: bar, ..all }, act: Act::Row, alt: Some(Act::WatchMenu) });
-        if !w.grid {
+        if !w.grid && w.pop.is_none() {
             self.hits.push(Hit { r: w.area, act: Act::WatchFull(!w.full), alt: Some(Act::WatchMenu) });
         }
+        let full = w.pop.as_ref().map_or(w.full, |p| p.full);
         let mut signs = vec![
             (Sign::Stop, Act::StopWatching),
-            (if w.full { Sign::Smaller } else { Sign::Larger }, Act::WatchFull(!w.full)),
+            (if full { Sign::Smaller } else { Sign::Larger }, Act::WatchFull(!full)),
+            (if w.pop.is_some() { Sign::BringBack } else { Sign::PopOut }, Act::WatchPop(w.pop.is_none())),
         ];
-        if !w.full {
+        if !w.full && w.pop.is_none() {
             let up = self.floats.is_some();
             signs.push((if up { Sign::Dock } else { Sign::Float }, Act::WatchFloat(!up)));
         }
         if !w.grid && w.tiles.iter().any(|t| t.camera) {
             signs.push(self.grid_act(w.everyone));
         }
+        let x = all.x + self.px(EDGE);
+        let left = x + if w.grid && w.tiles.len() > 4 { self.px(88.) } else { 0 };
+        let audio = w.shown().iter().find(|s| !s.camera);
+        let reserve = if audio.is_some() { self.px(48.) + self.tw("200%", Face::Small) } else { 0 };
+        let compact =
+            !self.cfg.icons && signs.iter().map(|(s, _)| self.sign_w(*s)).sum::<i32>() + reserve > right - left;
         for (s, act) in signs {
-            let sw = self.sign_w(s);
+            let sw = if compact { self.px(30.) } else { self.sign_w(s) };
             right -= sw;
             let r = Rect::new(right, mid - self.px(13.0), sw, self.px(26.0));
             let col = if self.hot(&r) { c.bright } else { c.muted };
-            self.sign(cv, s, r, Face::Small, col);
+            if compact {
+                self.drawing(cv, s, r, self.px(18.), col);
+            } else {
+                self.sign(cv, s, r, Face::Small, col);
+            }
             self.on(r, act);
         }
-        let x = all.x + self.px(EDGE);
-        let left = x + if w.grid && w.tiles.len() > 4 { self.px(88.) } else { 0 };
-        if let Some(screen) = w.shown().iter().find(|s| !s.camera) {
+        if let Some(screen) = audio {
             let u = screen.user | SCREEN;
             let v = self.volume(u);
             let sign = if v == 0 { Sign::UnmuteStream } else { Sign::MuteStream };
-            let sw = self.sign_w(sign);
+            let sw = if compact { self.px(30.) } else { self.sign_w(sign) };
             let pad = self.px(12.);
             let long = self.tw("Volume 200%", Face::Small) + pad;
             let (label, width) = if right - left >= sw + long + self.px(88.) {
@@ -698,11 +726,15 @@ impl App {
                 } else {
                     c.muted
                 };
-                self.sign(cv, sign, r, Face::Small, col);
+                if compact {
+                    self.drawing(cv, sign, r, self.px(18.), col);
+                } else {
+                    self.sign(cv, sign, r, Face::Small, col);
+                }
                 self.on(r, Act::LocalMute(u));
             }
         }
-        if w.zoom > 1.0 {
+        if w.zoom > 1.0 && right - left >= self.px(62.) {
             let s = format!("{}%", (w.zoom * 100.0).round() as i32);
             let sw = self.tw(&s, Face::Small) + self.px(16.0);
             right -= sw;
@@ -725,7 +757,7 @@ impl App {
             }
             return;
         }
-        let title = if w.screen.camera { name } else { format!("{name}'s screen") };
+        let title = self.video_name(w);
         self.txt(cv, &title, x, mid, right - x, Face::Small, c.muted);
     }
 
@@ -742,13 +774,27 @@ impl App {
         (w.pic, w.mid) = (Rect::new(x, y, pw, ph), (mx, my));
         w.area = room.intersect(&w.pic);
 
+        if w.pop.is_some() {
+            // The scaler overwrites every pixel in the picture. Only clear
+            // the letterbox on the usual path, especially at full screen.
+            let bg = 0xff08080a;
+            if w.grid || w.screen.portrait || state != State::Playing {
+                cv.fill(room, bg);
+            } else {
+                let r = w.area;
+                cv.fill(Rect { h: r.y - room.y, ..room }, bg);
+                cv.fill(Rect { y: r.bottom(), h: room.bottom() - r.bottom(), ..room }, bg);
+                cv.fill(Rect { x: room.x, w: r.x - room.x, ..r }, bg);
+                cv.fill(Rect { x: r.right(), w: room.right() - r.right(), ..r }, bg);
+            }
+        }
         if w.grid {
             w.area = room;
             self.draw_tiles(cv, w, room);
             return;
         }
         if w.screen.portrait {
-            self.person_tile(cv, room, &w.screen);
+            self.person_tile(cv, room, &w.screen, w.pop.is_some());
             self.tile_fade(cv, w);
             return;
         }
@@ -763,8 +809,8 @@ impl App {
                 }
             }
         }
-        if w.everyone && w.screen.camera {
-            self.person_tile(cv, room, &w.screen);
+        if w.everyone && w.screen.camera && w.pop.is_none() {
+            self.person_tile(cv, room, &w.screen, w.pop.is_some());
         }
         if state != State::Playing {
             #[cfg(windows)]
@@ -784,7 +830,8 @@ impl App {
             };
             // Not only as wide as the last picture was.
             let r = Rect { x: room.x, w: room.w, ..w.area };
-            self.centre(cv, s, r.inset(self.px(10.0)), Face::Ui, c.muted);
+            let col = if w.pop.is_some() && !t.dark() { 0xffdddddd } else { c.muted };
+            self.centre(cv, s, r.inset(self.px(10.0)), Face::Ui, col);
         }
     }
     fn tile_fade(&self, cv: &mut Canvas, w: &Watch) {
@@ -798,17 +845,23 @@ impl App {
     /// damage clip alone says nothing about which pictures are visible.
     pub fn request_video(&mut self) {
         let Some(w) = &mut self.watch else { return };
-        let window = Rect::new(0, 0, self.size.0, self.size.1);
-        let covered = if self.popup.is_some() { self.motion.panel } else { Rect::default() };
+        let separate = w.pop.is_some();
+        let hidden = w.pop.as_ref().map_or(self.voice.hidden, |p| p.hidden);
+        // Keep the current subscription through a move between windows.
+        if separate && !hidden && !w.painted {
+            return;
+        }
+        let window = if separate { w.all } else { Rect::new(0, 0, self.size.0, self.size.1) };
+        let covered = if !separate && self.popup.is_some() { self.motion.panel } else { Rect::default() };
         let visible = || {
             w.shown().iter().enumerate().filter_map(|(i, t)| {
                 let area = if w.grid { w.cells[i] } else { w.area };
                 let r = area.intersect(&window);
-                if t.portrait || self.voice.hidden || !w.painted || r.empty() || r.intersect(&covered) == r {
+                if t.portrait || hidden || !w.painted || r.empty() || r.intersect(&covered) == r {
                     return None;
                 }
                 let size = if w.grid { area } else { w.pic };
-                let quality = if !t.camera {
+                let quality = if !separate && !t.camera {
                     2
                 } else if size.w <= 360 || size.h <= 200 {
                     0
@@ -865,7 +918,7 @@ impl App {
                 continue;
             }
             if s.portrait {
-                self.person_tile(cv, r, s);
+                self.person_tile(cv, r, s, w.pop.is_some());
                 continue;
             }
             let name = self.d.user_name(s.user, self.voice.call.as_ref().map_or(0, |c| c.guild));
@@ -893,7 +946,7 @@ impl App {
                 }
             }
             if w.everyone && s.camera {
-                self.person_tile(cv, r, s);
+                self.person_tile(cv, r, s, w.pop.is_some());
                 continue;
             }
             let h = self.px(24.);

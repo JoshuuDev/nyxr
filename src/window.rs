@@ -2,6 +2,7 @@
 //! the screen. It sleeps until something happens.
 
 mod placement;
+mod popout;
 
 use crate::app::{App, Config, KeyIn, Sz, K};
 use crate::attach::Drag;
@@ -54,6 +55,7 @@ struct Win {
     replies: Vec<(crate::notify::Notice, String)>,
     link: String,
     win: Option<(Rc<Window>, Surface)>,
+    pop: Option<popout::VideoWindow>,
     #[cfg(target_os = "macos")]
     menu: Option<crate::os::mac_menu::Menu>,
     mods: ModifiersState,
@@ -111,6 +113,7 @@ pub fn run(link: String, login: bool) {
         replies: vec![],
         link,
         win: None,
+        pop: None,
         #[cfg(target_os = "macos")]
         menu: None,
         mods: ModifiersState::empty(),
@@ -243,6 +246,7 @@ impl Win {
         if self.app.quit {
             return el.exit();
         }
+        self.settle_pop(el);
         let (t, count) = self.app.title();
         let voice = &self.app.voice;
         let state = self.app.cfg.tray.then(|| State {
@@ -345,6 +349,7 @@ impl ApplicationHandler<Ev> for Win {
     fn exiting(&mut self, _: &ActiveEventLoop) {
         #[cfg(windows)]
         crate::updates::exiting();
+        self.pop = None;
         self.app.save_drafts();
         if let Some((win, _)) = &self.win {
             let _ = self.placement.save(win);
@@ -425,6 +430,10 @@ impl ApplicationHandler<Ev> for Win {
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, e: WindowEvent) {
+        if let Some(video) = self.pop.as_mut().filter(|v| v.id() == id) {
+            video.event(&mut self.app, e);
+            return;
+        }
         if self.hidden || self.win.as_ref().is_none_or(|(w, _)| w.id() != id) {
             return;
         }

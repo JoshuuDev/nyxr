@@ -380,6 +380,7 @@ pub enum Act {
     WatchFull(bool),
     /// Whether the screen floats over the chat.
     WatchFloat(bool),
+    WatchPop(bool),
     /// Shows all of the screen again.
     WatchFit,
     WatchMenu,
@@ -1560,6 +1561,7 @@ impl App {
 
     /// Rebuilds everything that depends on fonts, colours or scale.
     pub(crate) fn restyle(&mut self) {
+        self.pop_redraw();
         self.lay.clear();
         self.fonts.trim();
         let th = self.theme.clone();
@@ -3223,7 +3225,11 @@ impl App {
             Ev::Misplaced(old, e) => self.misplaced(old, e),
             Ev::Preview { id, got, large } => self.previewed(id, got, large),
             #[cfg(target_os = "macos")]
-            Ev::MacEdit(key) => self.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false }),
+            Ev::MacEdit(key) => {
+                if self.focused {
+                    self.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
+                }
+            }
             Ev::Tray(command) => {
                 use crate::os::tray::Command;
                 match command {
@@ -3844,6 +3850,7 @@ impl App {
             Act::StopWatching => self.stop_watching(),
             Act::WatchFull(on) => drop(self.watch_size(on)),
             Act::WatchFloat(on) => self.watch_float(on),
+            Act::WatchPop(on) => self.watch_pop(on),
             Act::WatchFit => self.watch_fit(),
             Act::WatchVolume => self.watch_volume(),
             Act::LocalMute(u) => self.local_mute(u),
@@ -5698,6 +5705,7 @@ impl App {
             self.motion.at.filter(|_| !self.motion.paced),
             self.toast_wake(),
             self.voice_wake(),
+            self.pop_deadline(),
             self.player.as_ref().map(|p| p.wake),
             self.recorder.as_ref().and_then(|r| r.wake),
             self.poll_wake(),
@@ -5743,6 +5751,7 @@ impl App {
         self.count_people(now);
         self.mod_tick(now);
         self.voice_tick(now);
+        self.pop_tick(now);
         self.audio_tick(now);
         self.record_tick(now);
         if self.toast_wake().is_some_and(|t| t <= now) {

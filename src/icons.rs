@@ -51,6 +51,8 @@ pub enum Sign {
     Larger,
     Smaller,
     Float,
+    PopOut,
+    BringBack,
     Dock,
     Stop,
     CallSound,
@@ -275,6 +277,16 @@ const SPEAKER: &[S] = &[
 const END_SHARE: &[S] =
     &[Line(MONITOR), Line(FOOT), Full(&[(9., 7.5), (15., 7.5), (15., 13.5), (9., 13.5), (9., 7.5)])];
 const CROSS: &[S] = &[Line(&[(5.5, 5.5), (18.5, 18.5)]), Line(&[(18.5, 5.5), (5.5, 18.5)])];
+const POP_OUT: &[S] = &[
+    Line(&[(10., 5.), (4., 5.), (4., 20.), (19., 20.), (19., 14.)]),
+    Line(&[(10., 14.), (20., 4.)]),
+    Line(&[(13., 4.), (20., 4.), (20., 11.)]),
+];
+const BRING_BACK: &[S] = &[
+    Line(&[(10., 5.), (4., 5.), (4., 20.), (19., 20.), (19., 14.)]),
+    Line(&[(10., 14.), (20., 4.)]),
+    Line(&[(10., 7.), (10., 14.), (17., 14.)]),
+];
 const FLOAT: &[S] = &[
     Line(&[(20.5, 10.5), (20.5, 5.0), (3.5, 5.0), (3.5, 19.0), (9.5, 19.0)]),
     Line(&[(12.5, 13.5), (20.5, 13.5), (20.5, 19.0), (12.5, 19.0), (12.5, 13.5)]),
@@ -540,6 +552,8 @@ impl Sign {
             Sign::Ring => ("ring", "Ring or stop ringing people", None, BELL),
             Sign::Larger => ("full", "Fill the window", None, OUTWARD),
             Sign::Smaller => ("small", "Smaller", None, INWARD),
+            Sign::PopOut => ("pop out", "Pop out", None, POP_OUT),
+            Sign::BringBack => ("bring back", "Bring back", None, BRING_BACK),
             Sign::Float => ("float", "Let it float", None, FLOAT),
             Sign::Dock => ("dock", "Put it above the chat", None, DOCK),
             Sign::Camera => ("cam", "Turn on camera", None, CAMERA),
@@ -921,7 +935,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 79] = [
+    const ALL: [Sign; 81] = [
         Sign::Notes,
         Sign::Explore,
         Sign::Folder,
@@ -960,6 +974,8 @@ mod tests {
         Sign::Larger,
         Sign::Smaller,
         Sign::Float,
+        Sign::PopOut,
+        Sign::BringBack,
         Sign::Dock,
         Sign::Stop,
         Sign::CallSound,

@@ -27,13 +27,17 @@ impl App {
     }
 
     pub fn speakers_changed(&mut self) {
-        if let Some(w) = self.watch.as_ref().filter(|w| w.everyone) {
-            self.dirty = self.dirty.union(&w.all);
+        if let Some(w) = self.watch.as_mut().filter(|w| w.everyone) {
+            if let Some(p) = &mut w.pop {
+                p.dirty = true;
+            } else {
+                self.dirty = self.dirty.union(&w.all);
+            }
         }
     }
 
     /// The caller's picture or live camera, with the same marks as in the sidebar.
-    pub(super) fn person_tile(&mut self, cv: &mut Canvas, r: Rect, s: &Screen) {
+    pub(super) fn person_tile(&mut self, cv: &mut Canvas, r: Rect, s: &Screen, separate: bool) {
         let Some(call) = &self.voice.call else { return };
         let guild = call.guild;
         let me = s.user == self.d.me.id;
@@ -71,7 +75,12 @@ impl App {
                 } else {
                     self.d.users.get(&s.user).cloned().unwrap_or(User { id: s.user, ..Default::default() })
                 };
-                self.avatar(cv, a, &user, guild);
+                if separate {
+                    // Avatar downloads and animations belong to the chat's damage map.
+                    self.icon(cv, a, None, user.display(), user.id, a.w * self.round() / 100);
+                } else {
+                    self.avatar(cv, a, &user, guild);
+                }
             }
         } else if talks {
             cv.outline(r, rad, self.px(3.), c.accent);

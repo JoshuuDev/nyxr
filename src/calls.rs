@@ -589,6 +589,7 @@ impl App {
             self.cue(cue);
         }
         self.tell_voice();
+        self.pop_redraw();
         self.all();
     }
 
@@ -1028,6 +1029,7 @@ impl App {
             s.volume(u, self.volume(u) as f32 / 100.0);
         }
         self.cfg.save();
+        self.pop_redraw();
         self.all();
     }
 
@@ -1048,6 +1050,10 @@ impl App {
             }
             return;
         }
+        self.volume_at(u, line, x);
+    }
+
+    pub(crate) fn volume_at(&mut self, u: Id, line: Rect, x: i32) {
         self.set_volume(u, percent(x - line.x, line.w, most(u)));
     }
     /// A key moves a slider one step.
@@ -1095,6 +1101,7 @@ impl App {
                 }
             }
         }
+        self.pop_redraw();
         self.all();
     }
     /// The row in a menu that sets how loud someone is.
