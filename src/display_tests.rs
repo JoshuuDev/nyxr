@@ -118,7 +118,7 @@ fn the_interface_font_survives_theme_changes_and_can_be_reset() {
     d.a.act(Act::ChooseFont);
     let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!("font list") };
     let Some(name) = first_font(items) else {
-        assert_eq!(d.a.fonts.families().filter(|n| *n != crate::text::EMOJI_FONT).count(), 0);
+        assert_eq!(d.a.fonts.families(false).filter(|n| *n != crate::text::EMOJI_FONT).count(), 0);
         return;
     };
     d.a.act(Act::Font(name.clone()));
@@ -128,7 +128,7 @@ fn the_interface_font_survives_theme_changes_and_can_be_reset() {
     assert_eq!(d.a.theme.fonts.ui, name);
     let mut t = toml::Table::new();
     d.a.cfg.display.save(&mut t);
-    assert_eq!(crate::view::display::Display::load(&t).font, name);
+    assert_eq!(crate::view::display::Display::load(&t).fonts[0], name);
     d.a.act(Act::Font(String::new()));
     let fonts = crate::theme::load("page").unwrap().fonts;
     assert_eq!(d.a.theme.fonts.ui, d.a.fonts.pick(&fonts.ui));

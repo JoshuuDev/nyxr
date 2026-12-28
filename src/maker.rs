@@ -250,17 +250,22 @@ fn hidden(c: char) -> bool {
 impl App {
     /// A theme with its fonts replaced by those that are installed.
     pub fn dress(&self, mut t: Theme) -> Theme {
+        use crate::view::display::Font;
         t.fonts = self.fitting(&t.fonts);
+        let f = &mut t.fonts;
+        for (kind, out) in [(Font::Interface, &mut f.ui), (Font::Names, &mut f.names), (Font::Code, &mut f.code)] {
+            let name = &self.cfg.display.fonts[kind as usize];
+            if !name.is_empty() && self.fonts.families(kind == Font::Code).any(|s| s == name) {
+                out.clone_from(name);
+            }
+        }
         t.saturate(self.cfg.display.saturation);
         t
     }
 
     fn fitting(&self, f: &Fonts) -> Fonts {
         let pick = |s: &str| self.fonts.pick(s);
-        let font = &self.cfg.display.font;
-        let ui =
-            if !font.is_empty() && self.fonts.families().any(|name| name == font) { font.clone() } else { pick(&f.ui) };
-        Fonts { ui, names: pick(&f.names), code: pick(&f.code), ..f.clone() }
+        Fonts { ui: pick(&f.ui), names: pick(&f.names), code: pick(&f.code), ..f.clone() }
     }
 
     fn maker(&mut self) -> Option<&mut Maker> {

@@ -780,8 +780,9 @@ impl Fonts {
     }
 
     /// Family names from the original database, without the fallback aliases we add.
-    pub fn families(&self) -> impl Iterator<Item = &str> {
-        self.pristine.faces().filter_map(|f| f.families.first().map(|(name, _)| name.as_str()))
+    pub fn families(&self, mono: bool) -> impl Iterator<Item = &str> {
+        self.pristine.faces().filter(move |f| !mono || f.monospaced)
+            .filter_map(|f| f.families.first().map(|(name, _)| name.as_str()))
     }
 
     /// The first installed font of a list such as "Inter, Noto Sans". Without

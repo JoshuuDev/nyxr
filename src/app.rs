@@ -4173,7 +4173,7 @@ impl App {
             Act::Theme(n) => self.preview_theme(&n),
             Act::ChooseFont => self.choose_font(),
             Act::Font(name) => {
-                self.cfg.display.font = name;
+                self.cfg.display.fonts[0] = name;
                 let theme = self.cfg.theme.clone();
                 self.set_theme(&theme);
             }
