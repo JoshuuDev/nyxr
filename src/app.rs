@@ -568,6 +568,8 @@ pub struct People {
     pub scroll: f32,
     /// The first rows of the blocks of 100 the server keeps up to date.
     asked: Vec<usize>,
+    /// Everyone in a thread, which the server doesn't sort into groups.
+    all: Vec<(Id, Mark, String)>,
 }
 
 #[derive(Default)]
@@ -2312,7 +2314,16 @@ impl App {
             if let Some(p) = self.people.take().filter(|p| p.guild == guild) {
                 self.unfollow_people(&p);
             }
-            let new = People { guild, chan, thread: true, rows: HashMap::new(), total: 0, scroll: 0.0, asked: vec![] };
+            let new = People {
+                guild,
+                chan,
+                thread: true,
+                rows: HashMap::new(),
+                total: 0,
+                scroll: 0.0,
+                asked: vec![],
+                all: vec![],
+            };
             self.people = Some(new);
             return self.subscribe_people(guild, "thread_member_lists", json!([chan.to_string()]));
         }
@@ -2331,7 +2342,16 @@ impl App {
                 let left = old.take().filter(|p| p.guild == guild);
                 want = vec![0];
                 let rows = HashMap::new();
-                *old = Some(People { guild, chan, thread: false, rows, total: 0, scroll: 0.0, asked: want.clone() });
+                *old = Some(People {
+                    guild,
+                    chan,
+                    thread: false,
+                    rows,
+                    total: 0,
+                    scroll: 0.0,
+                    asked: want.clone(),
+                    all: vec![],
+                });
                 match left {
                     Some(p) if p.thread => self.unfollow_people(&p),
                     Some(p) => drop(lists.insert(p.chan.to_string(), json!([]))),
@@ -2353,41 +2373,55 @@ impl App {
         self.subscribe_people(p.guild, "member_list_channels", lists.into());
     }
 
-    /// Everyone in the open thread, those who are here first.
+    /// Everyone in the open thread.
     fn thread_people(&mut self, t: ThreadPeople) {
-        let Some(p) = self.people.as_mut().filter(|p| p.chan == t.thread_id) else { return };
+        let Some(p) = self.people.as_mut().filter(|p| p.thread && p.chan == t.thread_id) else { return };
         let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == p.guild) else { return };
-        let (mut here, mut away) = (Vec::new(), Vec::new());
         let mut met = false;
+        p.all.clear();
         for m in t.members {
             let pr = m.presence.unwrap_or_default();
             if let Some(x) = m.member.filter(|x| x.user.id != 0) {
                 self.d.users.insert(m.user_id, x.user.clone());
                 met |= g.meet(m.user_id, x);
             }
-            let mark = Mark::from(&pr);
-            let on = mark != Mark::Away;
-            let row = (m.user_id, mark, pr.custom_status.map(|c| c.text).unwrap_or_default());
-            if on { &mut here } else { &mut away }.push(row);
+            p.all.push((m.user_id, Mark::from(&pr), pr.custom_status.map(|c| c.text).unwrap_or_default()));
         }
-        let guild = p.guild;
-        let mut rows = Vec::new();
-        for (name, mut v) in [("Online", here), ("Offline", away)] {
-            if v.is_empty() {
-                continue;
-            }
-            v.sort_by_key(|r| self.d.user_name(r.0, guild).to_lowercase());
-            rows.push(MemberRow::Group(name.into(), v.len() as u32, 0));
-            rows.extend(v.into_iter().map(|(u, m, s)| MemberRow::Person(u, Some(m), s)));
-        }
-        if let Some(p) = &mut self.people {
-            p.total = rows.len();
-            p.rows = rows.into_iter().enumerate().collect();
-        }
+        self.group_thread();
         if met {
             self.lay.clear();
             self.all();
         }
+    }
+
+    /// Sorts the people of the open thread like the server does those of a channel: by
+    /// their highest role that is shown apart, then others who are here, then who isn't.
+    fn group_thread(&mut self) {
+        let Some(p) = self.people.as_mut().filter(|p| p.thread) else { return };
+        let Some(g) = self.d.guild(p.guild) else { return };
+        let group = |u: Id, m: Mark| {
+            if m == Mark::Away {
+                return (2, 0, 0);
+            }
+            let roles = g.members.get(&u).into_iter().flat_map(|m| &m.roles);
+            let shown = roles.filter_map(|r| g.roles.get(r)).filter(|r| r.hoist && r.id != g.id);
+            shown.map(|r| (0, -i64::from(r.position), r.id)).min().unwrap_or((1, 0, 0))
+        };
+        let mut all: Vec<_> = p.all.iter().map(|x| (group(x.0, x.1), x)).collect();
+        all.sort_by_cached_key(|(at, x)| (*at, self.d.user_name(x.0, g.id).to_lowercase(), x.0));
+        let mut rows = Vec::new();
+        for v in all.chunk_by(|a, b| a.0 == b.0) {
+            let name = match v[0].0 {
+                (0, _, role) => g.roles.get(&role).map(|r| r.name.clone()).unwrap_or_default(),
+                (1, ..) => "Online".into(),
+                _ => "Offline".into(),
+            };
+            let role = if v[0].0 .0 == 0 { v[0].0 .2 } else { 0 };
+            rows.push(MemberRow::Group(name, v.len() as u32, role));
+            rows.extend(v.iter().map(|(_, (u, m, s))| MemberRow::Person(*u, Some(*m), s.clone())));
+        }
+        p.total = rows.len();
+        p.rows = rows.into_iter().enumerate().collect();
         self.dirty = self.dirty.union(&self.area_right);
     }
 
@@ -2605,6 +2639,7 @@ impl App {
         }
         if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
             if g.meet(m.user.id, m) {
+                self.group_thread();
                 self.lay.clear();
                 self.all();
             }
@@ -2622,8 +2657,11 @@ impl App {
         if let (Some(mb), 0) = (&m.member, m.webhook_id) {
             if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == m.guild_id) {
                 let known = g.members.contains_key(&m.author.id);
-                if g.meet(m.author.id, mb.clone()) && known {
-                    self.lay.clear();
+                if g.meet(m.author.id, mb.clone()) {
+                    self.group_thread();
+                    if known {
+                        self.lay.clear();
+                    }
                 }
             }
         }
@@ -3019,6 +3057,7 @@ impl App {
             Ev::RoleUp { guild, role } => {
                 if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
                     g.roles.insert(role.id, role);
+                    self.group_thread();
                     self.lay.clear();
                     self.all();
                 }
@@ -3033,6 +3072,7 @@ impl App {
                         c.permission_overwrites.retain(|o| o.id != role);
                     }
                     self.role_gone(guild, role);
+                    self.group_thread();
                     self.lay.clear();
                     self.all();
                 }
@@ -3064,6 +3104,7 @@ impl App {
                     if !new {
                         return;
                     }
+                    self.group_thread();
                     if guild == self.guild_of(self.chan) || self.popup.is_some() {
                         self.lay.clear();
                         // Not when a line was chosen: it would move away.
