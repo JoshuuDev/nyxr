@@ -33,6 +33,8 @@
 - Videos whose sound is stored far from the pictures no longer play in slow motion. nyxr
   keeps both places of the file loaded, instead of asking the server again at each step
   from one to the other.
+- Video and sound no longer stutter when some pictures take long to decode. A few are decoded
+  ahead now, and each is shown when it is due, not when the speakers take the next sound.
 
 **Finding out what is wrong**
 
