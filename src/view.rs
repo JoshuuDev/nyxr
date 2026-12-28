@@ -1177,7 +1177,7 @@ impl App {
                 rh
             }
         };
-        let mut reveal = std::mem::take(&mut self.reveal_channel);
+        let mut reveal = (!flux || list.h >= rh) && std::mem::take(&mut self.reveal_channel);
         if reveal && notes == Some(self.chan) {
             self.side_scroll = 0.;
         }
@@ -1204,7 +1204,14 @@ impl App {
             // Clip the same still as the list moves, keeping the title in place.
             let old = cv.push_clip(Rect { h: hh + (extra - self.side_scroll as i32).max(0), ..r });
             self.pic(cv, r, req, 0);
-            cv.fill(Rect { h: hh, ..r }, 0xa800_0000);
+            // Keep white letters legible even on snow. Fade below both lines of type.
+            let shade = hh + self.px(42.);
+            let seen = r.intersect(&cv.clip);
+            for y in seen.y..seen.bottom().min(shade) {
+                let fade = ((y - hh + self.px(8.)) as f32 / self.px(50.).max(1) as f32).max(0.);
+                let alpha = (194. - 38. * (y as f32 / hh.max(1) as f32).min(1.)) * (1. - fade).powi(2);
+                cv.fill(Rect { y, h: 1, ..seen }, with_alpha(0, alpha as u8));
+            }
             cv.clip = old;
             title_col = 0xffff_ffff;
             count_col = 0xffee_eeee;
@@ -3323,16 +3330,9 @@ impl App {
                 && name_w > self.px(72.) + icon_size + gap
             {
                 self.d.guild(guild).and_then(|g| g.icon_role(m.author.id)).and_then(|role| {
-                    if let Some(hash) = role.icon.as_deref().filter(|s| !s.is_empty()) {
-                        let size = icon_size.clamp(16, 512);
-                        let url = format!(
-                            "{}/role-icons/{}/{hash}.webp?size={size}&animated=false",
-                            self.net.http.media, role.id
-                        );
-                        Some(Pk::Pic(ImgReq { url, w: icon_size as u32, h: icon_size as u32, animate: false }, 0))
-                    } else {
-                        role.unicode_emoji.as_deref().map(|s| Pk::Centre(s.into(), Face::Msg, c.text))
-                    }
+                    self.role_picture(role, icon_size)
+                        .map(|req| Pk::Pic(req, 0))
+                        .or_else(|| role.unicode_emoji.as_deref().map(|s| Pk::Centre(s.into(), Face::Msg, c.text)))
                 })
             } else {
                 None
@@ -3692,6 +3692,13 @@ impl App {
         chan.guild_id != 0 && !chan.is_thread() && !self.d.can_in(chan.id, crate::admin::PEOPLE)
     }
 
+    fn role_picture(&self, role: &Role, side: i32) -> Option<ImgReq> {
+        let hash = role.icon.as_deref().filter(|s| !s.is_empty())?;
+        let size = side.clamp(16, 512);
+        let url = format!("{}/role-icons/{}/{hash}.webp?size={size}&animated=false", self.net.http.media, role.id);
+        Some(ImgReq { url, w: side as u32, h: side as u32, animate: false })
+    }
+
     fn people_view(&mut self, cv: &mut Canvas, area: Rect) {
         let t = self.theme.clone();
         let c = &t.colors;
@@ -3749,9 +3756,27 @@ impl App {
             let r = Rect::new(area.x + pad, y, area.w - 2 * pad, rh - if flux { self.px(2.) } else { 0 });
             let x = r.x + pad;
             match row {
-                MemberRow::Group(name, n) => {
-                    let s = if flux { format!("{name} — {n}") } else { format!("{name} {n}") };
-                    self.txt(cv, &s, x, r.bottom() - self.px(12.0), r.w - 2 * pad, Face::Small, c.muted);
+                MemberRow::Group(name, n, role) => {
+                    let cy = r.bottom() - self.px(12.);
+                    let mut x = x;
+                    let group = self.d.guild(guild).and_then(|g| g.roles.get(&role)).filter(|_| flux && role != 0);
+                    let s = if flux {
+                        format!("{} — {n}", group.map_or(&name, |r| &r.name))
+                    } else {
+                        format!("{name} {n}")
+                    };
+                    if let Some(role) = group.filter(|_| cv.visible(&r)) {
+                        let d = self.px(16.);
+                        let icon = Rect::new(x, cy - d / 2, d, d);
+                        if let Some(req) = self.role_picture(role, d) {
+                            self.pic(cv, icon, &req, 0);
+                            x += d + self.px(4.);
+                        } else if let Some(emoji) = role.unicode_emoji.clone() {
+                            self.centre(cv, &emoji, icon, Face::Ui, c.text);
+                            x += d + self.px(4.);
+                        }
+                    }
+                    self.txt(cv, &s, x, cy, r.right() - pad - x, Face::Small, c.muted);
                 }
                 MemberRow::Person(id, mark, status) => {
                     let here = mark != Some(Mark::Away);

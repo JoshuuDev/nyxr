@@ -968,7 +968,8 @@ impl From<Member> for Mem {
 /// One line of the member list: a heading or a person.
 #[derive(Clone, PartialEq, Debug)]
 pub enum MemberRow {
-    Group(String, u32),
+    /// Label, count and the role ID, or zero for a presence group.
+    Group(String, u32, Id),
     /// Who, whether they are here if that is known, and what they say they are doing.
     Person(Id, Option<Mark>, String),
 }

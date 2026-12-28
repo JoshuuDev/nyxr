@@ -2024,7 +2024,12 @@ impl App {
         let own = |p: &Popup| matches!(p, Popup::Pins(s) if s.done.as_ref() == Some(&pins));
         (self.popup, self.under) = (self.popup.take().filter(own), None);
         if self.place != Place::Favs || !self.d.prefs.channels.iter().any(|f| f.channel == id) {
-            self.place = if guild == 0 { Place::Dms } else { Place::Guild(guild) };
+            let place = if guild == 0 { Place::Dms } else { Place::Guild(guild) };
+            // A switcher, tab or link can enter a different list without clicking its server.
+            if self.fluxer() && self.place != place {
+                self.side_scroll = 0.;
+            }
+            self.place = place;
         }
         if id == self.chan {
             return self.act(Act::Bottom);
@@ -2292,7 +2297,7 @@ impl App {
                 continue;
             }
             v.sort_by_key(|r| self.d.user_name(r.0, guild).to_lowercase());
-            rows.push(MemberRow::Group(name.into(), v.len() as u32));
+            rows.push(MemberRow::Group(name.into(), v.len() as u32, 0));
             rows.extend(v.into_iter().map(|(u, m, s)| MemberRow::Person(u, Some(m), s)));
         }
         if let Some(p) = &mut self.people {
@@ -2331,13 +2336,14 @@ impl App {
             for (i, it) in op.items.into_iter().enumerate().take(100) {
                 let row = if let Some(g) = it.group {
                     let count = e.groups.iter().find(|x| x.id == g.id).map_or(g.count, |x| x.count);
-                    let name = match (g.id.as_str(), g.id.parse::<Id>().ok().and_then(|r| guild.roles.get(&r))) {
+                    let role = g.id.parse::<Id>().unwrap_or_default();
+                    let name = match (g.id.as_str(), guild.roles.get(&role)) {
                         (_, Some(r)) => r.name.clone(),
                         ("online", _) => "Online".into(),
                         ("offline", _) => "Offline".into(),
                         _ => "Members".into(),
                     };
-                    MemberRow::Group(name, count)
+                    MemberRow::Group(name, count, role)
                 } else if let Some(m) = it.member {
                     let pr = m.presence.unwrap_or_default();
                     let id = m.member.user.id;
@@ -3866,6 +3872,9 @@ impl App {
             Act::View(p) => {
                 self.place = p;
                 self.side_scroll = 0.0;
+                if self.fluxer() {
+                    self.reveal_channel = true;
+                }
                 // Direct messages count as server 0.
                 let to = match p {
                     Place::Guild(g) => Some(g),
@@ -4090,6 +4099,9 @@ impl App {
                     return;
                 }
                 self.cfg.layout = layout;
+                if self.fluxer() {
+                    self.side_scroll = 0.;
+                }
                 for (i, width) in layout.metrics().lists.into_iter().enumerate() {
                     if !self.cfg.resized[i] {
                         self.cfg.lists[i] = width;
