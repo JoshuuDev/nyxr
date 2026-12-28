@@ -1,7 +1,7 @@
 # Calls, cameras and screens
 
 Noise and echo are removed on your own computer. Each person has their own volume, and
-there is push to talk in Settings, under Voice. Its key works while the nyxr window
+there is push to talk in Settings, under Voice. Its key works while the chat window
 has focus. Calls also work where a network blocks UDP, over TCP or through a relay with
 TLS, if the voice server offers that.
 
@@ -12,8 +12,21 @@ Click a picture to enlarge it, then the grid to see everyone again. The page
 button cycles through groups of four. A screen you watch can join the grid.
 Use the same buttons to float the picture or fill the window.
 
-To watch a screen, click **live** next to a person's name. The speaker button above it sets how
-loud the stream is.
+To watch a screen, click **live** next to a person's name. Click the speaker to mute
+the stream or the percentage to change its volume. Scroll to zoom in and drag to
+move around the picture.
+
+### On a second monitor
+
+Choose **Pop out** above a screen or grid, or right-click the picture and choose
+**Open in its own window**. Move the window to the other monitor. Double-click a
+single picture or press **F** or **F11** for full screen. **Esc** leaves full screen.
+Move the pointer to show the controls again.
+
+Close the video window or choose **Bring back** above the chat to put the picture
+back. **Stop watching** ends the view and leaves you in the call. If you send the
+chat window to the tray, the video stays open. Next time, nyxr remembers the size
+of the video window and whether it filled the screen.
 
 ## Your camera
 
