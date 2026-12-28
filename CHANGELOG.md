@@ -2,12 +2,15 @@
 
 ## 0.7.1
 
-- Choose a look at first sign-in. Theme changes now save immediately.
-  Undo in Look restores your choices from when you opened Settings.
-- The Fluxer layout puts direct messages first, with quick switching,
-  Friends and Personal notes above chats. Server banners shrink on scroll.
-  Channel locks, role icons and dates beside names make conversations easier
-  to recognise. Add and Discover follow the last server.
+- Clicking a theme saves it at once. Undo in Settings, Look brings back what you had when
+  you opened the settings.
+- New installs choose between nyxr's look and Fluxer's before signing in.
+- The Fluxer layout is closer to Fluxer's own app: direct messages come first, with the
+  quick switcher, Friends and Personal notes above them. Servers show their banner,
+  private channels a lock, names their role's icon, and messages their day.
+- In nyxr's own layout, unread channels stand out more, private channels have a lock, and
+  open folders look like folders. Large reply previews no longer cover names, and long
+  channel names leave room for the topic.
 
 ## 0.7.0
 
