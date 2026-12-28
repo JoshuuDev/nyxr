@@ -676,7 +676,8 @@ impl App {
                             let h = self.bars_height(w);
                             Rect::new(x, self.size.1 - h, w, h)
                         } else {
-                            Rect::new(list.x, list.bottom(), list.w, self.bars_height(list.w))
+                            let side = Rect::new(list.x, 0, list.w + self.px(1.), self.size.1);
+                            Rect { y: list.bottom(), ..self.footer(side).0 }
                         };
                         self.dirty = self.dirty.union(&bars);
                     }
@@ -1284,7 +1285,11 @@ impl App {
     /// How much room the bars about calls take at the bottom of the sidebar.
     pub fn bars_height(&self, wide: i32) -> i32 {
         let bars = self.voice.call.is_some() as i32 + self.voice.ring.is_some() as i32;
-        self.px(62.0) * bars + self.own_height(wide)
+        self.call_height() * bars + self.own_height(wide)
+    }
+
+    fn call_height(&self) -> i32 {
+        self.px(if self.size.1 < self.px(430.) { 62. } else { self.metrics().call })
     }
 
     /// How much of that is for the screen that we share.
@@ -1342,17 +1347,18 @@ impl App {
 
     pub fn bars_view(&mut self, cv: &mut Canvas, area: Rect) {
         let mut y = area.y;
+        let height = self.call_height();
         if let Some(id) = self.voice.ring.as_ref().map(|r| r.0) {
             let title = format!("{} is calling", self.d.chan_name(id));
             self.bar(
                 cv,
-                Rect { y, h: self.px(62.0), ..area },
+                Rect { y, h: height, ..area },
                 &title,
                 "",
                 id,
                 vec![(Sign::Answer, Act::Join(id), true), (Sign::Ignore, Act::Ignore, false)],
             );
-            y += self.px(62.0);
+            y += height;
         }
         let high = self.own_height(area.w);
         self.own_view(cv, Rect { y, h: high, ..area });
@@ -1382,9 +1388,13 @@ impl App {
         };
         let (m, d) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
         // Listeners have nothing to mute.
-        let mut acts =
-            if part.is_some() { stage } else { vec![(if m { Sign::Unmute } else { Sign::Mute }, Act::Mute, m)] };
-        acts.push((if d { Sign::Undeafen } else { Sign::Deafen }, Act::Deafen, d));
+        let mut acts = if part.is_some() { stage } else { Vec::new() };
+        if !self.fluxer() || self.area_side.w == 0 {
+            if part.is_none() {
+                acts.push((if m { Sign::Unmute } else { Sign::Mute }, Act::Mute, m));
+            }
+            acts.push((if d { Sign::Undeafen } else { Sign::Deafen }, Act::Deafen, d));
+        }
         acts.push((Sign::CallSound, Act::CallSound, self.cfg.output != 100));
         if c.guild == 0
             && self.d.channels.get(&id).is_some_and(|ch| ch.recipients.iter().any(|u| self.can_ring(id, u.id)))
@@ -1418,21 +1428,27 @@ impl App {
         }
         acts.push((Sign::Leave, Act::Leave, false));
         let name = self.d.chan_name(id);
-        self.bar(cv, Rect { y, h: self.px(62.0), ..area }, &name, &state, id, acts);
+        self.bar(cv, Rect { y, h: height, ..area }, &name, &state, id, acts);
     }
 
     fn bar(&mut self, cv: &mut Canvas, r: Rect, name: &str, state: &str, id: Id, acts: Vec<(Sign, Act, bool)>) {
         let t = self.theme.clone();
         let c = &t.colors;
         cv.fill(Rect::new(r.x, r.y, r.w, self.px(1.0)), c.border);
-        let (pad, cy) = (self.px(crate::view::EDGE), r.y + self.px(16.0));
-        let sw = if state.is_empty() { 0 } else { self.tw(state, Face::Small) + self.px(8.0) };
-        let top = Rect::new(r.x, r.y + self.px(2.0), r.w, self.px(30.0));
+        let tall = r.h > self.px(62.);
+        let pad = self.px(crate::view::EDGE);
+        let cy = r.y + self.px(if tall && state.is_empty() { 25. } else { 16. });
+        let sw = if state.is_empty() || tall { 0 } else { self.tw(state, Face::Small) + self.px(8.0) };
+        let top = Rect::new(r.x, r.y + self.px(2.0), r.w, self.px(if tall { 48. } else { 30. }));
         let col = if self.hot(&top) { c.bright } else { c.text };
         self.txt(cv, name, r.x + pad, cy, r.w - 2 * pad - sw, Face::Name, col);
         self.hits.push(Hit { r: top, act: Act::Open(id), alt: Some(Act::ChanMenu(id)) });
-        if sw > 0 {
-            let at = Rect { x: r.right() - pad - sw, w: sw + pad, ..top };
+        if !state.is_empty() {
+            let at = if tall {
+                Rect::new(r.x + pad, cy + self.px(10.), r.w - 2 * pad, self.px(20.))
+            } else {
+                Rect { x: r.right() - pad - sw, w: sw + pad, ..top }
+            };
             let watching = self.voice.call.as_ref().is_some_and(|v| v.chan == id && v.sending && !v.viewers.is_empty());
             let col = if watching {
                 self.on(at, Act::Viewers);
@@ -1444,31 +1460,42 @@ impl App {
             } else {
                 c.muted
             };
-            self.txt(cv, state, at.x + self.px(8.0), cy, sw, Face::Small, col);
+            if tall {
+                self.txt(cv, state, at.x, at.y + at.h / 2, at.w, Face::Small, col);
+            } else {
+                self.txt(cv, state, at.x + self.px(8.0), cy, sw, Face::Small, col);
+            }
         }
         // What shows of the first icon is below the name.
         let mut x = r.x + self.px(8.0);
         let max_width = if self.cfg.icons { (r.w - self.px(16.)) / acts.len().max(1) as i32 } else { r.w };
         for (s, act, on) in acts {
-            let b = Rect::new(x, r.y + self.px(30.0), self.sign_w(s).min(max_width), self.px(28.0));
-            let hot = self.hot(&b);
-            if hot {
-                cv.rrect(b, self.px(t.shape.radius as f32), c.hover);
-            }
-            let col = match (hot, on) {
-                (true, _) => c.bright,
-                (_, true) => c.accent,
-                _ => c.muted,
-            };
-            self.sign(cv, s, b, Face::Small, col);
-            let alt = match act {
-                Act::Mute => Some(Act::PickDevice(true)),
-                Act::Deafen => Some(Act::PickDevice(false)),
-                _ => None,
-            };
-            self.hits.push(Hit { r: b, act, alt });
+            let w = if tall && self.cfg.icons { max_width } else { self.sign_w(s).min(max_width) };
+            let b = Rect::new(x, r.y + self.px(if tall { 50. } else { 30. }), w, self.px(self.metrics().button));
+            self.call_button(cv, b, s, act, on);
             x += b.w;
         }
+    }
+
+    pub(crate) fn call_button(&mut self, cv: &mut Canvas, b: Rect, s: Sign, act: Act, on: bool) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let hot = self.hot(&b);
+        if hot {
+            cv.rrect(b, self.px(t.shape.radius as f32), c.hover);
+        }
+        let col = match (hot, on) {
+            (true, _) => c.bright,
+            (_, true) => c.accent,
+            _ => c.muted,
+        };
+        self.sign(cv, s, b, Face::Small, col);
+        let alt = match act {
+            Act::Mute => Some(Act::PickDevice(true)),
+            Act::Deafen => Some(Act::PickDevice(false)),
+            _ => None,
+        };
+        self.hits.push(Hit { r: b, act, alt });
     }
 
     /// One person below their voice channel.
@@ -1484,7 +1511,7 @@ impl App {
         }
         let cy = r.y + r.h / 2;
         let s = self.px(20.0);
-        let av = Rect::new(r.x + self.px(20.0), cy - s / 2, s, s);
+        let av = Rect::new(r.x + self.px(self.metrics().indent), cy - s / 2, s, s);
         if talks {
             let ring = av.inset(-self.px(2.0));
             cv.rrect(ring, (ring.w * self.round() / 100).max(self.px(2.0)), c.accent);
@@ -1527,10 +1554,10 @@ impl App {
             right -= w + self.px(8.0);
         }
         let name = self.d.user_name(v.user_id, v.guild_id);
-        let x = av.right() + self.px(8.0);
+        let x = av.right() + self.px(if self.fluxer() { 6. } else { 8. });
         let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
         let col = own.unwrap_or(if talks { c.bright } else { c.muted });
-        self.txt(cv, &name, x, cy, right - x, Face::Ui, col);
+        self.txt(cv, &name, x, cy, right - x, if self.fluxer() { Face::Small } else { Face::Ui }, col);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });
         if let Some(at) = watch {

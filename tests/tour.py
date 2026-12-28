@@ -7,11 +7,18 @@ settings. A tour fails if the client crashes, a partial repaint differs from a
 full one, a request is wrong or missing, or the session reaches the media host.
 `--only screens --out docs` makes the pictures in the README.
 """
-import argparse, concurrent.futures, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
 EXPECT = {
+    "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
+    "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
+               r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses wired, shows familiar-dark',
+               r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log lists restored: \[232, 224\]'],
+    "servers": [r'log sign-in: Use HTTPS outside a private network', r'log field edited: "chat.example.org"', r'log target warning: Some\(\(AllowHttp',
+                r'log composer second: "" reply false edit false files 0', r'log composer first: "First draft"',
+                r'log where away: off-topic', r'log where restored: general', r'log composer restart: "First draft"'],
     "gifts": [r"GET /gifts/free ", r"GET /gifts/used ", r"GET /gifts/old ", r"GET /gifts/missing ",
               r"opened https://gifts.example/free"],
     "copying": [r'copied "def add\(a, b\):\\n    return a \+ b"', r'copied "Remember this\\ndef add',
@@ -202,7 +209,7 @@ EXPECT = {
     "unread": [r'POST /channels/\d+/messages/\d+/ack .*"manual": true', r'POST /channels/\d+/messages/\d+/ack .*"mention_count": 0}'],
     "jump": [r'log where channel: relay', r'log where message: general', r'log where thread: Spare parts', r'log where panel: Cable or weather\?',
               r'log where direct: Teddy', r'log where server: (welcome|general)', r'log toast hidden: That conversation isn.t there, or you can.t see it', r'log toast elsewhere: You don.t have access', r'log where hidden: general',
-              r'log where official: relay', r'log where app: general', r'log where words: relay', r'opened https://fluxer\.com\.example\.org/channels/',
+              r'log where official: general', r'opened https://web\.fluxer\.app/channels/', r'log where app: general', r'log where words: relay', r'opened https://fluxer\.com\.example\.org/channels/',
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
                   r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
@@ -424,7 +431,9 @@ def run(tour, binary, out, verbose=False, server_args=()):
         wanted = len(re.findall("^check ", tour.read_text(encoding="utf-8"), re.M))
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
-        (conf / "config.toml").write_text(f'instance = "{base}"\n')
+        (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
+        def session(url):
+            return conf / "servers" / hashlib.sha256(url.encode()).hexdigest() / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
         # In the afternoon, so that no line between two days gets in the way.
@@ -443,15 +452,40 @@ def run(tour, binary, out, verbose=False, server_args=()):
                 for i in range(11):
                     file.seek(i * (10 << 20))
                     file.write(bytes([i + 1]))
+        other = None
+        if tour.stem == "servers":
+            args = ["--instance", "first"]
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
             server.stdout.readline()
+            if tour.stem == "servers":
+                second = f"http://127.0.0.1:{free_port()}"
+                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1],
+                                          "--instance", "second"], stdout=subprocess.PIPE, text=True)
+                other.stdout.readline()
+                steps = tour.read_text().replace("$first", base).replace("$second", second)
+                tour = pathlib.Path(d, "servers.txt")
+                tour.write_text(steps)
             time.sleep(.2)
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
+            if other:
+                log2 = json.load(urllib.request.urlopen(second + "/log"))
+                for url, requests in [(base, log), (second, log2)]:
+                    if sum(x[:2] == ["POST", "/auth/handoff/initiate"] for x in requests) != 1:
+                        bad.append("expected exactly one sign-in per server")
+                    if not session(url).is_file() or json.loads(session(url).read_text())["origin"] != url:
+                        bad.append("missing or misplaced session")
+                if sum(x[:2] == ["WS", 2] for x in log) != 3:
+                    bad.append("the original session did not resume")
+                log += log2
         except subprocess.TimeoutExpired:
             return tour.stem, ["took longer than 90 seconds"], time.monotonic() - t0
         finally:
+            if other:
+                other.kill()
+                other.wait()
+                other.stdout.close()
             server.kill()
             server.wait()
             if server.stdout:
@@ -467,7 +501,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem == "network":
             import mock_network
             bad += mock_network.check(log, p.stdout)
-        elif tour.stem != "leaving" and not (conf / "session").exists():
+        elif tour.stem != "leaving" and not session(base).exists():
             bad.append("the session was not saved")
     if p.returncode:
         bad.append(f"exit {p.returncode}: {p.stderr.strip()[-600:]}")

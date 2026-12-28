@@ -203,7 +203,7 @@ impl App {
         if self.headless || self.cfg.reduce != Reduce::System || self.motion.pending {
             return;
         }
-        let tx = self.net.tx.clone();
+        let tx = self.net.desktop.clone();
         self.motion.pending = std::thread::Builder::new()
             .name("motion".into())
             .stack_size(crate::os::STACK)

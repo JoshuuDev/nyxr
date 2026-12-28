@@ -54,6 +54,23 @@ impl App {
             main: Some(Act::Make(Do::Follow)),
             ..Default::default()
         }];
+        use crate::view::Layout;
+        rows.push(Line {
+            text: "Layout".into(),
+            acts: vec![("nyxr", Act::Layout(Layout::Nyxr)), ("Fluxer", Act::Layout(Layout::Fluxer))],
+            chosen: Some(self.cfg.layout as usize),
+            ..Default::default()
+        });
+        if self.fluxer() {
+            rows.push(Line {
+                text: "Matching themes".into(),
+                acts: vec![
+                    ("Dark", Act::Theme("familiar-dark".into())),
+                    ("Light", Act::Theme("familiar-light".into())),
+                ],
+                ..Default::default()
+            });
+        }
         for (n, t) in &gallery.own {
             let mut acts = Vec::new();
             if t.is_some() {

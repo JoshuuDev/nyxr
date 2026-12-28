@@ -720,6 +720,7 @@ pub struct Fonts {
     pub fs: FontSystem,
     /// The font list before any font was opened, to start over from.
     pristine: fontdb::Database,
+    previewing: bool,
     locale: String,
     gaps: HashSet<u32>,
     /// See `drawable`. Empty until it is needed.
@@ -747,6 +748,7 @@ impl Fonts {
         Fonts {
             fs: Self::system(&locale, &pristine, None, &[]),
             pristine,
+            previewing: false,
             locale,
             gaps: HashSet::new(),
             drawable: vec![],
@@ -780,8 +782,38 @@ impl Fonts {
     }
 
     /// Family names from the original database, without the fallback aliases we add.
-    pub fn families(&self) -> impl Iterator<Item = &str> {
-        self.pristine.faces().filter_map(|f| f.families.first().map(|(name, _)| name.as_str()))
+    pub fn families(&self, mono: bool) -> impl Iterator<Item = &str> {
+        self.pristine
+            .faces()
+            .filter(move |f| !mono || f.monospaced)
+            .filter_map(|f| f.families.first().map(|(name, _)| name.as_str()))
+            .filter(|s| !self.met.contains(s))
+    }
+
+    /// Keep a long scroll through previews from holding the whole collection open.
+    pub fn previews(&mut self, open: bool) {
+        if self.previewing && (!open || self.opened() > self.few() + 16) {
+            self.trim();
+        }
+        self.previewing = open;
+    }
+
+    /// A symbol face may have no letters, or draw pictures at Latin code points.
+    pub fn can_label(&self, name: &str) -> bool {
+        use cosmic_text::skrifa::{FontRef, MetadataProvider};
+        let lower = name.to_lowercase();
+        if ["symbol", "dingbat", "wingding", "webding", "icon", "awesome", "emoji"].iter().any(|s| lower.contains(s)) {
+            return false;
+        }
+        let query = fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() };
+        let Some(id) = self.pristine.query(&query) else { return false };
+        self.pristine
+            .with_face_data(id, |data, i| {
+                let Ok(font) = FontRef::from_index(data, i) else { return false };
+                let map = font.charmap();
+                name.chars().all(|c| map.map(c).is_some())
+            })
+            .unwrap_or(false)
     }
 
     /// The first installed font of a list such as "Inter, Noto Sans". Without
@@ -898,6 +930,7 @@ impl Fonts {
     /// Forgets shaped labels, rasterised glyphs and opened fonts. They come
     /// back on demand, and font IDs stay the same.
     pub fn trim(&mut self) {
+        self.previewing = false;
         self.close();
         self.labels = HashMap::new();
         self.caps = HashMap::new();
@@ -1276,6 +1309,21 @@ pub fn span_rects(t: &TextBlock, x: i32, y: i32) -> Vec<(usize, Rect)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_the_font_picker_releases_preview_labels_and_files() {
+        let mut fonts = Fonts::new();
+        let initial = fonts.opened();
+        let names: Vec<_> = fonts.families(false).take(4).map(str::to_owned).collect();
+        fonts.previews(true);
+        for name in names {
+            fonts.width(&name, &name, 16., false);
+        }
+        fonts.previews(false);
+        assert!(!fonts.previewing && fonts.labels.is_empty() && fonts.caps.is_empty());
+        assert_eq!(fonts.opened(), initial);
+        assert!(!fonts.can_label("Wingdings"));
+    }
 
     fn show(s: &str) -> String {
         parse(s)

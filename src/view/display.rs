@@ -8,9 +8,18 @@ pub(super) const SAMPLE: u8 = 8;
 pub const SATURATION: Id = 0;
 const GAPS: [i32; 6] = [0, 4, 8, 12, 16, 24];
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Font {
+    Interface,
+    Names,
+    Code,
+}
+
+const FONT_KEYS: [&str; 3] = ["interface_font", "names_font", "code_font"];
+
 pub struct Display {
     pub compact: bool,
-    pub font: String,
+    pub fonts: [String; 3],
     pub saturation: i32,
     /// What the reader chose, comfortable and compact.
     gaps: [Option<usize>; 2],
@@ -58,7 +67,7 @@ impl Display {
         Self {
             compact: on("compact"),
             saturation: t.get("saturation").and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 100) as i32,
-            font: t.get("interface_font").and_then(|v| v.as_str()).unwrap_or_default().into(),
+            fonts: FONT_KEYS.map(|key| t.get(key).and_then(|v| v.as_str()).unwrap_or_default().into()),
             gaps: [gap("message_gap"), gap("compact_gap")],
             twelve: on("twelve_hour"),
             seconds: on("show_seconds"),
@@ -76,8 +85,10 @@ impl Display {
     pub fn save(&self, t: &mut toml::Table) {
         t.insert("compact".into(), self.compact.into());
         t.insert("saturation".into(), self.saturation.into());
-        if !self.font.is_empty() {
-            t.insert("interface_font".into(), self.font.clone().into());
+        for (key, family) in FONT_KEYS.into_iter().zip(&self.fonts) {
+            if !family.is_empty() {
+                t.insert(key.into(), family.clone().into());
+            }
         }
         for (key, gap) in ["message_gap", "compact_gap"].into_iter().zip(self.gaps) {
             if let Some(i) = gap {
@@ -197,7 +208,7 @@ impl Display {
             main: Some(act(change)),
             ..Default::default()
         };
-        let rows = vec![
+        let mut rows = vec![
             choice(
                 "Messages",
                 self.compact as usize,
@@ -232,13 +243,18 @@ impl Display {
             switch("Always underline links", self.underline, Underline),
             switch("Show link previews", self.previews, Previews),
             switch("Show uploaded pictures and videos in chat", self.uploads, Uploads),
-            Line {
-                text: "Interface font".into(),
-                sub: if self.font.is_empty() { "From the theme".into() } else { self.font.clone() },
-                acts: vec![("Choose", Act::ChooseFont)],
-                ..Default::default()
-            },
         ];
+        for (kind, label) in
+            [(Font::Interface, "Interface font"), (Font::Names, "Names font"), (Font::Code, "Code font")]
+        {
+            let name = &self.fonts[kind as usize];
+            rows.push(Line {
+                text: label.into(),
+                sub: if name.is_empty() { "From the theme".into() } else { name.clone() },
+                acts: vec![("Choose", Act::ChooseFont(kind))],
+                ..Default::default()
+            });
+        }
         (String::new(), vec![], rows)
     }
 }
@@ -252,24 +268,6 @@ impl App {
             self.sel = None;
         }
         self.lay.clear();
-    }
-
-    /// Build the list only on demand. Long lists open in alphabetical ranges.
-    pub fn choose_font(&mut self) {
-        let mut names: Vec<_> = self.fonts.families().filter(|s| !s.is_empty() && *s != text::EMOJI_FONT).collect();
-        names.sort_by_cached_key(|s| s.to_lowercase());
-        names.dedup();
-        let mut items = vec![("From the theme".into(), Act::Font(String::new()))];
-        for group in names.chunks(24) {
-            let fonts = group.iter().map(|&s| (s.to_string(), Act::Font(s.into())));
-            if names.len() <= 24 {
-                items.extend(fonts);
-            } else {
-                let label = format!("{}  to  {}", group[0], group[group.len() - 1]);
-                items.push((label, Act::More(fonts.collect())));
-            }
-        }
-        self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
 
     /// The colour to use for a person's name and the optional dot before it.

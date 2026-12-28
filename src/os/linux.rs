@@ -262,7 +262,7 @@ fn banner(title: &str, body: &str, n: Notice, click: bool, modern: bool) -> Comm
         cmd.args(["-h", "boolean:suppress-sound:true"]);
     }
     if n.message != 0 {
-        let group = format!("nyxr-{}-{}", n.account, n.chan);
+        let group = format!("nyxr-{}-{}-{}", n.server, n.account, n.chan);
         for hint in ["x-dunst-stack-tag", "x-canonical-private-synchronous"] {
             cmd.args(["-h", &format!("string:{hint}:{group}")]);
         }
@@ -319,6 +319,10 @@ pub fn notify(title: &str, body: &str, n: Notice, click: bool, _: bool) -> Optio
 
 /// Where late clicks go. Here `notify` waits for them.
 pub fn hear_clicks(_: Tx) {}
+
+pub fn clear_notifications() {
+    super::inline::clear();
+}
 
 /// For what goes wrong before there is a window. Opened from a menu there is no
 /// terminal to read this in.
@@ -457,7 +461,7 @@ mod tests {
 
     #[test]
     fn notice_actions_and_groups_are_for_messages_only() {
-        let n = Notice { account: 1, chan: 2, message: 3, read: false, can_reply: true };
+        let n = Notice { server: 7, account: 1, chan: 2, message: 3, read: false, can_reply: true };
         let args = |n, click| {
             banner("-title", "<text>", n, click, true)
                 .get_args()
@@ -469,7 +473,7 @@ mod tests {
         let shown = args(n, true);
         assert!(shown.iter().any(|a| a == "boolean:suppress-sound:true"));
         assert!(shown.iter().any(|a| a == "read=Mark as read"));
-        assert!(shown.iter().any(|a| a == "string:x-dunst-stack-tag:nyxr-1-2"));
+        assert!(shown.iter().any(|a| a == "string:x-dunst-stack-tag:nyxr-7-1-2"));
         assert!(shown.ends_with(&["--".into(), "-title".into(), "&lt;text&gt;".into()]));
         assert!(!args(n, false).iter().any(|a| a == "-A"));
         let call = args(Notice { message: 0, ..n }, true);

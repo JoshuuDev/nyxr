@@ -596,7 +596,10 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let tab = |s, x| (s, Act::Servers(Do::Tab(x)), p.tab == x);
-        let tabs = vec![tab("Join", Tab::Join), tab("Create", Tab::Create), tab("Discover", Tab::Discover)];
+        let mut tabs = vec![tab("Join", Tab::Join), tab("Create", Tab::Create)];
+        if self.net.http.discovery {
+            tabs.push(tab("Discover", Tab::Discover));
+        }
         let mut area = self.shell(cv, "Add a server", tabs);
         let (fh, gap) = (self.px(36.0), self.px(12.0));
         let bw = self.px(100.0);

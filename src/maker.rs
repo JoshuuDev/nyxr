@@ -250,17 +250,22 @@ fn hidden(c: char) -> bool {
 impl App {
     /// A theme with its fonts replaced by those that are installed.
     pub fn dress(&self, mut t: Theme) -> Theme {
+        use crate::view::display::Font;
         t.fonts = self.fitting(&t.fonts);
+        let f = &mut t.fonts;
+        for (kind, out) in [(Font::Interface, &mut f.ui), (Font::Names, &mut f.names), (Font::Code, &mut f.code)] {
+            let name = &self.cfg.display.fonts[kind as usize];
+            if !name.is_empty() && self.fonts.families(kind == Font::Code).any(|s| s == name) {
+                out.clone_from(name);
+            }
+        }
         t.saturate(self.cfg.display.saturation);
         t
     }
 
     fn fitting(&self, f: &Fonts) -> Fonts {
         let pick = |s: &str| self.fonts.pick(s);
-        let font = &self.cfg.display.font;
-        let ui =
-            if !font.is_empty() && self.fonts.families().any(|name| name == font) { font.clone() } else { pick(&f.ui) };
-        Fonts { ui, names: pick(&f.names), code: pick(&f.code), ..f.clone() }
+        Fonts { ui: pick(&f.ui), names: pick(&f.names), code: pick(&f.code), ..f.clone() }
     }
 
     fn maker(&mut self) -> Option<&mut Maker> {
@@ -697,6 +702,23 @@ mod tests {
 
     fn dusk() -> Theme {
         theme::parse("dusk", &theme::source("dusk").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn personal_fonts_stay_out_of_the_maker_and_its_file() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.);
+        let Some(name) = a.fonts.families(false).find(|s| !s.is_empty()).map(str::to_owned) else { return };
+        a.cfg.display.fonts = std::array::from_fn(|_| name.clone());
+        a.open_maker(Some("dusk".into()));
+        let picked = a.fitting(&dusk().fonts);
+        let m = a.maker().unwrap();
+        assert_eq!(m.fonts.ui, picked.ui);
+        assert_eq!(m.fonts.names, picked.names);
+        assert_eq!(m.fonts.code, picked.code);
+        let saved = theme::parse("test", &m.theme().to_toml()).unwrap().fonts;
+        let original = dusk().fonts;
+        assert_eq!((saved.ui, saved.names, saved.code), (original.ui, original.names, original.code));
     }
 
     #[test]

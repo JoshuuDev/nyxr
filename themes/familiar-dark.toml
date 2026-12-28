@@ -1,0 +1,51 @@
+# Familiar dark. Fluxer desktop colours with stronger contrast for small labels.
+[colors]
+bg = "#1e1d23"
+sidebar = "#1a181e"
+rail = "#1a181e"
+raised = "#2a2730"
+input = "#242229"
+hover = "#ffffff0d"
+selected = "#ffffff1a"
+selected_text = "#f4f4f6"
+border = "#36333d"
+bright = "#f4f4f6"
+text = "#eeedf0"
+muted = "#e5e4e9"
+faint = "#b1acbb"
+accent = "#b0adff"
+on_accent = "#171439"
+link = "#6ccff9"
+mention = "#eac532"
+mention_bg = "#eac5321a"
+code_bg = "#1a181e"
+code_text = "#eeedf0"
+code_keyword = "#c9aaff"
+code_string = "#8cddaa"
+code_number = "#f1b788"
+code_comment = "#b1acbb"
+danger = "#ff9996"
+on_danger = "#2d0b10"
+online = "#1daf6b"
+idle = "#f6bb09"
+avatar_text = "#ffffff"
+avatars = ["#413cdd", "#90501c", "#1a6855", "#9d3e56", "#62489f", "#505965"]
+
+[fonts]
+ui = "Inter, Segoe UI, Helvetica Neue, Noto Sans, Adwaita Sans, DejaVu Sans, Liberation Sans"
+names = "Inter, Segoe UI, Helvetica Neue, Noto Sans, Adwaita Sans, DejaVu Sans, Liberation Sans"
+code = "Cascadia Mono, Menlo, Noto Sans Mono, DejaVu Sans Mono, Liberation Mono"
+size = 16.0
+name_size = 16.0
+
+[shape]
+radius = 6
+avatar_radius = 50
+border = 1
+rule = "single"
+author_prefix = ""
+author_suffix = ""
+lowercase_categories = false
+bold_names = true
+contrast = 4.5
+message_gap = 16

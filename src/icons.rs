@@ -613,6 +613,17 @@ impl App {
 
     /// What stands before a channel in a list. A sound shows where people talk.
     pub fn chan_mark(&mut self, cv: &mut Canvas, ch: &crate::model::Channel, r: Rect, col: Color) {
+        if self.fluxer() && self.cfg.icons {
+            let sign = match ch.kind {
+                2 | 13 => Some(Sign::Sound),
+                10..=12 => Some(Sign::Threads),
+                15 | 16 => Some(Sign::Messages),
+                _ => None,
+            };
+            if let Some(s) = sign {
+                return self.drawing(cv, s, r, r.w, col);
+            }
+        }
         if ch.kind == 2 && self.cfg.icons {
             let r = Rect::new(r.x - self.px(2.0), r.y, r.w, r.h);
             return self.drawing(cv, Sign::Sound, r, self.px(14.0), col);
@@ -621,7 +632,7 @@ impl App {
     }
 
     /// An icon of any size in the middle of a place.
-    fn drawing(&mut self, cv: &mut Canvas, s: Sign, r: Rect, n: i32, col: Color) {
+    pub(crate) fn drawing(&mut self, cv: &mut Canvas, s: Sign, r: Rect, n: i32, col: Color) {
         let (x, y) = (r.x + (r.w - n) / 2, r.y + (r.h - n) / 2);
         if cv.visible(&Rect::new(x, y, n, n)) {
             // Another zoom makes the old sizes useless.

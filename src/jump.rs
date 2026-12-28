@@ -5,7 +5,6 @@ use crate::app::*;
 use crate::model::*;
 use crate::net::Ev;
 use crate::text::{self, Span};
-use serde_json::Value;
 
 /// Where Fluxer serves its web app, apart from an instance's own address.
 const OFFICIAL: [&str; 6] =
@@ -46,17 +45,13 @@ fn host_and_path(url: &str) -> Option<(String, &str)> {
     Some((host.strip_suffix(usual).unwrap_or(&host).to_string(), path))
 }
 
-/// The hosts whose links belong to the instance, from its discovery document.
-pub fn hosts(discovery: &Value, instance: &str) -> Vec<String> {
-    let own = |k: &str| discovery["endpoints"][k].as_str();
-    let mine = [own("webapp"), own("marketing"), Some(instance)];
-    let mut v: Vec<String> = mine.into_iter().flatten().filter_map(|u| Some(host_and_path(u)?.0)).collect();
-    // Someone else's instance doesn't answer for the official one.
-    if discovery["features"]["self_hosted"] == false {
-        v.extend(OFFICIAL.map(String::from));
+/// Discovery flags and marketing URLs cannot grant ownership of another site.
+pub fn hosts(instance: &str) -> Vec<String> {
+    if instance == crate::instance::HOME {
+        OFFICIAL.map(String::from).to_vec()
+    } else {
+        host_and_path(instance).map(|p| p.0).into_iter().collect()
     }
-    v.retain(|h| !h.is_empty());
-    v
 }
 
 /// What a link leads to, if it is one of Fluxer's to a place or a person.
@@ -211,12 +206,8 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
     fn official() -> Vec<String> {
-        let d = json!({"endpoints": {"webapp": "https://web.fluxer.app", "marketing": "https://fluxer.com"},
-            "features": {"self_hosted": false}});
-        hosts(&d, "https://fluxer.com")
+        hosts(crate::instance::HOME)
     }
 
     fn chan(guild: Id, chan: Id, msg: Id) -> Option<Target> {
@@ -275,8 +266,7 @@ mod tests {
 
     #[test]
     fn other_instances_keep_to_themselves() {
-        let d = json!({"endpoints": {"webapp": "http://chat.example:8080"}, "features": {"self_hosted": true}});
-        let h = hosts(&d, "http://chat.example:8080");
+        let h = hosts("http://chat.example:8080");
         assert_eq!(parse("http://chat.example:8080/channels/1/2", &h), chan(1, 2, 0));
         assert_eq!(parse("http://chat.example/channels/1/2", &h), None);
         assert_eq!(parse("https://fluxer.com/channels/1/2", &h), None);

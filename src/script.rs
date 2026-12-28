@@ -26,7 +26,7 @@ use crate::app::{App, Config, KeyIn, Screen, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
 use crate::icons::Caption;
-use crate::net::{Ev, Net};
+use crate::net::Ev;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,8 +35,7 @@ fn start() -> (App, mpsc::Receiver<Ev>) {
     let cfg = Config::load();
     let (tx, rx) = mpsc::channel::<Ev>();
     let tx = Mutex::new(tx);
-    let net = Net::opening(cfg.instance.clone(), Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
-    let mut a = App::new(net, cfg, 1.0);
+    let mut a = App::startup(cfg, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
     a.headless = true;
     (a, rx)
 }
@@ -132,7 +131,9 @@ pub fn run(path: &str) {
                 println!("log target {arg}: {target:?}");
             }
             "sign-in" => {
-                if let Screen::Login { error: Some(message), .. } = &a.screen {
+                if let Screen::Login { error: Some(message), .. } | Screen::Server { error: Some(message), .. } =
+                    &a.screen
+                {
                     println!("log sign-in: {message}");
                 }
             }
@@ -396,8 +397,8 @@ pub fn run(path: &str) {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
                 println!(
                     "log session {arg}: {}, pictures {}, {}",
-                    there(crate::app::token_path()),
-                    there(crate::cache_dir().join("img")),
+                    there(a.net.http.session_path()),
+                    there(crate::instance::pictures(&a.net.http.origin)),
                     if a.quit { "ends" } else { "goes on" }
                 );
             }

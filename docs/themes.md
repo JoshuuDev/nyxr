@@ -20,6 +20,8 @@
 | `kiln` | Fired clay, soot and amber, with little blue light |
 | `soundings` | A deep sea chart with cyan marks and orange buoys |
 | `cabaret` | Velvet, gold leaf and theatre type |
+| `familiar-dark` | Charcoal with violet accents |
+| `familiar-light` | Cool white with indigo accents |
 
 Pick one with Ctrl+T. You see it at once, and then keep it or undo. **Follow system**
 uses one theme while your desktop is light and another while it is dark.
@@ -52,3 +54,39 @@ A font can be a list; the first one you have is used. `contrast` under `[shape]`
 is how readable the colours of roles are made, from 1 to 7. `message_gap`
 is the space between two speakers, from 4 to 32. Every setting is listed in
 [themes/page.toml](../themes/page.toml).
+
+## Personal fonts
+
+In Settings → Chat, choose the font for the interface, names or code.
+Type part of a family name, scroll or use the arrow keys, then click or
+press Enter. Escape cancels. The mark on the left shows the current choice.
+Code lists only fonts marked as monospace by the system.
+
+Each choice takes effect immediately and applies across themes and layouts.
+Choose **From the theme** at the top to reset that one font. If a family
+is missing, nyxr uses the theme until the family is available again.
+The theme maker previews and saves the theme's own fonts. Personal choices
+stay on this computer under `interface_font`, `names_font` and `code_font`.
+
+## Layout
+
+Settings → Look lets you switch between **nyxr** (the default) and **Fluxer**.
+The layout stays when you change themes. Choosing Fluxer also offers two
+optional palettes, `familiar-dark` and `familiar-light`. Preview either and
+choose Keep or Undo as usual. These are nyxr themes inspired by the desktop
+client. They use installed sans-serif fonts and adjust some accent colours
+for contrast.
+
+| At 100% | nyxr | Fluxer |
+| --- | --- | --- |
+| Server list | 60 wide, 40 pictures | 72 wide, 44 circles that round off on selection or hover |
+| Channels | 232 wide, 28 per row | 320 wide, 33 per row, indented voice participants |
+| Headers | 48 high, search button | 56 high, search field when space allows |
+| User controls | 44 high under channels | 58 high across both lists, with call controls above |
+| Messages | 40 pictures, text starts at 64 | 40 pictures, text starts at 68, taller names and reactions |
+| Members | 224 wide, 28 pictures | 264 wide, 32 pictures and more space between rows |
+
+Both group messages within seven minutes. Dragged list widths carry over.
+Double-click a divider to use the current layout's width again. A narrow
+window gives priority to the chat. The channel switcher and call controls
+remain available.

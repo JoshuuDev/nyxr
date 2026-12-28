@@ -104,20 +104,14 @@ impl Source {
 
 const DISK_CAP: u64 = 64 << 20;
 
-fn cache_dir() -> std::path::PathBuf {
-    crate::cache_dir().join("img")
-}
-
-/// Looks after the pictures on the disk when nyxr starts.
-pub fn prune_disk() {
-    // Folders of earlier versions were open to others.
+/// Look after just the selected server's pictures.
+pub fn prune_disk(origin: &str) {
     crate::os::close_dir(&crate::cache_dir());
-    prune(&cache_dir(), DISK_CAP);
+    prune(&crate::instance::pictures(origin), DISK_CAP);
 }
 
-/// Forgets all pictures on the disk.
-pub fn forget() {
-    let _ = std::fs::remove_dir_all(cache_dir());
+pub fn forget(origin: &str) {
+    let _ = std::fs::remove_dir_all(crate::instance::pictures(origin));
 }
 
 /// Puts a file into the folder, and makes room now and then.
@@ -153,7 +147,7 @@ fn prune(dir: &Path, cap: u64) {
 }
 
 pub fn fetch(h: &Http, r: &ImgReq) -> Option<Decoded> {
-    let path = cache_dir().join(format!("{:016x}", hash(stable(&r.url))));
+    let path = crate::instance::pictures(&h.origin).join(format!("{:016x}", hash(stable(&r.url))));
     if let Some(d) = std::fs::read(&path).ok().and_then(|b| decode(b, r, &path)) {
         return Some(d);
     }

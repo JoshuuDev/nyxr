@@ -349,6 +349,16 @@ fn fill(to: &mut [u16], s: &str) {
 }
 
 const TOLD: u32 = WM_APP + 1;
+static BALLOONS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+pub fn clear_notifications() {
+    for w in BALLOONS.lock().unwrap().drain(..) {
+        // SAFETY: the worker keeps this window until it removes it from the list.
+        unsafe {
+            PostMessageW(w as HWND, TOLD, 0, NIN_BALLOONHIDE as isize);
+        }
+    }
+}
 
 /// Hears from the notification and keeps it with the window: 1 for a click, 2 when
 /// it is gone.
@@ -397,6 +407,7 @@ pub fn notify(title: &str, body: &str, notice: Notice, _click: bool, _: bool) ->
         if Shell_NotifyIconW(NIM_ADD, &n) == 0 {
             return None;
         }
+        BALLOONS.lock().unwrap().push(win.0 as usize);
         let until = Instant::now() + Duration::from_secs(30);
         while GetWindowLongPtrW(win.0, GWLP_USERDATA) == 0 {
             let left = until.saturating_duration_since(Instant::now()).as_millis() as u32;
@@ -408,6 +419,7 @@ pub fn notify(title: &str, body: &str, notice: Notice, _click: bool, _: bool) ->
                 DispatchMessageW(&m);
             }
         }
+        BALLOONS.lock().unwrap().retain(|&w| w != win.0 as usize);
         Shell_NotifyIconW(NIM_DELETE, &n);
         (GetWindowLongPtrW(win.0, GWLP_USERDATA) == 1).then_some(crate::net::Ev::Notice(notice))
     }

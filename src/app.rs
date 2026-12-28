@@ -17,6 +17,8 @@ use crate::prefs::{self, Prefs};
 use crate::text::{self, Fonts, Span};
 use crate::theme::{self, Theme};
 use crate::threads::{self, Forum, Threads};
+use crate::view::display::Font;
+use crate::view::fonts::FontList;
 use cosmic_text::{
     Action, Attrs, Buffer, Cursor, Edit, Editor, Family, FontSystem, Metrics, Motion, Selection, Shaping, Wrap,
 };
@@ -196,11 +198,12 @@ pub enum Act {
     SkinTone(usize),
     FavSticker(Id),
     Faces(Faces),
+    Layout(crate::view::Layout),
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
-    ChooseFont,
-    Font(String),
+    ChooseFont(Font),
+    Font(Font, String),
     /// Own themes: making, changing and sharing them.
     Make(maker::Do),
     /// The settings window, at one of its pages.
@@ -251,6 +254,11 @@ pub enum Act {
     RetryHistory,
     CancelCtx,
     Login,
+    ChangeServer,
+    CheckServer,
+    AllowHttp,
+    HomeServer,
+    BackServer,
     Logout,
     Jump(Id),
     Complete(usize),
@@ -433,6 +441,7 @@ pub enum Popup {
     Ask(Ask),
     Verify(Box<crate::devices::Confirm>),
     Zone(me::zone::Panel),
+    Fonts(FontList),
     Note(Box<crate::notes::Form>),
     Way(crate::links::Way),
     Admin(Admin),
@@ -780,6 +789,8 @@ pub struct Config {
     /// Light, then dark.
     pub themes: [String; 2],
     pub instance: String,
+    pub allow_http: bool,
+    pub(crate) settings_unreadable: bool,
     pub follow_zone: String,
     pub last: Id,
     /// The channel last open in each server.
@@ -839,6 +850,8 @@ pub struct Config {
     pub folders: HashSet<i64>,
     /// How wide the channel list and the member list are.
     pub lists: [i32; 2],
+    pub resized: [bool; 2],
+    pub layout: crate::view::Layout,
     pub keys: crate::keys::Keys,
     pub tabs: Option<Box<crate::tabs::Tabs>>,
     pub tab_bar: bool,
@@ -851,13 +864,7 @@ impl Config {
         self.sizes[s as usize] as f32 / 100.0
     }
 
-    fn path() -> std::path::PathBuf {
-        crate::config_dir().join("config.toml")
-    }
-
-    pub fn load() -> Config {
-        let t: toml::Table =
-            std::fs::read_to_string(Self::path()).ok().and_then(|s| s.parse().ok()).unwrap_or_default();
+    pub(crate) fn from_table(t: toml::Table) -> Config {
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(str::to_string);
         let ids = t.get("collapsed").and_then(|v| v.as_array());
         let been = t.get("been").and_then(|v| v.as_table()).into_iter().flatten();
@@ -872,7 +879,18 @@ impl Config {
         };
         let on = |k: &str| t.get(k).and_then(|v| v.as_bool()).unwrap_or(true);
         let loud = |k: &str| t.get(k).and_then(|v| v.as_integer()).unwrap_or(100).clamp(0, 200) as i32;
+        let raw = s("instance").unwrap_or_else(|| crate::instance::HOME.into());
+        let instance = crate::instance::origin(&raw).unwrap_or(raw);
+        use crate::view::Layout;
+        let layout = if s("layout").as_deref() == Some("fluxer") { Layout::Fluxer } else { Layout::Nyxr };
+        let defaults = layout.metrics().lists;
+        let lists = [0, 1].map(|i| {
+            let v = t.get("lists").and_then(|v| v.get(i)).and_then(|v| v.as_integer());
+            v.map_or(defaults[i], |v| v.clamp(150, 440) as i32)
+        });
         Config {
+            settings_unreadable: false,
+            allow_http: s("allow_http").as_ref() == Some(&instance),
             display: crate::view::display::Display::load(&t),
             follow_zone: s("follow_zone").unwrap_or_default(),
             sizes: SIZES.map(|s| size(s.1)),
@@ -922,9 +940,10 @@ impl Config {
             folders: (t.get("folders").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_integer())
                 .collect(),
-            lists: [0, 1].map(|i| {
-                let v = t.get("lists").and_then(|v| v.get(i)).and_then(|v| v.as_integer());
-                v.map_or(crate::haul::LISTS[i], |v| v.clamp(150, 440) as i32)
+            layout,
+            lists,
+            resized: [0, 1].map(|i| {
+                t.get("resized").and_then(|v| v.get(i)).and_then(|v| v.as_bool()).unwrap_or(lists[i] != defaults[i])
             }),
             reasons: (t.get("reasons").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_str().map(str::to_string))
@@ -939,14 +958,14 @@ impl Config {
                 s("theme_dark").unwrap_or_else(|| "wired".into()),
             ],
             theme: s("theme").unwrap_or_else(|| "wired".into()),
-            instance: s("instance").unwrap_or_else(|| "https://fluxer.com".into()),
+            instance,
             last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
             been: been.filter_map(|(g, c)| Some((g.parse().ok()?, c.as_str()?.parse().ok()?))).collect(),
             collapsed: ids.into_iter().flatten().filter_map(|v| v.as_str()?.parse().ok()).collect(),
         }
     }
 
-    pub fn save(&self) {
+    pub(crate) fn table(&self) -> toml::Table {
         let mut t = toml::Table::new();
         self.display.save(&mut t);
         if !self.follow_zone.is_empty() {
@@ -957,6 +976,9 @@ impl Config {
         t.insert("theme_light".into(), self.themes[0].clone().into());
         t.insert("theme_dark".into(), self.themes[1].clone().into());
         t.insert("instance".into(), self.instance.clone().into());
+        if self.allow_http {
+            t.insert("allow_http".into(), self.instance.clone().into());
+        }
         t.insert("last_channel".into(), self.last.to_string().into());
         let mut c: Vec<String> = self.collapsed.iter().map(|i| i.to_string()).collect();
         c.sort();
@@ -982,6 +1004,10 @@ impl Config {
         }
         t.insert("inbox_off".into(), i64::from(self.inbox_off).into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
+        if self.layout == crate::view::Layout::Fluxer {
+            t.insert("layout".into(), "fluxer".into());
+        }
+        t.insert("resized".into(), self.resized.to_vec().into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
         t.insert("mod_view".into(), self.mod_view.into());
@@ -1022,11 +1048,7 @@ impl Config {
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
-        let _ = crate::os::own_dir(&crate::config_dir());
-        let tmp = Self::path().with_extension("tmp");
-        if std::fs::write(&tmp, t.to_string()).is_ok() {
-            let _ = std::fs::rename(tmp, Self::path());
-        }
+        t
     }
 }
 
@@ -1047,23 +1069,10 @@ impl Drop for Waits {
     }
 }
 
-pub fn token_path() -> std::path::PathBuf {
-    crate::config_dir().join("session")
-}
-
-fn save_token(t: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    crate::os::own_dir(&crate::config_dir())?;
-    let tmp = token_path().with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::os::private_file(&tmp)?;
-    f.write_all(t.as_bytes())?;
-    std::fs::rename(tmp, token_path())
-}
-
 #[derive(Clone, PartialEq)]
 pub enum Screen {
     Leaving,
+    Server { address: String, error: Option<String>, warn: bool, busy: bool },
     Login { code: Option<(String, String)>, error: Option<String>, busy: bool },
     Connecting,
     Incompatible,
@@ -1507,10 +1516,11 @@ impl App {
         a
     }
 
-    fn sign_in(&mut self) {
+    pub(crate) fn sign_in(&mut self) {
         self.offline = None;
-        match std::fs::read_to_string(token_path()) {
-            Ok(t) if !t.trim().is_empty() => self.net.connect(t.trim().to_string()),
+        self.screen = Screen::Connecting;
+        match self.net.http.saved(&self.net.http.session_path()) {
+            Some(t) => self.net.connect(t),
             _ => self.screen = Screen::Login { code: None, error: None, busy: false },
         }
     }
@@ -2524,11 +2534,12 @@ impl App {
             Ev::FileText(msg, id, got) => self.received_text(msg, id, got),
             Ev::PictureCopied(data) => self.picture_ready(data),
             Ev::Checked(r) => self.checked(r),
-            Ev::Discovered(h) => {
-                self.net = Net::start(*h, self.net.tx.clone());
-                self.sign_in();
-                self.all();
+            Ev::From(scope, event) => {
+                if scope.strong_count() != 0 {
+                    self.on_ev(*event);
+                }
             }
+            Ev::Discovered(server, result) => self.discovered(server, result),
             Ev::Ready(r) => self.ready(*r),
             Ev::Resumed => {
                 self.refresh_bookmarks();
@@ -2576,7 +2587,7 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                let _ = std::fs::remove_file(token_path());
+                let _ = std::fs::remove_file(self.net.http.session_path());
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
@@ -2596,7 +2607,7 @@ impl App {
                 self.all();
             }
             Ev::LoggedIn(t) => {
-                if let Err(e) = save_token(&t) {
+                if let Err(e) = self.net.http.save_session(&self.net.http.session_path(), &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -2606,7 +2617,11 @@ impl App {
             Ev::Create(m) => self.created(*m),
             Ev::VoiceState(v) => self.voice_state(*v),
             Ev::Way(w) => self.way_came(*w),
-            Ev::Call(c, over) => self.call_state(*c, over),
+            Ev::Call(c, over) => {
+                if self.net.http.voice {
+                    self.call_state(*c, over);
+                }
+            }
             Ev::Refused(code) => self.refused(&code),
             Ev::Stage(e) => self.stage_ev(e),
             Ev::Voice(no, n) => self.voice_news(no, n),
@@ -3721,10 +3736,18 @@ impl App {
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
-        let notice = crate::notify::Notice { account: self.d.me.id, chan, message, read: false, can_reply };
+        let notice = crate::notify::Notice {
+            server: self.notice_server(),
+            account: self.d.me.id,
+            chan,
+            message,
+            read: false,
+            can_reply,
+        };
         let waits = Waits::new();
+        let alive = self.net.lifetime();
         crate::net::spawn("notify", move || {
-            if crate::os::quiet() {
+            if crate::os::quiet() || alive.strong_count() == 0 {
                 return;
             }
             if sound && !crate::os::SYSTEM_SOUND {
@@ -3756,10 +3779,13 @@ impl App {
             Act::Block | Act::Row | Act::Volume(_) => {}
             Act::AgeMenu(id) => self.age_menu(id),
             Act::AcceptEntry => self.accept_entry(),
+            Act::Join(_) | Act::Call(_) | Act::RingMenu(_) | Act::RingPerson(..) if !self.net.http.voice => {
+                self.say("Calls are off on this server.")
+            }
             Act::Voice(id) if self.ask_entry(id, Act::Voice(id)) => {}
             Act::Voice(id) => {
                 self.open(id);
-                if self.d.can_in(id, 20) {
+                if self.net.http.voice && self.d.can_in(id, 20) {
                     self.join(id);
                 }
             }
@@ -3979,7 +4005,7 @@ impl App {
                     items.extend(self.bond_items(u.id).into_iter().filter(|(s, _)| s == "Friend nickname"));
                     items.push(("Copy user ID".into(), Act::CopyText(u.id.to_string())));
                 }
-                if self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
+                if self.net.http.voice && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
                     let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == id);
                     let voice = if ours { ("Leave", Act::Leave) } else { ("Join", Act::Join(id)) };
                     items.insert(0, (voice.0.into(), voice.1));
@@ -4031,6 +4057,23 @@ impl App {
             }
             Act::FavEmoji(e) => self.fav_emoji(e),
             Act::FavSticker(id) => self.fav_sticker(id),
+            Act::Layout(layout) => {
+                if layout == self.cfg.layout {
+                    return;
+                }
+                self.cfg.layout = layout;
+                for (i, width) in layout.metrics().lists.into_iter().enumerate() {
+                    if !self.cfg.resized[i] {
+                        self.cfg.lists[i] = width;
+                    }
+                }
+                self.cfg.save();
+                self.lay.clear();
+                self.sel = None;
+                self.bar = None;
+                self.reveal_channel = true;
+                self.all();
+            }
             Act::Faces(f) => {
                 self.cfg.faces = f;
                 self.cfg.save();
@@ -4038,6 +4081,7 @@ impl App {
             }
             Act::MarkRead(id) => self.ack(id),
             Act::MarkUnread(id) => self.mark_unread(id),
+            Act::Picker(Tab::Gifs, _) if !self.net.http.gifs => self.say("GIF search is off on this server."),
             Act::Picker(tab, react) => {
                 let same =
                     matches!(&self.popup, Some(Popup::Picker { tab: t, react: r, .. }) if *t == tab && *r == react);
@@ -4134,9 +4178,12 @@ impl App {
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
             Act::Theme(n) => self.preview_theme(&n),
-            Act::ChooseFont => self.choose_font(),
-            Act::Font(name) => {
-                self.cfg.display.font = name;
+            Act::ChooseFont(kind) => self.choose_font(kind),
+            Act::Font(kind, name) => {
+                if matches!(self.popup, Some(Popup::Fonts(_))) {
+                    self.close();
+                }
+                self.cfg.display.fonts[kind as usize] = name;
                 let theme = self.cfg.theme.clone();
                 self.set_theme(&theme);
             }
@@ -4215,7 +4262,15 @@ impl App {
             Act::Rework(n) => self.rework(&n),
             Act::Unsend(n) => self.unsend(&n),
             Act::RetryHistory => self.heal(),
+            Act::ChangeServer => self.change_server(),
+            Act::CheckServer => self.check_server(false),
+            Act::AllowHttp => self.check_server(true),
+            Act::HomeServer => self.try_server(crate::instance::HOME.into(), false),
+            Act::BackServer => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
             Act::Login => {
+                if !matches!(self.screen, Screen::Login { busy: false, .. }) {
+                    return;
+                }
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
@@ -4226,9 +4281,9 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                let _ = std::fs::remove_file(token_path());
-                crate::compose::forget_saved();
-                crate::recent::forget();
+                let _ = std::fs::remove_file(self.net.http.session_path());
+                crate::compose::forget_saved(&self.net.http.origin);
+                crate::recent::forget(&self.net.http.origin);
                 if self.cfg.tabs.take().is_some() {
                     self.cfg.save();
                 }
@@ -4743,7 +4798,8 @@ impl App {
         let old = std::mem::replace(&mut self.mouse, (x, y));
         let click = self.hit(x, y).is_some_and(|h| !matches!(h.act, Act::Row | Act::Block));
         // The bar of a server stands beside it, that of a message above it.
-        let (dx, dy) = (self.px(12.0), self.px(24.0));
+        let gutter = (self.metrics().rail - self.metrics().server) / 2.;
+        let (dx, dy) = (self.px(gutter + 2.), self.px(24.0));
         for r in self.glows.borrow().iter().filter(|r| r.contains(old.0, old.1) != r.contains(x, y)) {
             self.dirty = self.dirty.union(&Rect::new(r.x - dx, r.y - dy, r.w + 2 * dx, r.h + 2 * dy));
         }
@@ -5019,6 +5075,7 @@ impl App {
                 Popup::Picker { scroll, .. }
                 | Popup::Profile(Sheet { scroll, .. })
                 | Popup::Zone(me::zone::Panel { scroll, .. })
+                | Popup::Fonts(FontList { scroll, .. })
                 | Popup::Settings { scroll, .. }
                 | Popup::Threads(Threads { scroll, .. })
                 | Popup::Friends { scroll, .. }
@@ -5145,6 +5202,9 @@ impl App {
         }
         if self.line_key(&e) || self.mod_key(&e) || self.navigate(&e) {
             return;
+        }
+        if matches!(self.screen, Screen::Server { .. }) {
+            return self.server_key(e);
         }
         if self.screen != Screen::Main {
             if e.k == K::Enter && matches!(self.screen, Screen::Login { busy: false, .. }) {
@@ -5309,6 +5369,15 @@ impl App {
         }
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
+        if let Screen::Server { address, error, warn, busy: false } = &mut self.screen {
+            self.line.put(address, &line);
+            *error = None;
+            *warn = false;
+            return self.all();
+        }
+        if self.screen != Screen::Main {
+            return;
+        }
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
             Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),
@@ -5327,6 +5396,10 @@ impl App {
             ) => {
                 self.line.put(q, &line);
                 *scroll = 0.0;
+            }
+            Some(Popup::Fonts(p)) => {
+                self.line.put(&mut p.q, &line);
+                p.filter();
             }
             Some(Popup::Places(p)) => p.paste(&mut self.line, &line),
             Some(Popup::Switcher { q, sel, .. }) => {
@@ -5450,6 +5523,16 @@ impl App {
             return self.all();
         }
         match &mut self.popup {
+            Some(Popup::Fonts(p)) => match e.k {
+                K::Up | K::Down => p.step(e.k == K::Down),
+                K::Enter => {
+                    if let Some(act) = p.selected() {
+                        return self.act(act);
+                    }
+                }
+                _ if self.line.edit(&mut p.q, &e) => p.filter(),
+                _ => {}
+            },
             Some(Popup::Switcher { q, sel, items }) => match e.k {
                 K::Up => *sel = sel.saturating_sub(1),
                 K::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),
