@@ -285,7 +285,7 @@ impl App {
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());
         if m.webhook_id == 0 {
-            items.push(("More about this person".into(), Act::PersonMenu(m.author.id)));
+            items.push(("User actions".into(), Act::PersonMenu(m.author.id)));
         }
         if self.may_delete(&m) {
             let path = format!("/channels/{chan}/messages/{id}");

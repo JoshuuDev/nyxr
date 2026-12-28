@@ -155,7 +155,7 @@ impl App {
         // Only nyxr has these.
         let (tools, deeds) = split(self.judge_message_items(&m));
         if m.webhook_id == 0 {
-            v.push(("More about this person".into(), Act::PersonMenu(m.author.id)));
+            v.push(("User actions".into(), Act::PersonMenu(m.author.id)));
             v.push(copy("user ID", m.author.id));
         }
         v.extend(markdown);
