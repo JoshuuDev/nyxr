@@ -139,6 +139,8 @@ theme page
 wait 300
 check page
 size 700 420
+press More(*Settings(Look
+wait 100
 press Settings(Look
 press Make(New
 wait 200
