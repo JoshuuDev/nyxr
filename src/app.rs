@@ -1229,6 +1229,8 @@ pub struct App {
     pub floats: Option<crate::watch::Float>,
     pub cover: Rect,
     pub haul: crate::haul::Haul,
+    /// Room beside the cross of a settings window, until something is drawn there.
+    pub strip: Rect,
     pub sounds: crate::sounds::Sounds,
     pub toast: Option<(String, Instant)>,
     /// How long it is shown, and what its button takes back.
@@ -1398,6 +1400,7 @@ impl App {
             floats: None,
             cover: Rect::default(),
             haul: Default::default(),
+            strip: Rect::default(),
             sounds: Default::default(),
             toast: None,
             toast_for: TOAST,
@@ -5453,7 +5456,7 @@ impl App {
                 return self.admin_typed();
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {
@@ -5621,7 +5624,7 @@ impl App {
                 self.line.edit(&mut a.q, &e);
             }
             Some(
-                Popup::Settings { page: me::Page::Keys, q, scroll }
+                Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
                 | Popup::Group(crate::group::Pick { q, scroll, .. }),
             ) => {

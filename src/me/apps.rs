@@ -47,7 +47,7 @@ fn permission(scope: &str) -> &str {
 impl App {
     pub(super) fn apps_listing(&self) -> Listing {
         let mut rows = Vec::new();
-        let mut buttons = vec![];
+        let mut buttons = vec![("Back", Act::Settings(Page::Account))];
         let message = if self.cfg.streamer {
             "Apps are hidden in streamer mode"
         } else {

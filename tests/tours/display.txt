@@ -65,6 +65,7 @@ wait 300
 shot comfortable-page.png
 key ctrl+t
 press Settings(Chat
+wheel -3000
 press ChooseFont(Names)
 type unlikely to match a family 832109
 field empty list

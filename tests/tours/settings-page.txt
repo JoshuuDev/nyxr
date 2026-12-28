@@ -1,0 +1,215 @@
+# Every page of the settings, wide, narrow and short.
+size 1360 900
+wait 300
+press Login
+wait 3000
+theme page
+key ctrl+,
+wait 600
+press Settings(Profile)
+wait 400
+shot settings-page-profile.png
+size 900 460
+wait 50
+shot settings-page-profile-short.png
+size 470 760
+wait 50
+shot settings-page-profile-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Status)
+wait 400
+shot settings-page-status.png
+size 900 460
+wait 50
+shot settings-page-status-short.png
+size 470 760
+wait 50
+shot settings-page-status-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Privacy)
+wait 400
+shot settings-page-privacy.png
+size 900 460
+wait 50
+shot settings-page-privacy-short.png
+size 470 760
+wait 50
+shot settings-page-privacy-narrow.png
+wheel -5000
+wait 50
+shot settings-page-privacy-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 400
+shot settings-page-account.png
+size 900 460
+wait 50
+shot settings-page-account-short.png
+size 470 760
+wait 50
+shot settings-page-account-narrow.png
+wheel -5000
+wait 50
+shot settings-page-account-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Look)
+wait 400
+shot settings-page-look.png
+size 900 460
+wait 50
+shot settings-page-look-short.png
+size 470 760
+wait 50
+shot settings-page-look-narrow.png
+wheel -5000
+wait 50
+shot settings-page-look-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Interface)
+wait 400
+shot settings-page-interface.png
+size 900 460
+wait 50
+shot settings-page-interface-short.png
+size 470 760
+wait 50
+shot settings-page-interface-narrow.png
+wheel -5000
+wait 50
+shot settings-page-interface-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Chat)
+wait 400
+shot settings-page-chat.png
+size 900 460
+wait 50
+shot settings-page-chat-short.png
+size 470 760
+wait 50
+shot settings-page-chat-narrow.png
+wheel -5000
+wait 50
+shot settings-page-chat-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Alerts)
+wait 400
+shot settings-page-alerts.png
+size 900 460
+wait 50
+shot settings-page-alerts-short.png
+size 470 760
+wait 50
+shot settings-page-alerts-narrow.png
+wheel -5000
+wait 50
+shot settings-page-alerts-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Voice)
+wait 400
+shot settings-page-voice.png
+size 900 460
+wait 50
+shot settings-page-voice-short.png
+size 470 760
+wait 50
+shot settings-page-voice-narrow.png
+wheel -5000
+wait 50
+shot settings-page-voice-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Keys)
+wait 400
+shot settings-page-keys.png
+size 900 460
+wait 50
+shot settings-page-keys-short.png
+size 470 760
+wait 50
+shot settings-page-keys-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Desktop)
+wait 400
+shot settings-page-desktop.png
+size 900 460
+wait 50
+shot settings-page-desktop-short.png
+size 470 760
+wait 50
+shot settings-page-desktop-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(About)
+wait 400
+shot settings-page-about.png
+size 900 460
+wait 50
+shot settings-page-about-short.png
+size 470 760
+wait 50
+shot settings-page-about-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Apps)
+wait 400
+shot settings-page-apps.png
+size 900 460
+wait 50
+shot settings-page-apps-short.png
+size 470 760
+wait 50
+shot settings-page-apps-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Connections)
+wait 400
+shot settings-page-connections.png
+size 900 460
+wait 50
+shot settings-page-connections-short.png
+size 470 760
+wait 50
+shot settings-page-connections-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Profile)
+wait 300
+press Settings(ProfileBadges)
+wait 400
+shot settings-page-profilebadges.png
+size 900 460
+wait 50
+shot settings-page-profilebadges-short.png
+size 470 760
+wait 50
+shot settings-page-profilebadges-narrow.png
+check narrow
+size 1360 900
+wait 50

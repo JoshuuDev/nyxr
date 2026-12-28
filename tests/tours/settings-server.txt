@@ -1,0 +1,80 @@
+# Server settings in a narrow and a short window.
+size 1360 900
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+theme plain
+right 30 182
+press Admin(*Overview)
+wait 800
+shot server-plain-overview.png
+size 900 460
+wait 50
+shot server-short-overview.png
+size 470 760
+wait 50
+shot server-narrow-overview.png
+check overview
+size 1360 900
+press Admin(*Channels
+wait 200
+shot server-plain-channels.png
+size 470 760
+wait 50
+shot server-narrow-channels.png
+size 1360 900
+press Admin(*Roles)
+press Admin(*Role(8000
+wait 200
+shot server-plain-role.png
+size 470 760
+wait 50
+shot server-narrow-role.png
+check role
+size 1360 900
+press Admin(*Webhooks(
+wait 700
+shot server-plain-webhooks.png
+size 470 760
+wait 50
+shot server-narrow-webhooks.png
+size 1360 900
+press Admin(*Members
+wait 700
+shot server-plain-members.png
+size 470 760
+wait 50
+shot server-narrow-members.png
+check members
+size 1360 900
+press Admin(*Log(0, 0
+wait 600
+shot server-plain-log.png
+size 470 760
+wait 50
+shot server-narrow-log.png
+size 1360 900
+press Admin(*Overview)
+wait 600
+press Admin(*Appearance)
+wait 600
+size 470 760
+wait 50
+shot server-narrow-appearance.png
+check appearance
+size 1360 900
+key esc
+right 110 124
+press Admin(*Access(
+press Admin(*Access(*, 8000))
+wait 200
+theme page
+shot server-page-access.png
+size 470 760
+wait 50
+shot server-narrow-access.png
+check access

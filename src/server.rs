@@ -183,11 +183,12 @@ impl App {
             main: act,
             ..Default::default()
         };
+        let one = |s: &str, on: bool, act: Option<Act>| Line { mark: Mark::One, ..switch(s, on, act) };
         let mut v = vec![head("New members")];
         let chan = self.d.channels.get(&o.system_channel_id);
         v.push(Line {
             text: "Announced in".into(),
-            sub: chan.map_or("no channel".into(), |c| format!("{}{}", c.mark(), c.name)),
+            now: chan.map_or("No channel".into(), |c| format!("{}{}", c.mark(), c.name)),
             acts: vec![("Change", Act::Admin(g, Page::SystemChannel))],
             ..Default::default()
         });
@@ -198,19 +199,19 @@ impl App {
         v.push(head("Notify members of"));
         for (n, name) in [(0, "All messages"), (1, "Only mentions")] {
             let on = o.default_message_notifications == n;
-            v.push(switch(name, on, Some(edit(json!({"default_message_notifications": n})))));
+            v.push(one(name, on, Some(edit(json!({"default_message_notifications": n})))));
         }
         v.push(head("Who may write"));
         // A server people can find has to ask for something.
         let found = o.features.iter().any(|f| f == "DISCOVERABLE");
         for (n, name) in LEVELS.iter().enumerate() {
             let act = (!found || n > 0).then(|| edit(json!({"verification_level": n})));
-            v.push(switch(name, usize::from(o.verification_level) == n, act));
+            v.push(one(name, usize::from(o.verification_level) == n, act));
         }
         v.push(head("Explicit media"));
         for (n, name) in FILTERS.iter().enumerate() {
             let on = if found { n == 2 } else { usize::from(o.explicit_content_filter) == n };
-            v.push(switch(name, on, (!found).then(|| edit(json!({"explicit_content_filter": n})))));
+            v.push(one(name, on, (!found).then(|| edit(json!({"explicit_content_filter": n})))));
         }
         if o.features.iter().any(|f| f == "VANITY_URL") {
             v.push(head("The server's own invite link"));

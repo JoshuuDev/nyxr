@@ -114,7 +114,7 @@ impl App {
             },
             Line {
                 text: "Temporary membership".into(),
-                sub: "Ends on disconnect unless given a role".into(),
+                hint: "Ends when they disconnect, unless they were given a role.".into(),
                 on: Some(f.temporary),
                 main: Some(Act::Invitation(Do::Temporary)),
                 ..Default::default()

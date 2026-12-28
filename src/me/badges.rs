@@ -98,8 +98,9 @@ impl App {
     }
 
     pub(super) fn badge_listing(&self) -> Listing {
+        let back = ("Back", Act::Settings(Page::Profile));
         if self.cfg.streamer {
-            return ("Badges are hidden in streamer mode.".into(), vec![], vec![]);
+            return ("Badges are hidden in streamer mode.".into(), vec![back], vec![]);
         }
         let mut rows = Vec::new();
         let message = match &self.profile_badges {
@@ -124,7 +125,7 @@ impl App {
         if !message.is_empty() {
             rows.push(Line { text: message.into(), ..Default::default() });
         }
-        ("Show on my profile".into(), vec![("Refresh", Act::Settings(Page::ProfileBadges))], rows)
+        ("Show on my profile".into(), vec![back, ("Refresh", Act::Settings(Page::ProfileBadges))], rows)
     }
 }
 

@@ -24,6 +24,7 @@ fn guild_switch(g: &Guild, bots: bool, restricted: &[Id]) -> Line {
         text: format!("{who} {}", g.name),
         sub: if disabled { "Off for this server".into() } else { String::new() },
         on: Some(on),
+        mark: Mark::Many,
         main: (!disabled).then_some(Act::GuildDms { guild: g.id, bots, allow: !on }),
         ..Default::default()
     }
@@ -45,19 +46,24 @@ fn restriction_patch(s: &Settings, guild: Id, bots: bool, allow: bool) -> Value 
 impl App {
     pub(super) fn message_lines(&self, rows: &mut Vec<Line>) {
         let s = &self.d.set;
+        rows.push(heading("Groups and blocked people"));
         if let Some(flags) = s.group_dm_add_permission_flags {
             let choices = GROUPS
                 .into_iter()
                 .map(|(value, label)| (label.into(), self.set(json!({"group_dm_add_permission_flags": value}))))
                 .collect();
-            rows.push(crate::admin::heading("Who can add you to group chats"));
             rows.push(Line {
-                text: group_label(flags).into(),
-                acts: vec![("Change", Act::More(choices))],
+                text: "Who can add you to group chats".into(),
+                acts: vec![(group_label(flags), Act::More(choices))],
                 ..Default::default()
             });
         }
-        rows.push(crate::admin::heading("Who can message you first, besides friends"));
+        rows.push(Line {
+            text: "Blocked people".into(),
+            acts: vec![("Show", Act::Friends(crate::friends::Circle::Blocked))],
+            ..Default::default()
+        });
+        rows.push(heading("Who can message you first, besides friends"));
         for g in &self.d.guilds {
             rows.push(guild_switch(g, false, &s.restricted_guilds));
             rows.push(guild_switch(g, true, &s.bot_restricted_guilds));

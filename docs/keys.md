@@ -1,6 +1,7 @@
 # Keys
 
-These are the keys as shipped. Change them in Settings, under Keys. Copying,
+These are the keys as shipped. Change them in Settings, under Keys,
+which can be searched. Copying,
 pasting, Up, Shift+Enter and Esc stay as they are.
 
 | Key | Action |
@@ -24,7 +25,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Ctrl+G | GIFs |
 | Ctrl+E | Emoji |
 | Ctrl+, | Settings and your profile |
-| Ctrl+T | Themes and sizes |
+| Ctrl+T | Themes and layout |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom, also Ctrl+scroll |
 | Alt+Left, Alt+Right | Back and forward, also the side mouse buttons |
 | Up | Edit your last message |
