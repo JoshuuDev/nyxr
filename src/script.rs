@@ -396,7 +396,7 @@ pub fn run(path: &str) {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
                 println!(
                     "log session {arg}: {}, pictures {}, {}",
-                    there(crate::app::token_path()),
+                    there(crate::home::token_path(&a.cfg.instance)),
                     there(crate::cache_dir().join("img")),
                     if a.quit { "ends" } else { "goes on" }
                 );

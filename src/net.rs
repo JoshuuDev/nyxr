@@ -51,7 +51,11 @@ pub enum Ev {
         code: String,
         url: String,
     },
-    LoggedIn(String),
+    /// From which server the session is.
+    LoggedIn {
+        instance: String,
+        token: String,
+    },
     LoginFailed(String),
     Create(Box<Message>),
     Update(Box<MessagePatch>),
@@ -328,6 +332,8 @@ pub struct Http {
     pub presigned: bool,
     pub dms_disabled: bool,
     pub enforced: bool,
+    /// The address this was looked up at.
+    pub instance: String,
     pub api: String,
     pub media: String,
     pub gateway: String,
@@ -389,6 +395,7 @@ impl Http {
     fn empty() -> Self {
         Self {
             agent: agent(),
+            instance: String::new(),
             api: String::new(),
             media: String::new(),
             gateway: String::new(),
@@ -408,8 +415,11 @@ impl Http {
 
     /// Reads the instance's discovery document to find its endpoints.
     pub fn discover(instance: &str) -> Res<Http> {
+        // The settings can be edited by hand.
+        crate::home::address(instance)?;
         let agent = agent();
         let request = agent.get(format!("{instance}/.well-known/fluxer")).config();
+        let request = request.https_only(instance.starts_with("https://"));
         let mut r = request.timeout_global(Some(Duration::from_secs(15))).build().call().map_err(|e| {
             trace::note(|| format!("looking up the instance failed ({})", trace::why(&e.to_string())));
             "check your connection".to_string()
@@ -423,7 +433,11 @@ impl Http {
         if api.is_empty() || ep("gateway").is_empty() {
             return Err(format!("{instance} is not a Fluxer instance"));
         }
+        if ![&api, &ep("gateway"), &ep("webapp")].iter().all(|e| e.is_empty() || crate::home::safe(instance, e)) {
+            return Err(format!("{instance} wants a connection without https"));
+        }
         Ok(Http {
+            instance: instance.into(),
             api,
             media: ep("media"),
             gateway: ep("gateway"),
@@ -792,7 +806,11 @@ impl Net {
         spawn("discovery", move || {
             let mut delay = 1;
             while waiting.strong_count() != 0 {
-                match Http::discover(&instance) {
+                let found = Http::discover(&instance);
+                if waiting.strong_count() == 0 {
+                    return;
+                }
+                match found {
                     Ok(h) => return tell(Ev::Discovered(Box::new(h))),
                     Err(e) => tell(Ev::Offline(Some(e))),
                 }
@@ -940,7 +958,7 @@ fn login(h: &Http, tx: &Tx) -> Res<()> {
         match (p.status.as_str(), p.token) {
             ("pending", _) => {}
             ("completed", Some(t)) => {
-                tx(Ev::LoggedIn(t));
+                tx(Ev::LoggedIn { instance: h.instance.clone(), token: t });
                 return Ok(());
             }
             ("denied", _) => return Err("Sign-in declined. Sign in again for a new code.".into()),

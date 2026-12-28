@@ -31,6 +31,7 @@ mod gift;
 mod group;
 mod haul;
 mod here;
+mod home;
 mod icons;
 mod images;
 mod inbox;

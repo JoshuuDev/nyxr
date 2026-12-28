@@ -526,6 +526,7 @@ impl App {
         self.popup_goes(cv);
         cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
         match self.screen.clone() {
+            Screen::Login { .. } | Screen::Connecting if self.home_view(cv) => {}
             Screen::Login { code, error, busy } => self.login_view(cv, code, error, busy),
             Screen::Leaving => self.centre(cv, "Signing out", Rect::new(0, 0, w, h), Face::Ui, t.colors.muted),
             Screen::Incompatible => self.centre(
@@ -537,10 +538,19 @@ impl App {
             ),
             Screen::Connecting => {
                 let s = match &self.offline {
-                    Some(e) => format!("Can't reach Fluxer: {e}. Trying again."),
+                    Some(e) if self.cfg.instance == crate::home::OFFICIAL => {
+                        format!("Can't reach Fluxer: {e}. Trying again.")
+                    }
+                    Some(e) => format!("Can't reach {}: {e}. Trying again.", crate::home::name(&self.cfg.instance)),
                     None => "Connecting".into(),
                 };
                 self.centre(cv, &s, Rect::new(0, 0, w, h), Face::Ui, t.colors.muted);
+                // Nobody should be stuck with a server that is gone.
+                if self.offline.is_some() && self.net.http.api.is_empty() {
+                    let (bw, line) = (self.px(260.0), self.px(40.0));
+                    let r = Rect::new((w - bw) / 2, h / 2 + line, bw, line);
+                    self.button(cv, r, "Use another server", Act::Home(crate::home::Do::Ask), false);
+                }
             }
             Screen::Main => {
                 self.main_view(cv);
@@ -624,7 +634,12 @@ impl App {
             self.centre(cv, &s, r, Face::Ui, if error.is_some() { c.danger } else { c.muted });
             r.y += line + line / 2;
             self.button(cv, btn(r), "Sign in", Act::Login, true);
+            r.y += line + self.px(8.0);
+            self.button(cv, btn(r), "Use another server", Act::Home(crate::home::Do::Ask), false);
         }
+        r.y += line + self.px(8.0);
+        let s = format!("Server: {}", crate::home::name(&self.cfg.instance));
+        self.centre(cv, &s, r, Face::Ui, c.faint);
     }
 
     fn main_view(&mut self, cv: &mut Canvas) {

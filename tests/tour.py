@@ -148,6 +148,8 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
+    "another-server": [r'log field written: "http://127\.0\.0\.1:\d+/channels/@me"', r'log session moved: gone', r'log session kept: there',
+                       r'log where arrived: \w', r'log where again: \w'],
     "leaving": [r'POST /auth/logout ', r'log session before: there, pictures there, goes on', r'log session unheard: gone, pictures gone, goes on',
                 r'log session after: gone, pictures gone, ends'],
     "search-tools": [r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "asc"', r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "desc"',
@@ -457,6 +459,15 @@ def run(tour, binary, out, verbose=False, server_args=()):
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
         (conf / "config.toml").write_text(f'instance = "{base}"\n')
+        own = conf / f"session-127.0.0.1+{port}+http"
+        if tour.stem == "another-server":
+            # Nothing answers at the first one. Neither its session nor one from an earlier version may go anywhere else.
+            (conf / "config.toml").write_text('instance = "http://127.0.0.1:1"\n')
+            (conf / "session-127.0.0.1+1+http").write_text("first-token")
+            (conf / "session").write_text("old-token")
+            steps = tour.read_text().replace("$server", base)
+            tour = pathlib.Path(d, tour.name)
+            tour.write_text(steps)
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
         # In the afternoon, so that no line between two days gets in the way.
@@ -491,7 +502,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         # Switched off, nothing about what went on is kept.
         kept = pathlib.Path(d, "cache/nyxr")
         if tour.stem == "trouble":
-            bad += trouble_kept(kept, (conf / "session").read_text().strip())
+            bad += trouble_kept(kept, own.read_text().strip())
         elif (kept / "trouble").exists() or (kept / "debug.log").exists():
             bad.append("a debug log or report was made without being asked for")
         if tour.stem == "devices":
@@ -505,8 +516,15 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem == "network":
             import mock_network
             bad += mock_network.check(log, p.stdout)
-        elif tour.stem != "leaving" and not (conf / "session").exists():
+        elif tour.stem != "leaving" and not own.exists():
             bad.append("the session was not saved")
+        if tour.stem == "another-server":
+            if (conf / "session").exists() or (conf / "session-127.0.0.1+1+http").read_text() != "first-token":
+                bad.append("the wrong session was kept or forgotten")
+            if f'instance = "{base}"' not in (conf / "config.toml").read_text():
+                bad.append("the other server was not remembered")
+            if ["FOREIGN SESSION"] in log or ["WS", 2, "identify"] not in log:
+                bad.append("the session of one server was sent to another")
     if p.returncode:
         bad.append(f"exit {p.returncode}: {p.stderr.strip()[-600:]}")
     bad += [x for x in p.stderr.splitlines() if "skipped an event" in x]
@@ -518,7 +536,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append(f"only {len(checks)} checks ran")
     bad += [f"{name}: {n} stale pixels" for name, n in checks if n != "0"]
     bad += [x for x in log if isinstance(x, str)]
-    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list)]
+    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list) and len(x) > 2]
     sent += re.findall("^(?:copied |opened |log ).*", p.stdout, re.M)
     bad += [f"no request like {e}" for e in EXPECT.get(tour.stem, []) if not any(re.search(e, s) for s in sent)]
     bad += [f"must not be sent: {s}" for s in sent if any(re.search(n, s) for n in NEVER)]

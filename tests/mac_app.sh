@@ -14,7 +14,7 @@ server=$!
 trap 'kill $server; pkill -f "$app/Contents/MacOS/nyxr" || true; rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/nyxr"
 printf 'instance = "http://127.0.0.1:%s"\n' $port > "$tmp/nyxr/config.toml"
-printf mock-token > "$tmp/nyxr/session"
+printf mock-token > "$tmp/nyxr/session-127.0.0.1+$port+http"
 sleep 1
 open -n --env XDG_CONFIG_HOME="$tmp" --env XDG_CACHE_HOME="$tmp/cache" "$app"
 sleep 6

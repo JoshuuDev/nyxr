@@ -54,6 +54,15 @@
   picture shows the messages that were in the window. Nothing is sent. The ten newest
   reports are kept. You can give it a key in Settings, Keys.
 
+**Servers that people host themselves**
+
+- "Use another server" on the sign-in screen signs in to a Fluxer server other than
+  fluxer.com. It is also there when the server can't be reached.
+- Every server has a session of its own. Before, changing `instance` in `config.toml` while
+  signed in sent the session of the old server to the new one. If you already used another
+  server, you have to sign in there once more.
+- Addresses without `https` are refused, except on the same computer.
+
 **Fixes**
 
 - Unlocking a channel you locked brings back exactly what was allowed before, not only

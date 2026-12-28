@@ -253,6 +253,7 @@ pub enum Act {
     RetryHistory,
     CancelCtx,
     Login,
+    Home(crate::home::Do),
     Logout,
     Jump(Id),
     Complete(usize),
@@ -957,7 +958,7 @@ impl Config {
                 s("theme_dark").unwrap_or_else(|| "wired".into()),
             ],
             theme: s("theme").unwrap_or_else(|| "wired".into()),
-            instance: s("instance").unwrap_or_else(|| "https://fluxer.com".into()),
+            instance: s("instance").map_or(crate::home::OFFICIAL.into(), |i| crate::home::address(&i).unwrap_or(i)),
             last: s("last_channel").and_then(|s| s.parse().ok()).unwrap_or(0),
             been: been.filter_map(|(g, c)| Some((g.parse().ok()?, c.as_str()?.parse().ok()?))).collect(),
             collapsed: ids.into_iter().flatten().filter_map(|v| v.as_str()?.parse().ok()).collect(),
@@ -1067,20 +1068,6 @@ impl Drop for Waits {
     fn drop(&mut self) {
         WAITING.fetch_sub(1, Relaxed);
     }
-}
-
-pub fn token_path() -> std::path::PathBuf {
-    crate::config_dir().join("session")
-}
-
-fn save_token(t: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    crate::os::own_dir(&crate::config_dir())?;
-    let tmp = token_path().with_extension("tmp");
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::os::private_file(&tmp)?;
-    f.write_all(t.as_bytes())?;
-    std::fs::rename(tmp, token_path())
 }
 
 #[derive(Clone, PartialEq)]
@@ -1249,6 +1236,8 @@ pub struct App {
     pub picks: Option<crate::judge::Picks>,
     /// Whether Shift is down.
     pub shift: bool,
+    /// Another server that is being chosen.
+    pub home: Option<crate::home::Asked>,
     pub offline: Option<String>,
     pub typing: Vec<(Id, Id, Instant)>,
     /// The moving dots on screen, which one is lit, and when the next one is.
@@ -1417,6 +1406,7 @@ impl App {
             undo: Vec::new(),
             picks: None,
             shift: false,
+            home: None,
             offline: None,
             typing: Vec::new(),
             dots: Vec::new(),
@@ -1529,14 +1519,6 @@ impl App {
             a.sign_in();
         }
         a
-    }
-
-    fn sign_in(&mut self) {
-        self.offline = None;
-        match std::fs::read_to_string(token_path()) {
-            Ok(t) if !t.trim().is_empty() => self.net.connect(t.trim().to_string()),
-            _ => self.screen = Screen::Login { code: None, error: None, busy: false },
-        }
     }
 
     pub fn px(&self, n: f32) -> i32 {
@@ -2549,6 +2531,10 @@ impl App {
             Ev::PictureCopied(data) => self.picture_ready(data),
             Ev::Checked(r) => self.checked(r),
             Ev::Discovered(h) => {
+                // Another server may have been chosen while this one was looked up.
+                if h.instance != self.cfg.instance || !self.net.http.api.is_empty() {
+                    return;
+                }
                 self.net = Net::start(*h, self.net.tx.clone());
                 self.sign_in();
                 self.all();
@@ -2600,7 +2586,7 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                let _ = std::fs::remove_file(token_path());
+                self.forget_token();
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
@@ -2619,8 +2605,11 @@ impl App {
                 self.screen = Screen::Login { code: None, error: Some(e), busy: false };
                 self.all();
             }
-            Ev::LoggedIn(t) => {
-                if let Err(e) = save_token(&t) {
+            Ev::LoggedIn { instance, token: t } => {
+                if instance != self.cfg.instance {
+                    return;
+                }
+                if let Err(e) = crate::home::save_token(&instance, &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -4250,6 +4239,7 @@ impl App {
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
+            Act::Home(d) => self.home_act(d),
             Act::Logout => {
                 self.confirmed = None;
                 self.zone_pending = None;
@@ -4257,7 +4247,7 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                let _ = std::fs::remove_file(token_path());
+                self.forget_token();
                 crate::compose::forget_saved();
                 crate::recent::forget();
                 if self.cfg.tabs.take().is_some() {
@@ -5178,6 +5168,9 @@ impl App {
             return;
         }
         if self.screen != Screen::Main {
+            if self.home_key(&e) {
+                return;
+            }
             if e.k == K::Enter && matches!(self.screen, Screen::Login { busy: false, .. }) {
                 self.act(Act::Login);
             }
@@ -5340,6 +5333,9 @@ impl App {
         }
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
+        if self.home_paste(&line) {
+            return;
+        }
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
             Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),

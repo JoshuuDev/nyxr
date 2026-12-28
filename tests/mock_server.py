@@ -849,6 +849,8 @@ class H(BaseHTTPRequestHandler):
             if opt.first and (status := next(first_codes, None)):
                 return self.out({"status": status})
             return self.out({"status": "completed", "token": "mock-token"})
+        if self.headers.get("Authorization") not in (None, "mock-token"):
+            LOG.append(["FOREIGN SESSION"])
         if self.headers.get("Authorization") != "mock-token":
             return self.out({"message": "Unauthorized"}, 401)
         if m := re.fullmatch(r"/reports/flows/(message|user|guild)(/submissions)?", path):
@@ -1731,6 +1733,8 @@ class H(BaseHTTPRequestHandler):
 
     def op(self, f):
         LOG.append(["WS", f["op"], f["d"] if f["op"] != 2 else "identify"])
+        if f["op"] in (2, 6) and f["d"]["token"] != "mock-token":
+            LOG.append(["FOREIGN SESSION"])
         if f["op"] == 1:
             self.frame({"op": 11})
         elif f["op"] == 6 and STALE:
