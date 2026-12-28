@@ -345,7 +345,7 @@ impl App {
     }
 
     /// The square for a folder: its servers in small while closed, and its
-    /// a folder or its initial while open.
+    /// sign or first letter while open.
     pub fn folder_tile(
         &mut self,
         cv: &mut Canvas,
