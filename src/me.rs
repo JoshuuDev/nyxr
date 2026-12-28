@@ -871,6 +871,15 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let pad = self.px(14.0);
+        let local = f.guild == 0 && !self.cfg.streamer && f.was.may_customize(&self.net.http);
+        let more = [("Local time", Act::Zone(zone::Action::Open)), ("Badges", Act::Settings(Page::ProfileBadges))];
+        // Beside the cross, or in a row of the form where there is no room for that.
+        let beside = local && !self.strip.empty();
+        if beside {
+            let ink = self.ink();
+            self.top_view(cv, area, "", more.to_vec(), ink);
+        }
+        let local = local && !beside;
         let footer = f.sent.is_some() || f.changed();
         let foot = if footer { self.px(44.0) } else { 0 };
         let view = Rect::new(area.x, area.y, area.w, area.h - foot);
@@ -882,7 +891,6 @@ impl App {
         let (gap, label, inner) = (self.px(10.0), self.px(20.0), self.px(8.0));
         let bio_h = 6 * lh + 2 * inner;
         let one = lh + 2 * inner;
-        let local = f.guild == 0 && !self.cfg.streamer && f.was.may_customize(&self.net.http);
         let pics = (1 + i32::from(f.banner) + i32::from(local)) * self.px(34.0) + gap;
         let title = if f.guild == 0 { 0 } else { self.px(58.0) };
         let mut total = title + pics;
@@ -913,30 +921,29 @@ impl App {
         let avatar = !f.was.user.avatar.is_empty();
         let banner = f.banner && !f.was.profile.banner.is_empty();
         let (bw, near) = (self.px(84.0).min(fw / 3), self.px(6.0));
-        let change = view.x + fw - if avatar || banner { 2 * bw + near } else { bw };
         for (name, which, has) in
             [("Picture", "avatar", avatar), ("Banner", "banner", banner)].into_iter().take(1 + usize::from(f.banner))
         {
             let h = self.px(30.0);
             self.txt(cv, name, view.x, y + h / 2, fw / 3, Face::Ui, c.text);
-            let b = Rect::new(change, y, bw, h);
+            let b = Rect::new(view.x + fw - bw, y, bw, h);
             self.button_in(cv, view, b, "Change", Act::Picture(which));
             if has {
                 let act = Act::NoPicture(which, false);
-                self.button_in(cv, view, Rect::new(b.right() + near, y, bw, h), "Remove", act);
+                self.button_in(cv, view, Rect::new(b.x - near - bw, y, bw, h), "Remove", act);
             }
             y += self.px(34.0);
         }
         if local {
             // On the same edge as the buttons above.
             let half = (fw - near) / 2;
-            let w = (self.tw("Badges", Face::Ui) + self.px(24.0)).min(half);
-            let b = Rect::new(view.x + fw - w, y, w, self.px(30.0));
-            self.button_in(cv, view, b, "Badges", Act::Settings(Page::ProfileBadges));
-            let w = (self.tw("Local time", Face::Ui) + self.px(24.0)).min(half);
-            let b = Rect::new(b.x - near - w, y, w, b.h);
-            self.button_in(cv, view, b, "Local time", Act::Zone(zone::Action::Open));
-            self.txt(cv, "Also shown", view.x, y + b.h / 2, b.x - view.x, Face::Ui, c.text);
+            let mut x = view.x + fw;
+            for (s, act) in more.into_iter().rev() {
+                let w = (self.tw(s, Face::Ui) + self.px(24.0)).min(half);
+                self.button_in(cv, view, Rect::new(x - w, y, w, self.px(30.0)), s, act);
+                x -= w + near;
+            }
+            self.txt(cv, "Also shown", view.x, y + self.px(15.0), x - view.x, Face::Ui, c.text);
             y += self.px(34.0);
         }
         y += gap;
