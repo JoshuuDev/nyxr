@@ -55,6 +55,19 @@ is how readable the colours of roles are made, from 1 to 7. `message_gap`
 is the space between two speakers, from 4 to 32. Every setting is listed in
 [themes/page.toml](../themes/page.toml).
 
+## Personal fonts
+
+In Settings → Chat, choose the font for the interface, names or code.
+Type part of a family name, scroll or use the arrow keys, then click or
+press Enter. Escape cancels. The mark on the left shows the current choice.
+Code lists only fonts marked as monospace by the system.
+
+Each choice takes effect immediately and applies across themes and layouts.
+Choose **From the theme** at the top to reset that one font. If a family
+is missing, nyxr uses the theme until the family is available again.
+The theme maker previews and saves the theme's own fonts. Personal choices
+stay on this computer under `interface_font`, `names_font` and `code_font`.
+
 ## Layout
 
 Settings → Look lets you switch between **nyxr** (the default) and **Fluxer**.

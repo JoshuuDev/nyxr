@@ -17,6 +17,8 @@ use crate::prefs::{self, Prefs};
 use crate::text::{self, Fonts, Span};
 use crate::theme::{self, Theme};
 use crate::threads::{self, Forum, Threads};
+use crate::view::display::Font;
+use crate::view::fonts::FontList;
 use cosmic_text::{
     Action, Attrs, Buffer, Cursor, Edit, Editor, Family, FontSystem, Metrics, Motion, Selection, Shaping, Wrap,
 };
@@ -200,8 +202,8 @@ pub enum Act {
     Emoji(Emoji),
     Sticker(Id),
     Theme(String),
-    ChooseFont,
-    Font(String),
+    ChooseFont(Font),
+    Font(Font, String),
     /// Own themes: making, changing and sharing them.
     Make(maker::Do),
     /// The settings window, at one of its pages.
@@ -439,6 +441,7 @@ pub enum Popup {
     Ask(Ask),
     Verify(Box<crate::devices::Confirm>),
     Zone(me::zone::Panel),
+    Fonts(FontList),
     Note(Box<crate::notes::Form>),
     Way(crate::links::Way),
     Admin(Admin),
@@ -4171,9 +4174,12 @@ impl App {
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
             Act::Theme(n) => self.preview_theme(&n),
-            Act::ChooseFont => self.choose_font(),
-            Act::Font(name) => {
-                self.cfg.display.fonts[0] = name;
+            Act::ChooseFont(kind) => self.choose_font(kind),
+            Act::Font(kind, name) => {
+                if matches!(self.popup, Some(Popup::Fonts(_))) {
+                    self.close();
+                }
+                self.cfg.display.fonts[kind as usize] = name;
                 let theme = self.cfg.theme.clone();
                 self.set_theme(&theme);
             }
@@ -5065,6 +5071,7 @@ impl App {
                 Popup::Picker { scroll, .. }
                 | Popup::Profile(Sheet { scroll, .. })
                 | Popup::Zone(me::zone::Panel { scroll, .. })
+                | Popup::Fonts(FontList { scroll, .. })
                 | Popup::Settings { scroll, .. }
                 | Popup::Threads(Threads { scroll, .. })
                 | Popup::Friends { scroll, .. }
@@ -5386,6 +5393,10 @@ impl App {
                 self.line.put(q, &line);
                 *scroll = 0.0;
             }
+            Some(Popup::Fonts(p)) => {
+                self.line.put(&mut p.q, &line);
+                p.filter();
+            }
             Some(Popup::Places(p)) => p.paste(&mut self.line, &line),
             Some(Popup::Switcher { q, sel, .. }) => {
                 self.line.put(q, &line);
@@ -5508,6 +5519,16 @@ impl App {
             return self.all();
         }
         match &mut self.popup {
+            Some(Popup::Fonts(p)) => match e.k {
+                K::Up | K::Down => p.step(e.k == K::Down),
+                K::Enter => {
+                    if let Some(act) = p.selected() {
+                        return self.act(act);
+                    }
+                }
+                _ if self.line.edit(&mut p.q, &e) => p.filter(),
+                _ => {}
+            },
             Some(Popup::Switcher { q, sel, items }) => match e.k {
                 K::Up => *sel = sel.saturating_sub(1),
                 K::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),

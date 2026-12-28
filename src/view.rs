@@ -27,6 +27,7 @@ mod blocks;
 pub mod display;
 mod edges;
 mod embeds;
+pub mod fonts;
 pub mod found;
 mod long;
 mod menu;
@@ -480,6 +481,7 @@ impl App {
             self.ime.caret = None;
         }
         self.stop_trying();
+        self.fonts.previews(matches!(self.popup, Some(Popup::Fonts(_))));
         self.line_anew();
         self.hits.clear();
         self.signs.clear();
@@ -3756,6 +3758,7 @@ impl App {
             Popup::Ask(a) => self.ask_view(cv, a),
             Popup::Verify(f) => self.verify_view(cv, f),
             Popup::Zone(p) => self.zone_view(cv, p),
+            Popup::Fonts(p) => self.font_list(cv, p),
             Popup::Note(f) => self.note_view(cv, f),
             Popup::Way(w) => self.way_view(cv, w),
             Popup::Picker { tab, q, react, scroll } => *scroll = self.picker_view(cv, *tab, q, *react, *scroll),

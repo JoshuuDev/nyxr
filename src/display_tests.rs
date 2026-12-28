@@ -105,23 +105,22 @@ fn underlines_show_without_hover_and_role_dots_leave_the_name_clickable() {
 
 #[test]
 fn the_interface_font_survives_theme_changes_and_can_be_reset() {
-    fn first_font(items: &[(String, Act)]) -> Option<String> {
-        items.iter().find_map(|(_, act)| match act {
-            Act::Font(s) if !s.is_empty() => Some(s.clone()),
-            Act::More(items) => first_font(items),
-            _ => None,
-        })
-    }
-
     let mut d = desk();
     d.a.open_settings(me::Page::Chat);
-    d.a.act(Act::ChooseFont);
-    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!("font list") };
-    let Some(name) = first_font(items) else {
+    d.a.act(Act::ChooseFont(Font::Interface));
+    d.paint();
+    let Some(Popup::Fonts(p)) = &d.a.popup else { panic!("font list") };
+    assert!(matches!(p.selected(), Some(Act::Font(Font::Interface, s)) if s.is_empty()));
+    let name = d.a.hits.iter().find_map(|h| match &h.act {
+        Act::Font(Font::Interface, s) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    });
+    let Some(name) = name else {
         assert_eq!(d.a.fonts.families(false).filter(|n| *n != crate::text::EMOJI_FONT).count(), 0);
         return;
     };
-    d.a.act(Act::Font(name.clone()));
+    d.press_key(K::Down, false);
+    d.press_key(K::Enter, false);
     assert_eq!(d.a.theme.fonts.ui, name);
     assert!(matches!(d.a.popup, Some(Popup::Settings { page: me::Page::Chat, .. })));
     d.a.set_theme("page");
@@ -129,7 +128,7 @@ fn the_interface_font_survives_theme_changes_and_can_be_reset() {
     let mut t = toml::Table::new();
     d.a.cfg.display.save(&mut t);
     assert_eq!(crate::view::display::Display::load(&t).fonts[0], name);
-    d.a.act(Act::Font(String::new()));
+    d.a.act(Act::Font(Font::Interface, String::new()));
     let fonts = crate::theme::load("page").unwrap().fonts;
     assert_eq!(d.a.theme.fonts.ui, d.a.fonts.pick(&fonts.ui));
     assert_eq!(d.a.theme.fonts.code, d.a.fonts.pick(&fonts.code));
@@ -194,4 +193,63 @@ fn saturation_changes_live_without_tinting_the_theme_file_or_changing_volume() {
     let mut t = toml::Table::new();
     a.cfg.display.save(&mut t);
     assert_eq!(crate::view::display::Display::load(&t).saturation, 0);
+}
+
+#[test]
+fn old_font_settings_and_missing_families_survive_a_round_trip() {
+    let mut d = desk();
+    let key = "interface_font = 'Missing font 123456789'";
+    d.a.cfg.display = crate::view::display::Display::load(&key.parse().unwrap());
+    assert_eq!(d.a.cfg.display.fonts, ["Missing font 123456789", "", ""]);
+    d.a.cfg.display.fonts[1] = "Missing name face 123456789".into();
+    d.a.cfg.display.fonts[2] = "Missing code face 123456789".into();
+    d.a.set_theme("page");
+    let file = crate::theme::load("page").unwrap().fonts;
+    let f = &d.a.theme.fonts;
+    assert_eq!(f.ui, d.a.fonts.pick(&file.ui));
+    assert_eq!(f.names, d.a.fonts.pick(&file.names));
+    assert_eq!(f.code, d.a.fonts.pick(&file.code));
+    assert_eq!(Config::from_table(d.a.cfg.table()).display.fonts, d.a.cfg.display.fonts);
+}
+
+#[test]
+fn find_click_and_escape_keep_the_three_font_choices_independent() {
+    let mut d = desk();
+    d.a.open_settings(me::Page::Chat);
+    for kind in [Font::Names, Font::Code] {
+        let mono = kind == Font::Code;
+        let name = d.a.fonts.families(mono).find(|s| !s.is_empty() && *s != text::EMOJI_FONT).map(str::to_owned);
+        let Some(name) = name else { continue };
+        d.a.act(Act::ChooseFont(kind));
+        d.paint();
+        if mono {
+            for h in &d.a.hits {
+                if let Act::Font(Font::Code, s) = &h.act {
+                    assert!(s.is_empty() || d.a.fonts.families(true).any(|n| n == s));
+                }
+            }
+        }
+        d.a.typed(&name);
+        d.paint();
+        let r = d.a.hits.iter().find(|h| matches!(&h.act, Act::Font(k, s) if *k == kind && s == &name)).unwrap().r;
+        d.a.pointer(r.x + r.w / 2, r.y + r.h / 2);
+        d.a.click(false);
+        d.a.act(Act::Layout(crate::view::Layout::Fluxer));
+        d.a.set_theme("familiar-light");
+        assert_eq!(d.a.cfg.display.fonts[kind as usize], name);
+        assert_eq!(if mono { &d.a.theme.fonts.code } else { &d.a.theme.fonts.names }, &name);
+        assert!(d.a.cfg.display.fonts[0].is_empty());
+        d.a.act(Act::ChooseFont(kind));
+        d.paint();
+        let Some(Popup::Fonts(p)) = &d.a.popup else { panic!("font list") };
+        assert!(matches!(p.selected(), Some(Act::Font(_, s)) if s == name));
+        d.a.wheel(-500.);
+        d.paint();
+        d.a.typed("unlikely to match a family 832109");
+        d.paint();
+        assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::Font(..))));
+        d.press_key(K::Esc, false);
+        assert!(matches!(d.a.popup, Some(Popup::Settings { page: me::Page::Chat, .. })));
+        assert_eq!(d.a.cfg.display.fonts[kind as usize], name);
+    }
 }

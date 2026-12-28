@@ -12,6 +12,7 @@ import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, sub
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
 EXPECT = {
+    "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
     "layout": [r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',
                r'log theme unchanged: .*uses wired, shows wired', r'log theme offered: .*uses wired, shows familiar-dark',
                r'log lists restarted: \[320, 264\]', r'log where desktop: general', r'log lists restored: \[232, 224\]'],

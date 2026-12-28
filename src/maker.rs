@@ -705,6 +705,23 @@ mod tests {
     }
 
     #[test]
+    fn personal_fonts_stay_out_of_the_maker_and_its_file() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::load(), 1.);
+        let Some(name) = a.fonts.families(false).find(|s| !s.is_empty()).map(str::to_owned) else { return };
+        a.cfg.display.fonts = std::array::from_fn(|_| name.clone());
+        a.open_maker(Some("dusk".into()));
+        let picked = a.fitting(&dusk().fonts);
+        let m = a.maker().unwrap();
+        assert_eq!(m.fonts.ui, picked.ui);
+        assert_eq!(m.fonts.names, picked.names);
+        assert_eq!(m.fonts.code, picked.code);
+        let saved = theme::parse("test", &m.theme().to_toml()).unwrap().fonts;
+        let original = dusk().fonts;
+        assert_eq!((saved.ui, saved.names, saved.code), (original.ui, original.names, original.code));
+    }
+
+    #[test]
     fn a_made_theme_is_known_until_it_is_edited() {
         let mut m = Maker::new(Some("x".into()), dusk(), dusk().fonts);
         // The text is too dark here, so the file has a lighter one.

@@ -51,10 +51,10 @@ check halfway
 press Flip(Chat(Saturation(100
 wait 200
 shot chat-page.png
-press ChooseFont
+press ChooseFont(Interface
 wait 200
 shot chat-fonts.png
-press Font("")
+press Font(Interface, "")
 wait 100
 check font
 press Flip(Chat(Compact(false
@@ -63,3 +63,25 @@ check comfortable
 key esc
 wait 300
 shot comfortable-page.png
+key ctrl+t
+press Settings(Chat
+press ChooseFont(Names)
+type unlikely to match a family 832109
+field empty list
+check no fonts
+key esc
+press ChooseFont(Code)
+wheel -200
+wait 200
+type mono
+field monospace
+check filtered fonts
+shot code-fonts.png
+key ctrl+a
+key back
+wait 150
+key down
+key up
+key enter
+check reset code
+key esc
