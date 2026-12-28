@@ -22,6 +22,10 @@
   Right-click one to react to it, copy it or delete it without leaving the list. Long
   ones open up on a click.
 - Voice channels have a speaker before their name in the channel list.
+- Someone who is in a voice channel with several devices has one row there, with how many
+  there are behind the name. Click the number to list them. The device you use yourself
+  stays on a row of its own.
+- Someone who is both muted and deafened is shown with both signs.
 - Slow mode is also shown below the message box when your roles let you ignore it. It
   says that you're immune.
 - On Linux, videos up to 4K play in the chat instead of opening in another app.

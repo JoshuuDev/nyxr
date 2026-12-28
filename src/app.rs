@@ -132,6 +132,8 @@ pub enum Act {
     Open(Id),
     Travel(isize),
     Collapse(Id),
+    /// Lists the devices someone is in a voice channel with, or no longer.
+    Devices(Id, Id),
     Tab(crate::tabs::Action),
     /// Scroll the server or channel list to an unread row.
     Reveal(bool, i32),
@@ -3865,6 +3867,7 @@ impl App {
                 let scroll = if rail { &mut self.rail_scroll } else { &mut self.side_scroll };
                 *scroll = (*scroll + dy as f32).max(0.0);
             }
+            Act::Devices(chan, user) => self.open_devices(chan, user),
             Act::Collapse(c) => {
                 if !self.cfg.collapsed.remove(&c) {
                     self.cfg.collapsed.insert(c);

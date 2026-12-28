@@ -66,6 +66,8 @@ pub enum Sign {
     Undeafen,
     Muted,
     Deaf,
+    Computer,
+    Mobile,
     Speak,
     Decline,
     RaiseHand,
@@ -250,6 +252,8 @@ const MONITOR: &[(f32, f32)] = &[(3., 4.), (21., 4.), (21., 17.), (3., 17.), (3.
 const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
 const SHARE: &[S] =
     &[Line(MONITOR), Line(FOOT), Line(&[(8., 11.), (12., 7.), (16., 11.)]), Line(&[(12., 7.), (12., 14.)])];
+const SCREEN: &[S] = &[Line(MONITOR), Line(FOOT), Line(&[(12., 17.), (12., 20.)])];
+const HANDSET: &[S] = &[Line(&[(7., 3.), (17., 3.), (17., 21.), (7., 21.), (7., 3.)]), Line(&[(11., 18.), (13., 18.)])];
 const SPEAKER: &[S] = &[
     Line(&[(3., 9.), (7., 9.), (12., 5.), (12., 19.), (7., 15.), (3., 15.), (3., 9.)]),
     Arc(12., 12., 5., -40., 40.),
@@ -446,6 +450,8 @@ impl Sign {
             Sign::Undeafen => ("undeafen", "Undeafen", Some(Cmd::Deafen), NO_PHONES),
             Sign::Muted => ("muted", "Muted", None, NO_MIC),
             Sign::Deaf => ("deaf", "Deafened", None, NO_PHONES),
+            Sign::Computer => ("pc", "Computer", None, SCREEN),
+            Sign::Mobile => ("phone", "Phone", None, HANDSET),
             Sign::Speak => ("speak", "Speak", None, MIC),
             Sign::Decline => ("decline", "Decline", None, CROSS),
             Sign::RaiseHand => ("raise hand", "Ask to speak", None, HAND),
@@ -752,7 +758,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 69] = [
+    const ALL: [Sign; 71] = [
         Sign::Favourites,
         Sign::Messages,
         Sign::Add,
@@ -807,6 +813,8 @@ mod tests {
         Sign::Undeafen,
         Sign::Muted,
         Sign::Deaf,
+        Sign::Computer,
+        Sign::Mobile,
         Sign::Speak,
         Sign::Decline,
         Sign::RaiseHand,

@@ -975,6 +975,11 @@ class H(BaseHTTPRequestHandler):
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
+            if text == "!devices":
+                # Mira comes with a phone, Jonas shares from his second device, and we are there elsewhere too.
+                for u, conn, kw in [(USERS[1], "bison-rudd-9pm0", {"is_mobile": True, "self_mute": True, "self_deaf": True}),
+                                    (USERS[3], "panga-census-3tse", {"self_mute": True}), (ME, "heron-attic-7kq2", {}), (ME, "tulip-ferry-1xzd", {"is_mobile": True})]:
+                    emit("VOICE_STATE_UPDATE", in_voice(u, LOUNGE["id"], G0["id"], conn, **kw))
             if text == "!bustle":
                 # Two people come to the Lounge at once, and leave again.
                 for i, (u, chan) in enumerate([(4, LOUNGE["id"]), (5, LOUNGE["id"]), (4, None), (5, None)]):
@@ -1796,7 +1801,7 @@ class H(BaseHTTPRequestHandler):
                 for c in was if not gid else []:
                     emit("CALL_DELETE", {"channel_id": c})
             return
-        if any(v["channel_id"] == chan and v["user_id"] == ME["id"] and v["connection_id"] != conn for v in VOICE.values()):
+        if conn not in VOICE and any(v["channel_id"] == chan and v["user_id"] == ME["id"] and v["connection_id"] != conn for v in VOICE.values()):
             LOG.append("JOINED TWICE")
         moved = conn not in VOICE or VOICE[conn]["channel_id"] != chan
         conn = conn or f"x{len(LOG)}"
