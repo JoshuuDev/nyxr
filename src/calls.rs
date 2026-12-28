@@ -677,7 +677,7 @@ impl App {
                             Rect::new(x, self.size.1 - h, w, h)
                         } else {
                             let side = Rect::new(list.x, 0, list.w + self.px(1.), self.size.1);
-                            self.footer(side).0
+                            Rect { y: list.bottom(), ..self.footer(side).0 }
                         };
                         self.dirty = self.dirty.union(&bars);
                     }
@@ -1438,11 +1438,7 @@ impl App {
         let tall = r.h > self.px(62.);
         let pad = self.px(crate::view::EDGE);
         let cy = r.y + self.px(if tall && state.is_empty() { 25. } else { 16. });
-        let sw = if state.is_empty() || tall {
-            0
-        } else {
-            self.tw(state, Face::Small) + self.px(8.0)
-        };
+        let sw = if state.is_empty() || tall { 0 } else { self.tw(state, Face::Small) + self.px(8.0) };
         let top = Rect::new(r.x, r.y + self.px(2.0), r.w, self.px(if tall { 48. } else { 30. }));
         let col = if self.hot(&top) { c.bright } else { c.text };
         self.txt(cv, name, r.x + pad, cy, r.w - 2 * pad - sw, Face::Name, col);

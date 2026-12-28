@@ -412,7 +412,8 @@ impl App {
         let name = match load {
             Load::Edge(e) => {
                 let x = if e == 0 { self.area_side.right() } else { self.area_right.x };
-                return cv.fill(Rect::new(x - self.px(1.0), 0, self.px(2.0), self.size.1), c.accent);
+                let top = if e == 1 { self.area_right.y } else { 0 };
+                return cv.fill(Rect::new(x - self.px(1.0), top, self.px(2.0), self.size.1 - top), c.accent);
             }
             Load::Channel(id) => self.d.channels.get(&id).map(|c| format!("{}{}", c.mark(), c.name)),
             Load::Role(id) => self.haul_guild().and_then(|g| Some(self.d.guild(g)?.roles.get(&id)?.name.clone())),

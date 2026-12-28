@@ -4058,6 +4058,9 @@ impl App {
             Act::FavEmoji(e) => self.fav_emoji(e),
             Act::FavSticker(id) => self.fav_sticker(id),
             Act::Layout(layout) => {
+                if layout == self.cfg.layout {
+                    return;
+                }
                 self.cfg.layout = layout;
                 for (i, width) in layout.metrics().lists.into_iter().enumerate() {
                     if !self.cfg.resized[i] {
@@ -4066,6 +4069,7 @@ impl App {
                 }
                 self.cfg.save();
                 self.lay.clear();
+                self.sel = None;
                 self.bar = None;
                 self.reveal_channel = true;
                 self.all();

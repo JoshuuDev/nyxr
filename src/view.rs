@@ -756,7 +756,7 @@ impl App {
             let area = self.area_right;
             let c = self.theme.colors.clone();
             let old = cv.push_clip(area);
-            cv.fill(area, c.sidebar);
+            cv.fill(area, if shared { c.bg } else { c.sidebar });
             if self.search.is_some() {
                 self.search_view(cv, area);
             } else if mods {
@@ -1141,16 +1141,19 @@ impl App {
                 rh
             }
         };
-        let mut total = 0;
         let mut reveal = std::mem::take(&mut self.reveal_channel);
-        for (id, who) in &rows {
-            let h = height(self, *id, who.is_some());
-            if reveal && *id == self.chan {
-                let top = start + total;
-                self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
-                reveal = false;
+        let mut total = rows.len() as i32 * rh;
+        if reveal || flux && guild {
+            total = 0;
+            for (id, who) in &rows {
+                let h = height(self, *id, who.is_some());
+                if reveal && *id == self.chan {
+                    let top = start + total;
+                    self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
+                    reveal = false;
+                }
+                total += h;
             }
-            total += h;
         }
         total += self.px(16.0);
         self.side_scroll = self.side_scroll.min((total - list.h).max(0) as f32);
@@ -1425,7 +1428,12 @@ impl App {
         let flux = self.fluxer();
         let hh = self.px(m.header);
         if flux {
-            cv.fill(Rect { h: hh, ..area }, c.input);
+            let rad = self.px((t.shape.radius + 6).min(14) as f32).min(hh / 2).min(area.w / 2);
+            let corner = Rect::new(area.x, 0, rad, rad);
+            let old = cv.push_clip(corner);
+            cv.fill(corner, c.sidebar);
+            cv.rrect(Rect { h: hh, ..area }, rad, c.bg);
+            cv.clip = old;
         }
         let mut tool_hits = Vec::new();
         let ch = self.d.channels.get(&self.chan).cloned().unwrap_or_default();
@@ -2191,6 +2199,16 @@ impl App {
         let Some((f, lay, used)) = self.lay.lays.remove(&m.id) else { return false };
         let guild = self.guild_of(m.channel_id);
         let area = self.area_msgs;
+        if hot && self.fluxer() && f & HEAD == 0 && !self.cfg.display.compact && !self.picking() {
+            let at = unix_secs(m.id);
+            let when = self.cfg.display.clock(at);
+            let w = self.px(self.metrics().text - 6.);
+            let clock = Rect::new(r.x, r.y, w, self.px(self.metrics().name * self.cfg.size(Sz::Text)).min(r.h));
+            if self.tw(&when, Face::MsgSmall) <= w {
+                self.centre(cv, &when, clock, Face::MsgSmall, c.faint);
+            }
+            self.signs.push((clock.intersect(&area), Caption::Time(at)));
+        }
         self.lively = hot;
         self.parts_view(cv, &lay.parts, (r.x, r.y), area, m.id, guild);
         self.lively = false;
@@ -2254,6 +2272,9 @@ impl App {
             }
             if acts.len() as i32 * bw > room {
                 acts.retain(|(s, _)| *s != Sign::Reply);
+            }
+            if self.fluxer() && acts.len() as i32 * bw > room {
+                acts.retain(|(s, _)| *s != Sign::Delete);
             }
             let n = acts.len() as i32;
             let y = (r.y - bh / 2).min(self.area_msgs.bottom() - bh).max(self.area_msgs.y + self.px(2.0));
@@ -2988,7 +3009,9 @@ impl App {
         let mut out = Vec::new();
         let compact = self.cfg.display.compact;
         let x = self.px(if compact { EDGE } else { self.metrics().text });
-        let w = (width - x - self.px(EDGE)).max(self.px(80.0));
+        // Leave the toolbar clear of long lines when the chat has room.
+        let actions = if width >= self.px(340.) { self.metrics().actions } else { 0. };
+        let w = (width - x - self.px(EDGE + actions)).max(self.px(80.0));
         let mut y = 0;
         if f & (DAY | NEW) != 0 {
             let h = self.divider(f);
@@ -3479,6 +3502,7 @@ impl App {
         let c = &t.colors;
         let m = self.metrics();
         let flux = self.fluxer();
+        let bg = if flux { c.bg } else { c.sidebar };
         let (rh, pad) = (self.px(m.member), self.px(8.0));
         let guild = self.guild_of(self.chan);
         // Servers begin with a heading, which goes on the line of the titles.
@@ -3546,9 +3570,9 @@ impl App {
                     let ar = Rect::new(x, r.y + (rh - s) / 2, s, s);
                     self.avatar_in(cv, &r, ar, &u, guild);
                     if !here {
-                        cv.fill(ar, with_alpha(c.sidebar, 150));
+                        cv.fill(ar, with_alpha(bg, 150));
                     }
-                    self.mark_view(cv, ar, mark.unwrap_or_default(), c.sidebar);
+                    self.mark_view(cv, ar, mark.unwrap_or_default(), bg);
                     let role = self.d.guild(guild).and_then(|g| g.color_of(id));
                     let (col, dot) = self.role_ink(role, c.text);
                     let col = if here { col } else { c.faint };
