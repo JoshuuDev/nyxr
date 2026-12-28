@@ -1,0 +1,215 @@
+# Every page of the settings, wide, narrow and short.
+size 1360 900
+wait 300
+press Login
+wait 3000
+theme plain
+key ctrl+,
+wait 600
+press Settings(Profile)
+wait 400
+shot settings-plain-profile.png
+size 900 460
+wait 50
+shot settings-plain-profile-short.png
+size 470 760
+wait 50
+shot settings-plain-profile-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Status)
+wait 400
+shot settings-plain-status.png
+size 900 460
+wait 50
+shot settings-plain-status-short.png
+size 470 760
+wait 50
+shot settings-plain-status-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Privacy)
+wait 400
+shot settings-plain-privacy.png
+size 900 460
+wait 50
+shot settings-plain-privacy-short.png
+size 470 760
+wait 50
+shot settings-plain-privacy-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-privacy-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 400
+shot settings-plain-account.png
+size 900 460
+wait 50
+shot settings-plain-account-short.png
+size 470 760
+wait 50
+shot settings-plain-account-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-account-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Look)
+wait 400
+shot settings-plain-look.png
+size 900 460
+wait 50
+shot settings-plain-look-short.png
+size 470 760
+wait 50
+shot settings-plain-look-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-look-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Interface)
+wait 400
+shot settings-plain-interface.png
+size 900 460
+wait 50
+shot settings-plain-interface-short.png
+size 470 760
+wait 50
+shot settings-plain-interface-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-interface-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Chat)
+wait 400
+shot settings-plain-chat.png
+size 900 460
+wait 50
+shot settings-plain-chat-short.png
+size 470 760
+wait 50
+shot settings-plain-chat-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-chat-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Alerts)
+wait 400
+shot settings-plain-alerts.png
+size 900 460
+wait 50
+shot settings-plain-alerts-short.png
+size 470 760
+wait 50
+shot settings-plain-alerts-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-alerts-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Voice)
+wait 400
+shot settings-plain-voice.png
+size 900 460
+wait 50
+shot settings-plain-voice-short.png
+size 470 760
+wait 50
+shot settings-plain-voice-narrow.png
+wheel -5000
+wait 50
+shot settings-plain-voice-narrow-end.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Keys)
+wait 400
+shot settings-plain-keys.png
+size 900 460
+wait 50
+shot settings-plain-keys-short.png
+size 470 760
+wait 50
+shot settings-plain-keys-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Desktop)
+wait 400
+shot settings-plain-desktop.png
+size 900 460
+wait 50
+shot settings-plain-desktop-short.png
+size 470 760
+wait 50
+shot settings-plain-desktop-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(About)
+wait 400
+shot settings-plain-about.png
+size 900 460
+wait 50
+shot settings-plain-about-short.png
+size 470 760
+wait 50
+shot settings-plain-about-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Apps)
+wait 400
+shot settings-plain-apps.png
+size 900 460
+wait 50
+shot settings-plain-apps-short.png
+size 470 760
+wait 50
+shot settings-plain-apps-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Account)
+wait 300
+press Settings(Connections)
+wait 400
+shot settings-plain-connections.png
+size 900 460
+wait 50
+shot settings-plain-connections-short.png
+size 470 760
+wait 50
+shot settings-plain-connections-narrow.png
+check narrow
+size 1360 900
+wait 50
+press Settings(Profile)
+wait 300
+press Settings(ProfileBadges)
+wait 400
+shot settings-plain-profilebadges.png
+size 900 460
+wait 50
+shot settings-plain-profilebadges-short.png
+size 470 760
+wait 50
+shot settings-plain-profilebadges-narrow.png
+check narrow
+size 1360 900
+wait 50

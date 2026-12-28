@@ -15,6 +15,7 @@ EXPECT = {
     "first-look": [r'log target initial: Some\(\(FirstLook\(Nyxr', r'log target second: Some\(\(FirstLook\(Fluxer',
                    r'log theme chosen: .*uses familiar-light, shows familiar-light', r'log lists chosen: \[320, 264\]',
                    r'log target again: Some\(\(Login', r'log theme again: .*uses familiar-light, shows familiar-light'],
+    "settings-find": [r'log field typed: "noise" at 5'],
     "display": [r'log field empty list: "unlikely to match a family 832109"', r'log field monospace: "mono" at 4'],
     "layout": [r'GET /banners/\d+/skyline\.webp .*"animated": "false"', r'GET /role-icons/\d+/operator\.webp ',
                r'log lists initial: \[232, 224\]', r'log lists desktop: \[320, 264\]',

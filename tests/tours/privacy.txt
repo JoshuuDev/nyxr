@@ -29,6 +29,8 @@ theme page
 wait 350
 check allowed
 shot privacy-page.png
+wheel 3000
+wait 450
 press Friends(Blocked)
 wait 200
 check blocked
