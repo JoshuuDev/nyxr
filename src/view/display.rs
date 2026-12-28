@@ -222,11 +222,7 @@ impl Display {
             Line {
                 text: "Strength of colours".into(),
                 slide: Some(SATURATION),
-                acts: vec![
-                    ("Less", act(Saturation(self.saturation - 10))),
-                    ("Reset", act(Saturation(100))),
-                    ("More", act(Saturation(self.saturation + 10))),
-                ],
+                acts: vec![("Reset", act(Saturation(100)))],
                 ..Default::default()
             },
             heading("Time"),
@@ -286,18 +282,29 @@ impl App {
         }
         let r = Rect { h, ..area };
         let old = cv.push_clip(r);
-        cv.rrect(r, self.px(self.theme.shape.radius as f32), self.theme.colors.bg);
-        let mut y = r.y + self.px(if self.cfg.display.compact { 24.0 } else { 4.0 });
+        let t = self.theme.clone();
+        let rad = self.px(t.shape.radius as f32);
+        if t.shape.rule == crate::theme::Rule::Double {
+            // The window has the same colour.
+            cv.boxed(r, rad, self.px(1.0), t.colors.border, t.colors.bg);
+        } else {
+            cv.rrect(r, rad, t.colors.bg);
+        }
+        let lays = [("Mira", "Tea in the [garden](https://example.org)?"), ("Robin", "I'll bring the cups.")].map(
+            |(name, content)| {
+                let m = Message {
+                    author: User { username: name.into(), ..Default::default() },
+                    content: content.into(),
+                    ..Default::default()
+                };
+                self.lay_message(&m, HEAD | SAMPLE, r.w)
+            },
+        );
+        // In the middle, not counting the room above the first.
+        let gap = self.px(self.cfg.display.gap(t.shape.message_gap));
+        let mut y = r.y + (r.h - lays.iter().map(|l| l.h).sum::<i32>() - gap) / 2;
         let hits = self.hits.len();
-        for (name, content) in
-            [("Mira", "Tea in the [garden](https://example.org)?"), ("Robin", "I'll bring the cups.")]
-        {
-            let m = Message {
-                author: User { username: name.into(), ..Default::default() },
-                content: content.into(),
-                ..Default::default()
-            };
-            let lay = self.lay_message(&m, HEAD | SAMPLE, r.w);
+        for lay in lays {
             self.parts_view(cv, &lay.parts, (r.x, y), r, 0, 0);
             y += lay.h;
         }

@@ -50,7 +50,7 @@ impl App {
         let follow = self.cfg.follow_system;
         rows.push(Line {
             text: "Switch theme with the system".into(),
-            hint: "One theme while the system is light, another while it is dark.".into(),
+            hint: "One theme for light, another for dark.".into(),
             on: Some(follow),
             main: Some(Act::Make(Do::Follow)),
             ..Default::default()

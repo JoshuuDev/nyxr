@@ -347,9 +347,9 @@ pub struct Ink {
     edge: Color,
     /// Between two rows.
     line: Color,
-    /// Behind the one chosen, and its text.
-    chosen: Color,
-    chosen_text: Color,
+    /// Behind the one chosen, and behind a choice to leave it open.
+    pub chosen: Color,
+    pub quiet: Color,
 }
 
 /// How a row uses its room.
@@ -1177,8 +1177,8 @@ impl App {
             self.strip = Rect::new(x, r.y + self.px(9.0), close.x - inner / 2 - x, self.px(34.0));
             return Rect::new(x, y, r.right() - inner - x, r.bottom() - y - pad / 2);
         }
-        self.txt(cv, title, r.x + pad, r.y + self.px(26.0), w - 2 * pad - close.w, Face::Name, c.bright);
         self.cross(cv, close, Act::Close);
+        let mut room = close.x - pad - r.x - pad;
         let bare = tabs.is_empty();
         let mut x = r.x + pad;
         let mut y = r.y + self.px(48.0);
@@ -1194,21 +1194,26 @@ impl App {
             x += tw + self.px(4.0);
         }
         let settings = tabs.iter().any(|t| matches!(t.1, Act::Settings(_) | Act::Admin(..)));
-        if settings && (y > r.y + self.px(48.0 + 34.0) || y > r.bottom() - self.px(144.0)) {
+        let menu = settings && (y > r.y + self.px(48.0) || y > r.bottom() - self.px(144.0));
+        if menu {
+            // In the row of the title, so that the page starts right below it.
             y = r.y + self.px(48.0);
             let name = tabs.iter().find(|t| t.2).map_or("Pages", |t| t.0).to_string();
             let menu = tabs.into_iter().map(|(s, a, _)| if caption(&a) { gap() } else { (s.to_string(), a) }).collect();
             let act = Act::More(menu);
-            let tw = self.framed_width(&name, &act).min(w - 2 * pad);
+            let tw = self.framed_width(&name, &act).min(room);
+            let long = (self.tw(title, Face::Name) + pad).min(room - tw);
             let ink = self.ink();
-            self.framed(cv, Rect::new(r.x + pad, y, tw, self.px(30.0)), None, &name, act, ink);
+            self.framed(cv, Rect::new(r.x + pad + long, r.y + self.px(11.0), tw, self.px(30.0)), None, &name, act, ink);
+            room = long - pad / 2;
         } else {
             let tabs = tabs.into_iter().filter(|t| !caption(&t.1));
             for ((s, act, on), b) in tabs.zip(places) {
                 self.tab(cv, b, s, act, on);
             }
         }
-        if !bare {
+        self.txt(cv, title, r.x + pad, r.y + self.px(26.0), room, Face::Name, c.bright);
+        if !bare && !menu {
             y += self.px(38.0);
         }
         self.rule(cv, r.x + pad, y, w - 2 * pad);
@@ -1241,27 +1246,32 @@ impl App {
     }
 
     pub fn ink(&self) -> Ink {
-        use crate::tint::{contrast, over, readable};
+        use crate::tint::{mix, over, readable};
         let t = &self.theme;
         let c = &t.colors;
         let bg = if t.shape.rule == crate::theme::Rule::Double { c.bg } else { c.raised };
         let edge = readable(over(bg, c.border), &[bg], 1.6);
-        let mut chosen = over(bg, c.selected);
-        // Some themes only hint at it, too little for a choice among others.
-        if contrast(chosen, bg) < 1.5 {
-            chosen = readable(chosen, &[bg], 1.5);
-        }
-        Ink {
-            edge,
-            line: crate::tint::mix(bg, edge, 0.45),
-            chosen,
-            chosen_text: readable(c.selected_text, &[chosen], 4.5),
+        // Like a switch that is on. What a theme marks its lists with is often too faint for this.
+        let strong = |col| readable(over(bg, col), &[bg], 3.0);
+        Ink { edge, line: mix(bg, edge, 0.45), chosen: strong(c.accent), quiet: strong(edge) }
+    }
+
+    /// Whether a button opens a list to choose from. Questions about what is lost are not that.
+    fn opens_menu(act: &Act) -> bool {
+        use crate::{judge, maker, me::connections, order};
+        match act {
+            Act::More(_) | Act::PersonMenu(_) | Act::ServerAlerts(_) | Act::Silence(..) | Act::StatusTime(_) => true,
+            Act::Order(d) => matches!(d, order::Do::Channel(_) | order::Do::Role(..) | order::Do::New(_)),
+            Act::Judge(d) => matches!(d, judge::Do::Roles | judge::Do::Kinds(..) | judge::Do::Slow(_)),
+            Act::Make(d) => matches!(d, maker::Do::ChoosePair(_)),
+            Act::LinkAccount(d) => matches!(d, connections::Action::Who(_)),
+            _ => false,
         }
     }
 
     /// How wide an outlined button is. One that opens a menu has an arrow.
     pub fn framed_width(&mut self, s: &str, act: &Act) -> i32 {
-        let arrow = if matches!(act, Act::More(_)) { 14.0 } else { 0.0 };
+        let arrow = if Self::opens_menu(act) { 14.0 } else { 0.0 };
         self.tw(s, Face::Ui) + self.px(24.0 + arrow)
     }
 
@@ -1283,7 +1293,7 @@ impl App {
             _ => c.text,
         };
         let mut text = r;
-        if matches!(act, Act::More(_)) {
+        if Self::opens_menu(&act) {
             text.w -= self.px(14.0);
             self.arrow(cv, r.right() - self.px(16.0), r.y + r.h / 2, true, col);
         }
@@ -1380,17 +1390,21 @@ impl App {
         wide += l.dots.len() as i32 * self.px(24.0);
         let mut bar = 0;
         if l.slide.is_some() || l.level.is_some() {
-            bar = self.px(if area.w > self.px(420.0) { 220.0 } else { 110.0 });
-            wide += bar + gap;
+            bar = self.px(220.0);
+            wide += bar + if l.acts.is_empty() { gap } else { 2 * gap };
         }
         wide += self.fold(l, room - wide);
         if !l.now.is_empty() {
             wide += (self.tw(&l.now, Face::Ui) + pad).min((room - wide).max(self.px(60.0)));
         }
-        if wide > room && bar > 0 {
-            let less = (wide - room).min(bar - self.px(110.0)).max(0);
-            bar -= less;
-            wide -= less;
+        let mut short = false;
+        if bar > 0 {
+            // A slider yields to its name, or gets the whole width below it.
+            let others = wide - bar;
+            let free = room - others - pad - self.tw(&l.text, Face::Ui);
+            short = free < self.px(170.0);
+            bar = if short { (room - others + gap).max(self.px(90.0)) } else { bar.min(free) };
+            wide = others + bar;
         }
         let free = room - wide - pad;
         // Measuring every name of a long list would push out what else was measured.
@@ -1398,7 +1412,7 @@ impl App {
         let below = if matches!(l.acts.last(), Some((_, Act::Rebind(_)))) {
             free < self.tw(&l.text, Face::Ui) + pad + self.tw(&l.sub, Face::Ui)
         } else {
-            wide > 0 && free < most && free < self.tw(&l.text, Face::Ui)
+            short || wide > 0 && free < most && free < self.tw(&l.text, Face::Ui)
         };
         if below {
             h += self.px(34.0);
@@ -1455,7 +1469,14 @@ impl App {
     }
 
     /// The note and the buttons over the rows. Returns how much of the area they take.
-    fn top_view(&mut self, cv: &mut Canvas, area: Rect, note: &str, top: Vec<(&'static str, Act)>, ink: Ink) -> i32 {
+    pub fn top_view(
+        &mut self,
+        cv: &mut Canvas,
+        area: Rect,
+        note: &str,
+        top: Vec<(&'static str, Act)>,
+        ink: Ink,
+    ) -> i32 {
         let strip = std::mem::take(&mut self.strip);
         if note.is_empty() && top.is_empty() {
             return 0;
@@ -1505,17 +1526,26 @@ impl App {
     /// Draws a note, buttons, and the rows below, and returns how far they are scrolled.
     pub fn rows_view(&mut self, cv: &mut Canvas, area: Rect, list: Listing, scroll: f32) -> f32 {
         let t = self.theme.clone();
-        let c = &t.colors;
         let ink = self.ink();
         let pad = self.px(EDGE);
         let rad = self.px(t.shape.radius as f32);
         let (note, top, mut rows) = list;
+        // Where nothing else stands beside the cross, the heading of what is on top does.
+        let first = note.is_empty() && top.is_empty() && rows.first().is_some_and(|l| l.head);
+        let strip = if first { std::mem::take(&mut self.strip) } else { Rect::default() };
+        let mut title = String::new();
         let mut y = area.y + self.top_view(cv, area, &note, top, ink);
         let view = Rect::new(area.x - pad / 2, y, area.w + pad, area.bottom() - y);
         let mut fits: Vec<Fit> = rows.iter_mut().map(|l| self.fit(l, area)).collect();
         // Nothing stands above the first heading.
         if let (Some(f), true) = (fits.first_mut(), rows.first().is_some_and(|l| l.head)) {
-            f.h = self.px(34.0);
+            f.h = if strip.empty() { self.px(34.0) } else { 0 };
+        }
+        // Sliders below each other start on one line.
+        let bars = || rows.iter().map(|l| l.slide.is_some() && l.acts.is_empty());
+        let bar = fits.iter().zip(bars()).filter(|(f, s)| *s && !f.below).map(|(f, _)| f.bar).min();
+        for (f, _) in fits.iter_mut().zip(bars()).filter(|(f, s)| *s && !f.below) {
+            f.bar = bar.unwrap_or(f.bar);
         }
         let total: i32 = fits.iter().map(|f| f.h).sum();
         let scroll = scroll.min((total - view.h).max(0) as f32);
@@ -1530,8 +1560,11 @@ impl App {
             // A line parts it from the row before, but not from a heading or pictures.
             let plain = !l.head && !matches!(l.sample, Some(Sample::Row(..)));
             let parted = std::mem::replace(&mut after, plain) && plain;
-            let seen = row.intersect(&view);
-            if seen.empty() {
+            if l.head && row.bottom() <= view.y {
+                title = l.text;
+                continue;
+            }
+            if row.intersect(&view).empty() {
                 continue;
             }
             if let Some(Sample::Row(start, columns)) = l.sample {
@@ -1542,11 +1575,7 @@ impl App {
             }
             if l.head {
                 let cy = row.bottom() - self.px(15.0);
-                let width = self.txt(cv, &l.text, area.x, cy, area.w, Face::Name, c.accent);
-                let x = area.x + width + pad;
-                if area.right() - x >= pad {
-                    self.rule(cv, x, cy, area.right() - x);
-                }
+                self.head_view(cv, &l.text, area.x, area.right(), cy);
                 continue;
             }
             if parted {
@@ -1555,7 +1584,19 @@ impl App {
             self.row_view(cv, area, view, row, l, fit, ink, rad);
         }
         cv.clip = inner;
+        if !strip.empty() {
+            self.head_view(cv, &title, strip.x, strip.right(), strip.y + strip.h / 2);
+        }
         scroll
+    }
+
+    /// A heading, and a line in what is left of its row.
+    fn head_view(&mut self, cv: &mut Canvas, s: &str, x: i32, right: i32, cy: i32) {
+        let pad = self.px(EDGE);
+        let x2 = x + self.txt(cv, s, x, cy, right - x, Face::Name, self.theme.colors.accent) + pad;
+        if right - x2 >= pad {
+            self.rule(cv, x2, cy, right - x2);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1681,19 +1722,22 @@ impl App {
             let seen = Rect { w: right - seen.x, ..seen };
             self.haul.spots.push(Spot { r: row, seen, load, own: true });
         }
-        let bar = Rect::new(right - fit.bar, level - self.px(17.0), fit.bar, self.px(34.0));
+        if fit.bar > 0 && right < area.right() && !fit.below {
+            right -= gap;
+        }
+        let bar = Rect::new(if fit.below { x } else { right - fit.bar }, level - self.px(17.0), fit.bar, self.px(34.0));
         if let Some(u) = l.slide {
-            self.slider(cv, bar, &view, u);
+            self.slider(cv, bar, &view, u, fit.below);
             right = bar.x - gap;
         }
         if let Some(f) = l.level {
-            self.meter(cv, bar, f);
+            self.meter(cv, bar, f, fit.below);
             right = bar.x - gap;
         }
         if !l.now.is_empty() {
             let left = if fit.below { x } else { x + pad };
             let w = self.tw(&l.now, Face::Ui).min((right - left).max(0));
-            right -= w;
+            right = if fit.below { x } else { right - w };
             self.txt(cv, &l.now, right, level, w, Face::Ui, c.muted);
             right -= pad;
         }
@@ -1715,12 +1759,19 @@ impl App {
         // The keys form a column. A long command yields to its shortcut.
         let room = end - x - pad / 2;
         let size = if shortcut { Face::Ui } else { Face::Small };
-        let name = if shortcut { (area.w / 2).min(room - pad - self.tw(sub, size)).max(room / 3) } else { room };
+        let left = room - pad - self.tw(sub, size);
+        let name = match shortcut {
+            true if fit.below => left.max(room / 3),
+            true => left.min(area.w / 2).max(room / 3),
+            _ => room,
+        };
         let face = if matches!(l.main, Some(Act::Device(_))) { Face::Device } else { Face::Ui };
         let tw = self.txt(cv, &l.text, x, mid, name, face, col);
-        let sx = x + if shortcut { name } else { tw } + pad;
-        if !sub.is_empty() && end - sx > self.px(40.0) {
-            self.txt(cv, sub, sx, mid, end - sx - pad / 2, size, c.muted);
+        let sx = x + if shortcut && !fit.below { name } else { tw } + pad;
+        let space = end - sx - pad / 2;
+        // A few letters of it would say nothing.
+        if !sub.is_empty() && space > 0 && (space > self.px(90.0) || space >= self.tw(sub, size)) {
+            self.txt(cv, sub, sx, mid, space, size, c.muted);
         }
         if hint {
             self.txt(cv, &l.hint, x, mid + self.px(18.0), room, Face::Small, c.muted);
@@ -1737,8 +1788,14 @@ impl App {
         let hot = self.hot(&seen) && !matches!(act, Act::Block);
         let rad = (self.px(t.shape.radius as f32).min(r.h / 2) - 2 * one).max(0);
         let inside = r.inset(2 * one);
+        let (back, text) = match s {
+            "Deny" => (c.danger, c.on_danger),
+            // Nothing is decided here, so what is allowed or denied stands out in a long list.
+            "Default" => (ink.quiet, c.text),
+            _ => (ink.chosen, c.on_accent),
+        };
         if on {
-            cv.rrect(inside, rad, ink.chosen);
+            cv.rrect(inside, rad, back);
         } else {
             if !first {
                 cv.fill(Rect::new(r.x, r.y + self.px(8.0), one, r.h - 2 * self.px(8.0)), ink.edge);
@@ -1747,11 +1804,10 @@ impl App {
                 cv.rrect(inside, rad, c.hover);
             }
         }
-        let col = match (on, s) {
-            (true, "Deny") => crate::tint::readable(c.danger, &[ink.chosen], 4.5),
-            (true, _) => ink.chosen_text,
-            _ if hot => c.bright,
-            _ => c.muted,
+        let col = match (on, hot) {
+            (true, _) => crate::tint::readable(text, &[back], 4.5),
+            (_, true) => c.bright,
+            _ => c.text,
         };
         self.centre(cv, s, r, Face::Ui, col);
         self.on(seen, act);

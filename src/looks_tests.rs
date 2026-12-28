@@ -368,6 +368,56 @@ fn controls_in_the_settings_never_cover_each_other() {
 }
 
 #[test]
+fn the_chosen_option_stands_out_in_every_theme() {
+    use crate::{theme::Rule, tint::contrast};
+    let mut d = desk();
+    for name in crate::theme::builtin() {
+        d.a.set_theme(&name);
+        let ink = d.a.ink();
+        let c = &d.a.theme.colors;
+        let back = if d.a.theme.shape.rule == Rule::Double { c.bg } else { c.raised };
+        assert!(contrast(ink.chosen, back) >= 3.0 && contrast(ink.quiet, back) >= 3.0, "{name}");
+        assert!(contrast(c.text, back) >= 4.5, "{name}");
+    }
+}
+
+#[test]
+fn sliders_and_buttons_of_the_settings_end_on_one_line() {
+    let mut d = desk();
+    for (w, h, scale) in [(1360, 900, 1.0), (900, 760, 1.0), (470, 760, 1.0), (1000, 900, 1.5)] {
+        d.a.resize(w, h, scale);
+        d.a.act(Act::Settings(me::Page::Voice));
+        d.paint();
+        let ends = |f: &dyn Fn(&Act) -> bool| -> Vec<i32> {
+            d.a.hits.iter().filter(|h| f(&h.act)).map(|h| h.r.right()).collect()
+        };
+        let button = ends(&|a| matches!(a, Act::TryMic));
+        // What can be dragged goes a little past the line.
+        let past = d.a.px(10.0) - d.a.px(6.0);
+        let sliders = ends(&|a| matches!(a, Act::Volume(_)));
+        assert!(!sliders.is_empty() && sliders.iter().all(|x| x - past == button[0]), "{sliders:?} {button:?}");
+    }
+}
+
+#[test]
+fn the_keyboard_moves_a_slider_of_the_settings() {
+    use crate::view::display::SATURATION;
+    let mut d = desk();
+    d.a.act(Act::Settings(me::Page::Chat));
+    d.paint();
+    d.a.keyboard_at(&Act::Volume(SATURATION));
+    d.paint();
+    d.press_key(K::Left, false);
+    d.press_key(K::Left, false);
+    assert_eq!(d.a.cfg.display.saturation, 90);
+    d.press_key(K::Right, false);
+    assert_eq!(d.a.cfg.display.saturation, 95);
+    assert!(matches!(d.a.keyboard_hit().map(|h| &h.act), Some(Act::Volume(SATURATION))));
+    d.press_key(K::Tab, false);
+    assert!(!matches!(d.a.keyboard_hit().map(|h| &h.act), Some(Act::Volume(SATURATION))));
+}
+
+#[test]
 fn settings_are_found_by_their_words_their_group_and_their_page() {
     let mut d = desk();
     let mut found = |q: &str| {

@@ -36,6 +36,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Ctrl+Shift+S, Ctrl+Shift+E, Ctrl+Shift+P | Struck through, code, or a spoiler |
 | Tab, Shift+Tab | Move between everything you can click. From the text box, Shift+Tab goes to the messages |
 | Arrows, Enter | Move in lists and menus, and choose. Shift+Enter does what a right-click would |
+| Left, Right | Move a slider in Settings, once Tab has reached it |
 | Ctrl+Tab | Leave the fields of a form for its buttons |
 | Ctrl+Enter | Send a forwarded message to the places you ticked, or do what the moderation window says |
 | Esc | Close, or cancel a reply or edit |
