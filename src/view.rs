@@ -3477,9 +3477,10 @@ impl App {
                 let (b, bg, fg) = if r.me { (c.accent, c.mention_bg, c.bright) } else { (c.border, c.raised, c.text) };
                 let chip = Rect::new(rx, y, cw, h);
                 let rad = self.px(t.shape.radius as f32);
-                // Drawn opaque first so a translucent fill doesn't show the border.
-                out.push(Part { r: chip, k: Pk::Box(b, c.raised, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
-                if r.me {
+                // A separate square wash would show through the rounded corners.
+                let fill = if r.me && !self.fluxer() { crate::tint::over(c.raised, bg) } else { c.raised };
+                out.push(Part { r: chip, k: Pk::Box(b, fill, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
+                if r.me && self.fluxer() {
                     out.push(Part { r: chip.inset(self.px(1.0)), k: Pk::Box(bg, bg, 0), act: None });
                 }
                 let er = Rect::new(rx + self.px(7.0), y + (h - es) / 2, es, es);
