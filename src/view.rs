@@ -1590,9 +1590,18 @@ impl App {
         let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic);
         let topic = text::plain(&self.cfg.display, &self.veil(about), &|s| self.d.mention(s, ch.guild_id).0);
         let mut right = end;
-        let mut tools = vec![(Sign::Search, Act::Search, self.search.is_some())];
+        let search = (Sign::Search, Act::Search, self.search.is_some());
+        let mut tools = Vec::new();
+        if !flux {
+            tools.push(search.clone());
+        }
         if self.can_follow(&ch) {
             tools.insert(0, (Sign::Follow, self.follow(ch.id), false));
+        }
+        if flux && ch.guild_id != 0 && (!ch.is_thread() || ch.member.is_some()) {
+            // Threads keep notification choices with their membership actions.
+            let action = if ch.is_thread() { Act::ChanMenu(ch.id) } else { Act::Levels(ch.id) };
+            tools.push((Sign::Notifications, action, self.d.hushed(ch.id)));
         }
         if matches!(ch.kind, 0 | 5) && self.d.guild(ch.guild_id).is_some_and(|g| g.threads) {
             let on = matches!(&self.popup, Some(Popup::Threads(_)));
@@ -1600,6 +1609,10 @@ impl App {
         }
         if !ch.is_forum() {
             tools.push((Sign::Pins, Act::Pins, matches!(self.popup, Some(Popup::Pins(_)))));
+        }
+        if flux && ch.kind != 999 && ch.has_text() && !ch.is_thread() {
+            let saved = self.d.prefs.channels.iter().any(|f| f.channel == ch.id);
+            tools.push((if saved { Sign::Unsave } else { Sign::Save }, Act::FavChan(ch.id), saved));
         }
         if ch.guild_id != 0 || ch.kind == 3 {
             tools.push((Sign::People, Act::People, self.cfg.people && self.search.is_none() && !self.mod_open()));
@@ -1620,28 +1633,42 @@ impl App {
         }
         let gap = self.px(m.tool_gap);
         let room = end - x - self.px(62.);
-        if flux && self.search.is_none() {
-            let used: i32 = tools.iter().filter(|t| t.0 != Sign::Search).map(|t| self.sign_w(t.0) + gap).sum();
-            let w = (room - used - self.px(96.)).min(self.px(244.));
-            if w >= self.px(124.) {
-                tools.retain(|t| t.0 != Sign::Search);
+        let mut search_w = 0;
+        if flux {
+            let inbox = (Sign::Inbox, Act::Inbox(crate::inbox::Do::Open), false);
+            let used: i32 = tools.iter().map(|t| self.sign_w(t.0) + gap).sum();
+            let free = room - used - self.sign_w(inbox.0) - gap;
+            if free >= self.sign_w(Sign::Search) {
+                if self.search.is_none() {
+                    search_w = (free - self.px(96.)).min(self.px(244.));
+                }
+                tools.push(search);
+            } else {
+                // In a narrow header keep search ahead of the overflow menu.
+                tools.insert(0, search);
+            }
+            tools.push(inbox);
+        }
+        self.fit_spaced(&mut tools, room, gap);
+        for (s, act, on) in tools.into_iter().rev() {
+            if s == Sign::Search && search_w >= self.px(124.) {
                 let h = self.px(36.);
-                let r = Rect::new(end - w, (hh - h) / 2, w, h);
+                let r = Rect::new(right - search_w, (hh - h) / 2, search_w, h);
                 cv.rrect(r, self.px(12.), c.sidebar);
                 if self.hot(&r) {
                     cv.rrect(r, self.px(12.), c.hover);
                 }
-                self.txt(cv, "Search", r.x + self.px(12.), hh / 2, w - self.px(44.), Face::Small, c.muted);
+                let mut tx = r.x + self.px(12.);
                 if self.cfg.icons {
-                    self.drawing(cv, Sign::Search, Rect { x: end - h, w: h, ..r }, self.px(16.), c.muted);
+                    self.drawing(cv, Sign::Search, Rect { w: h, ..r }, self.px(16.), c.muted);
+                    tx = r.x + h;
                 }
-                tool_hits.push(Hit { r, act: Act::Search, alt: None });
+                let label = if search_w >= self.px(180.) { "Search messages" } else { "Search" };
+                self.txt(cv, label, tx, hh / 2, r.right() - tx - self.px(8.), Face::Small, c.muted);
+                tool_hits.push(Hit { r, act, alt: None });
                 right = r.x - gap;
+                continue;
             }
-        }
-        let gaps = (tools.len() as i32 - 1).max(0) * gap;
-        self.fit_tools(&mut tools, right - x - self.px(62.) - gaps);
-        for (s, act, on) in tools.into_iter().rev() {
             let (w, h) = (self.sign_w(s), self.px(m.button));
             let r = Rect::new(right - w, (hh - h) / 2, w, h);
             let hot = self.hot(&r);

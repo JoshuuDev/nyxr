@@ -720,15 +720,19 @@ impl App {
 
     /// Leave space for the title. The last buttons share one menu when they don't fit.
     pub(crate) fn fit_tools(&mut self, tools: &mut Vec<(Sign, crate::app::Act, bool)>, room: i32) {
-        let mut width: i32 = tools.iter().map(|t| self.sign_w(t.0)).sum();
-        if width <= room {
+        self.fit_spaced(tools, room, 0)
+    }
+
+    pub(crate) fn fit_spaced(&mut self, tools: &mut Vec<(Sign, crate::app::Act, bool)>, room: i32, gap: i32) {
+        let mut width: i32 = tools.iter().map(|t| self.sign_w(t.0) + gap).sum();
+        if width - gap <= room {
             return;
         }
         let more = self.sign_w(Sign::More);
         let mut keep = tools.len();
         while keep > 0 && width + more > room {
             keep -= 1;
-            width -= self.sign_w(tools[keep].0);
+            width -= self.sign_w(tools[keep].0) + gap;
         }
         let items = tools.drain(keep..).map(|(s, a, _)| (s.row().1.to_string(), a)).collect();
         tools.push((Sign::More, crate::app::Act::More(items), false));
