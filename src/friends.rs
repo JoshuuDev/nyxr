@@ -148,6 +148,7 @@ impl App {
 
     /// A relationship began, changed or ended.
     pub fn bonded(&mut self, id: Id, r: Option<Relationship>) {
+        self.shelf.forget_profile(id);
         match r {
             Some(mut r) => {
                 if let Some(u) = r.user.take() {

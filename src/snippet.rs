@@ -5,12 +5,13 @@ use crate::canvas::Rect;
 use crate::model::{Attachment, Id};
 use crate::net::{Ev, Http};
 use crate::view::{Face, Part, Pk};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 
 const LIMIT: u64 = 128 << 10;
 const LINES: usize = 6;
 const EXPANDED: usize = 100;
+/// How many stay, also those of other conversations.
 const CACHE: usize = 48;
 
 pub struct Preview {
@@ -26,7 +27,28 @@ enum State {
 }
 
 #[derive(Default)]
-pub struct Files(HashMap<(Id, Id), State>);
+pub struct Files(HashMap<(Id, Id), State>, VecDeque<(Id, Id)>);
+
+impl Files {
+    /// Another conversation opens. What failed may be tried again.
+    pub fn left(&mut self) {
+        self.0.retain(|_, s| !matches!(s, State::Failed));
+        for s in self.0.values_mut() {
+            if let State::Ready(p) = s {
+                p.expanded = false;
+            }
+        }
+    }
+
+    /// Notes that one is on show, so that others go first.
+    fn used(&mut self, key: (Id, Id)) {
+        self.1.retain(|k| *k != key);
+        self.1.push_back(key);
+        while self.1.len() > CACHE {
+            self.1.pop_front().and_then(|k| self.0.remove(&k));
+        }
+    }
+}
 
 fn extension(file: &Attachment) -> &str {
     file.filename.rsplit('.').next().unwrap_or("")
@@ -132,13 +154,11 @@ fn read(input: impl Read, size: Option<u64>) -> Option<Preview> {
 impl App {
     pub fn fetch_text(&mut self, msg: Id, id: Id, url: &str) {
         let map = &mut self.file_text.0;
-        if map.contains_key(&(msg, id))
-            || map.len() >= CACHE
-            || map.values().filter(|v| matches!(v, State::Loading)).count() >= 2
-        {
+        if map.contains_key(&(msg, id)) || map.values().filter(|v| matches!(v, State::Loading)).count() >= 2 {
             return;
         }
         map.insert((msg, id), State::Loading);
+        self.file_text.used((msg, id));
         let url = url.to_owned();
         self.net.side(move |h| {
             let got = h.text_request(&url).ok().and_then(|mut response| {
@@ -168,6 +188,9 @@ impl App {
         if !eligible(file, &self.net.http) {
             return r.bottom();
         }
+        if self.file_text.0.contains_key(&(msg, file.id)) {
+            self.file_text.used((msg, file.id));
+        }
         let t = self.theme.clone();
         let c = &t.colors;
         let pad = self.px(8.);
@@ -181,9 +204,7 @@ impl App {
                 return r.bottom();
             }
             _ => {
-                if self.file_text.0.len() < CACHE {
-                    out.push(Part { r, k: Pk::LoadText(file.id, file.media.proxy_url.clone()), act: None });
-                }
+                out.push(Part { r, k: Pk::LoadText(file.id, file.media.proxy_url.clone()), act: None });
                 return y;
             }
         };

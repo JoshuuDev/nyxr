@@ -148,6 +148,11 @@ impl Cache {
         self.tall.clear();
         self.whole.clear();
     }
+    /// The messages that were found may be others now, or say something else.
+    pub fn found_changed(&mut self) {
+        self.cards.clear();
+        self.tall.clear();
+    }
     /// "today" is part of what is laid out. Says whether it is another day.
     pub fn turn(&mut self, day: i64) -> bool {
         let new = std::mem::replace(&mut self.day, day) != day;

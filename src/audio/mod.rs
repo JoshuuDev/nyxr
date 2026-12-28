@@ -101,6 +101,9 @@ impl Drop for Player {
 
 fn fetch(http: &Http, url: &str, ctl: &Control) -> Result<Vec<u8>, String> {
     use std::io::Read;
+    if let Some(b) = crate::images::sound(&http.origin, url) {
+        return Ok(b);
+    }
     let mut body = http.media(url)?;
     let mut reader = body.as_reader();
     let mut bytes = vec![];
@@ -108,6 +111,7 @@ fn fetch(http: &Http, url: &str, ctl: &Control) -> Result<Vec<u8>, String> {
     while !ctl.stop.load(Relaxed) {
         let n = reader.read(&mut buf).map_err(|e| e.to_string())?;
         if n == 0 {
+            crate::images::keep_sound(&http.origin, url, &bytes);
             break;
         }
         if n + bytes.len() > LIMIT {

@@ -76,6 +76,9 @@ impl Drop for Sending {
     }
 }
 
+/// How many stay that were open before.
+const KEPT: usize = 5;
+
 /// The open forum.
 #[derive(Default)]
 pub struct Forum {
@@ -96,6 +99,8 @@ pub struct Forum {
     error: Option<String>,
     round: u32,
     posts: HashMap<Id, Option<Post>>,
+    /// Those known from an earlier visit, which are asked for again when they are seen.
+    again: HashSet<Id>,
     pub scroll: f32,
     /// The newest post there was at the last visit.
     pub mark: Id,
@@ -105,6 +110,29 @@ pub struct Forum {
     title: String,
     picked: Vec<Id>,
     pub area: Rect,
+}
+
+impl Forum {
+    /// What stays of it while others are open: the posts, but not what was typed.
+    fn away(mut self) -> Forum {
+        self.posts.retain(|_, p| p.is_some());
+        let again = self.posts.keys().copied().collect();
+        let listed = self.done.is_none() && self.asked_old && !self.busy;
+        let ids = if listed { self.ids } else { Vec::new() };
+        Forum {
+            id: self.id,
+            by_age: self.by_age,
+            gallery: self.gallery,
+            more: self.more && listed,
+            asked_old: listed,
+            // Answers that are still on their way were for the last visit.
+            round: self.round + 1,
+            posts: self.posts,
+            ids,
+            again,
+            ..Default::default()
+        }
+    }
 }
 
 impl Data {
@@ -595,6 +623,27 @@ impl App {
     // ---- forums ----
 
     pub fn enter_forum(&mut self, id: Id, mark: Id) {
+        self.leave_forum(id);
+        let known = self.forums.iter().position(|f| f.id == id).filter(|_| self.forum.is_none());
+        if let Some(mut f) = known.map(|i| self.forums.remove(i)) {
+            f.mark = mark;
+            if let Some(sent) = self.posting.get(&id) {
+                f.writing = true;
+                f.title.clone_from(&sent.title);
+                f.picked.clone_from(&sent.tags);
+            }
+            // Threads that nobody follows are forgotten along with their server.
+            if !f.ids.iter().all(|i| self.d.channels.contains_key(i)) {
+                f.ids.clear();
+                f.asked_old = false;
+            }
+            let look = f.asked_old;
+            self.forum = Some(f);
+            if look {
+                self.list_posts(false);
+            }
+            return;
+        }
         match &mut self.forum {
             Some(f) if f.id == id => f.mark = mark,
             f => {
@@ -609,6 +658,16 @@ impl App {
                 *f = Some(forum);
             }
         }
+    }
+
+    /// Puts the open forum away, unless it is this one.
+    pub fn leave_forum(&mut self, but: Id) {
+        let Some(old) = self.forum.take_if(|f| f.id != but) else { return };
+        self.forums.retain(|f| f.id != old.id);
+        if self.forums.len() >= KEPT {
+            self.forums.remove(0);
+        }
+        self.forums.push(old.away());
     }
 
     /// In a new session, what the forum listed isn't known any more.
@@ -654,14 +713,19 @@ impl App {
 
     /// Asks for archived posts, or for more of what is searched for.
     pub fn fetch_posts(&mut self, append: bool) {
+        if let Some(f) = self.forum.as_mut().filter(|_| !append) {
+            f.ids.clear();
+        }
+        self.list_posts(append);
+    }
+
+    /// The same, with the posts that are listed staying until the answer is here.
+    fn list_posts(&mut self, append: bool) {
         let Some(f) = &mut self.forum else { return };
         f.round += 1;
         (f.busy, f.error) = (true, None);
         f.asked_old |= f.done.is_none();
         let (id, round) = (f.id, f.round);
-        if !append {
-            f.ids.clear();
-        }
         let path = match &f.done {
             Some(q) => {
                 let mut p = format!("/channels/{id}/threads/search?name={}", enc(q));
@@ -670,7 +734,12 @@ impl App {
             }
             None => {
                 let mut p = format!("/channels/{id}/threads/archived/public?limit=25");
-                let last = f.ids.last().and_then(|i| self.d.channels.get(i)).and_then(|c| c.thread_metadata.as_ref());
+                let last = f
+                    .ids
+                    .last()
+                    .filter(|_| append)
+                    .and_then(|i| self.d.channels.get(i))
+                    .and_then(|c| c.thread_metadata.as_ref());
                 if let Some(m) = last {
                     p += &format!("&before={}", enc(&m.archive_timestamp));
                 }
@@ -972,11 +1041,14 @@ impl App {
 
     /// Fetches the first messages of posts that have come into view.
     fn ask_posts(&self, f: &mut Forum, seen: Vec<Id>) {
-        let want: Vec<Id> = seen.into_iter().filter(|i| !f.posts.contains_key(i)).collect();
+        let again = &mut f.again;
+        let want: Vec<Id> = seen.into_iter().filter(|i| again.remove(i) || !f.posts.contains_key(i)).collect();
         if want.is_empty() {
             return;
         }
-        f.posts.extend(want.iter().map(|i| (*i, None)));
+        for i in &want {
+            f.posts.entry(*i).or_insert(None);
+        }
         let forum = f.id;
         self.net.side(move |h| {
             #[derive(serde::Deserialize)]

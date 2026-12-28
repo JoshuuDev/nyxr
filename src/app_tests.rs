@@ -696,7 +696,7 @@ fn travel_restores_the_message_and_offset_after_new_posts_and_eviction() {
     assert_eq!(d.a.trail[d.a.at].reading, Some(top));
     assert!(d.a.log().scroll > 353.0);
     d.open(QUARTZ, 951..1001);
-    assert!(!d.a.logs.contains_key(&GENERAL));
+    d.a.logs.remove(&GENERAL);
     d.a.travel(-1);
     assert_eq!(d.a.chan, GENERAL);
     d.page(At::Return(top.0, top.1), 951..1002);
@@ -1529,13 +1529,14 @@ fn posts_that_failed_to_load_are_asked_for_again() {
     assert_eq!(asks(&mut d), 1);
 }
 
-/// Leaving a server forgets its messages, so on the way back they are fetched.
+/// What wasn't open for long is forgotten, so on the way back it is fetched.
 #[test]
 fn fetched_messages_fade_in_like_kept_ones() {
     let mut d = desk();
     (d.a.motion.test, d.a.focused) = (true, true);
     d.open(GENERAL, 990..1001);
     d.open(QUARTZ, 990..1001);
+    d.a.logs.remove(&GENERAL);
     d.a.open(GENERAL);
     d.a.all();
     d.paint();
@@ -2841,4 +2842,136 @@ fn a_long_search_scrolls_with_its_cursor_and_a_window_on_top_has_its_own() {
     d.a.over(Popup::Menu { x: 9, y: 9, items: vec![("Copy".into(), Act::Close)] });
     d.paint();
     assert_eq!(d.a.line_words(), "no field");
+}
+
+#[test]
+fn another_server_shows_at_once_and_catches_up() {
+    let mut d = desk();
+    d.open(GENERAL, 951..1001);
+    d.open(QUARTZ, 990..1001);
+    d.a.open(GENERAL);
+    // All of it is there, and is asked for again.
+    assert_eq!(d.ids(), (951..1001).collect::<Vec<_>>());
+    assert!(d.a.log().loading);
+    // One comes while that is on its way. The newest of before was deleted meanwhile.
+    d.said(1002, GENERAL, MIRA);
+    d.page(At::Newest, 950..1000);
+    assert_eq!(d.ids(), (950..1000).chain([1002]).collect::<Vec<_>>());
+    // In the same server nothing was missed.
+    d.open(RANDOM, 990..1001);
+    d.a.open(GENERAL);
+    assert!(!d.a.log().loading);
+}
+
+#[test]
+fn an_answer_from_before_leaving_a_server_is_dropped() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.open(QUARTZ, 990..1001);
+    d.a.open(GENERAL);
+    let request = d.a.log().want.unwrap();
+    d.a.open(QUARTZ);
+    let late = vec![msg(5, GENERAL, MIRA)];
+    d.on(Ev::Messages { request, channel: GENERAL, at: At::Newest, res: Ok(late) });
+    d.a.open(GENERAL);
+    assert_eq!(d.ids(), (990..1001).collect::<Vec<_>>());
+    assert!(d.a.log().loading);
+}
+
+#[test]
+fn a_new_session_keeps_the_place_but_not_for_another_account() {
+    let mut d = desk();
+    d.open(GENERAL, 901..1001);
+    d.a.log().scroll = 320.0;
+    d.paint();
+    let (id, y, _) = d.a.log().anchor.unwrap();
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    assert_eq!((d.a.chan, d.ids().len()), (GENERAL, 100));
+    d.page(At::Return(id, y), 911..1001);
+    d.paint();
+    assert_eq!(d.a.log().anchor.map(|a| (a.0, a.1)), Some((id, y)));
+
+    let mut other = ready();
+    other["user"]["id"] = "9".into();
+    d.on(Ev::Ready(Box::new(from(other))));
+    assert!(d.a.logs.values().all(|l| l.msgs.is_empty()));
+}
+
+#[test]
+fn few_messages_stay_of_what_is_not_open() {
+    let mut d = desk();
+    d.open(GENERAL, 801..1001);
+    d.a.open(RANDOM);
+    assert_eq!(d.a.logs[&GENERAL].msgs.len(), 50);
+    assert!(d.a.logs[&GENERAL].more);
+    for i in 0..60 {
+        let log = Log { msgs: (1..=100).map(|m| msg(m, GENERAL, MIRA)).collect(), used: i, ..Default::default() };
+        d.a.logs.insert(5000 + i, log);
+    }
+    d.a.spare_logs();
+    assert!(d.a.logs.len() <= 20 && d.a.logs.contains_key(&RANDOM) && d.a.logs.contains_key(&5059));
+}
+
+#[test]
+fn a_search_shows_what_it_found_last_time_until_the_answer_comes() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let find = |d: &mut Desk| {
+        d.a.search = Some(Search { q: "tea".into(), ..Default::default() });
+        d.a.find(false);
+    };
+    let answer = |d: &mut Desk, ids: &[Id]| {
+        let key = d.a.search.as_ref().unwrap().key.clone();
+        let messages = ids.iter().map(|i| msg(*i, GENERAL, MIRA)).collect();
+        let total = ids.len() as u32;
+        d.on(Ev::Found { key, page: 1, res: Ok(Box::new(Found { messages, total, ..Default::default() })) });
+    };
+    let hits = |d: &Desk| d.a.search.as_ref().unwrap().hits.iter().map(|m| m.id).collect::<Vec<_>>();
+    find(&mut d);
+    assert!(hits(&d).is_empty());
+    answer(&mut d, &[995, 994, 993]);
+    d.a.act(Act::CloseSearch);
+    // It isn't open, and still a deleted message doesn't come back.
+    d.on(Ev::Delete { channel: GENERAL, ids: vec![994] });
+    find(&mut d);
+    assert_eq!(hits(&d), [995, 993]);
+    assert!(d.a.search.as_ref().unwrap().busy);
+    d.paint();
+    answer(&mut d, &[998, 995]);
+    assert_eq!(hits(&d), [998, 995]);
+    d.paint();
+    // The same words elsewhere are another search.
+    d.open(QUARTZ, 990..1001);
+    find(&mut d);
+    assert!(hits(&d).is_empty());
+}
+
+#[test]
+fn a_profile_looked_at_a_moment_ago_is_not_asked_for_again() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let known = |d: &Desk| matches!(&d.a.popup, Some(Popup::Profile(s)) if s.data.is_some());
+    d.a.act(Act::Profile(MIRA));
+    assert!(!known(&d));
+    let p = Profile { user: User { id: MIRA, username: "mira".into(), ..Default::default() }, ..Default::default() };
+    d.on(Ev::Profile { user: MIRA, guild: TEA, res: Ok(Box::new(p.clone())) });
+    d.a.act(Act::Close);
+    d.a.act(Act::Profile(MIRA));
+    assert!(known(&d));
+    d.a.act(Act::Close);
+    d.on(Ev::UserUp(Box::new(p.user)));
+    d.a.act(Act::Profile(MIRA));
+    assert!(!known(&d));
+}
+
+#[test]
+fn a_forum_is_still_there_after_another_channel() {
+    let mut d = desk();
+    d.a.open(FORUM);
+    d.a.forum.as_mut().unwrap().q = "typed".into();
+    d.a.open(GENERAL);
+    assert!(d.a.forum.is_none() && d.a.forums.len() == 1);
+    d.a.open(FORUM);
+    let f = d.a.forum.as_ref().unwrap();
+    assert!(f.id == FORUM && f.q.is_empty() && d.a.forums.is_empty());
 }

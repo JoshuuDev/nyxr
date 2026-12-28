@@ -546,6 +546,15 @@ pub struct Log {
     /// The "new" line has been on screen, so nothing has to point at it.
     pub told: bool,
     pub used: u64,
+    /// Set while something may be missing: the newest message when that began.
+    pub old: Option<Id>,
+}
+
+impl Log {
+    /// Drops the answer that is on its way.
+    pub fn halt(&mut self) {
+        (self.loading, self.want, self.error, self.missed) = (false, None, None, 0);
+    }
 }
 
 /// The member list of the open channel, as far as it has been scrolled.
@@ -570,6 +579,9 @@ pub struct Search {
     pub busy: bool,
     /// What the shown results answer.
     pub done: Option<String>,
+    /// All that was asked for, and whether the results shown are from an earlier time.
+    pub key: String,
+    pub again: bool,
     pub hits: Vec<Message>,
     pub total: u32,
     pub before: Option<String>,
@@ -1194,6 +1206,8 @@ pub struct App {
     pub mod_keyed: bool,
     /// The open forum, kept while one of its posts is open.
     pub forum: Option<Forum>,
+    /// Those that were open before it, the latest last.
+    pub forums: Vec<Forum>,
     pub posting: HashMap<Id, threads::Sending>,
     pub file_text: crate::snippet::Files,
     /// Selected message text, from where the drag began to where it is.
@@ -1318,8 +1332,8 @@ pub struct App {
     asked: HashSet<(Id, Id)>,
     /// The server whose people were last counted, and when.
     pub counted: Option<(Id, Instant)>,
-    /// Linked threads that were asked for.
-    pub linked: HashSet<Id>,
+    /// What was found, looked at and linked to lately.
+    pub shelf: crate::shelf::Shelf,
     pub ask: Asker,
     pub revealed: HashSet<Id>,
     pub size: (i32, i32),
@@ -1473,7 +1487,7 @@ impl App {
             grid_busy: false,
             asked: HashSet::new(),
             counted: None,
-            linked: HashSet::new(),
+            shelf: Default::default(),
             ask: Asker::default(),
             revealed: HashSet::new(),
             size: (1000, 700),
@@ -1499,6 +1513,7 @@ impl App {
             modview: None,
             mod_keyed: false,
             forum: None,
+            forums: Vec::new(),
             posting: HashMap::new(),
             file_text: Default::default(),
             sel: None,
@@ -2114,7 +2129,7 @@ impl App {
         self.group_scroll = 0.0;
         self.typed_at = None;
         self.leave_media();
-        self.file_text = Default::default();
+        self.file_text.left();
         self.chan = id;
         self.reveal_channel = true;
         if self.search.as_ref().is_some_and(|s| s.focus) {
@@ -2135,9 +2150,9 @@ impl App {
             self.people = None;
             if left != 0 {
                 // Large guilds go quiet for us now, so what we hold of them
-                // would silently fall behind.
+                // silently falls behind. It is asked for again on the way back.
                 let d = &self.d;
-                self.logs.retain(|c, _| d.channels.get(c).is_none_or(|c| c.guild_id != left));
+                self.logs.retain(|c, l| d.channels.get(c).is_none_or(|c| c.guild_id != left) || l.doubt());
                 // Only followed threads are kept up to date from now on.
                 self.d.channels.retain(|_, c| !c.is_thread() || c.guild_id != left || c.member.is_some());
                 // People keep their colours until they are asked for again.
@@ -2147,7 +2162,6 @@ impl App {
                 }
                 self.ask.forget(left);
                 self.asked.retain(|a| a.0 != left);
-                self.linked.clear();
                 subs.insert(left.to_string(), json!({"active": false, "typing": false, "member_list_channels": {}}));
             }
             if guild != 0 {
@@ -2163,14 +2177,21 @@ impl App {
         if forum {
             self.enter_forum(id, mark);
         } else {
-            self.forum = self.forum.take().filter(|f| f.id == parent);
+            self.leave_forum(parent);
+            if let Some(l) = self.logs.get_mut(&old) {
+                l.shorten();
+            }
             let log = self.log();
             log.used = frame;
             log.mark = mark;
             log.told = false;
             if let Some((msg, offset)) = reading {
                 if log.msgs.iter().any(|m| m.id == msg) {
+                    let old = log.old.is_some();
                     self.lay.jump = Some((msg, Some(offset)));
+                    if old {
+                        self.load(At::Return(msg, offset));
+                    }
                 } else {
                     self.load(At::Return(msg, offset));
                 }
@@ -2178,15 +2199,13 @@ impl App {
                 self.act(Act::Bottom);
             } else if !log.loaded {
                 self.load(At::Newest);
+            } else if log.old.is_some() {
+                self.open_again();
             } else {
                 log.error = None;
             }
         }
-        if self.logs.len() > 4 {
-            if let Some(k) = self.logs.iter().filter(|(k, _)| **k != id).min_by_key(|(_, l)| l.used).map(|(k, _)| *k) {
-                self.logs.remove(&k);
-            }
-        }
+        self.spare_logs();
         self.lay.clear();
         self.revealed.clear();
         self.lay.expanded.clear();
@@ -2436,6 +2455,8 @@ impl App {
         }
         let page = if more { s.page + 1 } else { 1 };
         let body = crate::find::body(&self.d, &q, guild, chan);
+        let key = body.as_ref().map(Value::to_string).unwrap_or_default();
+        let known = self.shelf.found(&key).filter(|_| !more);
         if !more && body.is_ok() {
             self.remember_search(&q);
         }
@@ -2444,8 +2465,15 @@ impl App {
             s.hits.clear();
             s.scroll = 0.0;
             s.total = 0;
+            s.again = known.is_some();
+            // What was found the last time, until the answer is here.
+            if let Some((hits, total)) = known {
+                s.hits.extend(hits.into_iter().filter(|m| self.d.gate(m.channel_id).is_none()));
+                s.total = total;
+            }
         }
-        s.done = Some(q.clone());
+        s.done = Some(q);
+        s.key.clone_from(&key);
         s.busy = false;
         s.offers.clear();
         s.error = None;
@@ -2461,7 +2489,7 @@ impl App {
                 self.net.side(move |h| {
                     let r = h.call("POST", "/search/messages", Some(b));
                     let res = r.and_then(|b| serde_json::from_slice(&b).map(Box::new).map_err(|e| e.to_string()));
-                    Some(Ev::Found { q, page, res })
+                    Some(Ev::Found { key, page, res })
                 });
             }
             Err(e) => s.error = Some(e),
@@ -2530,7 +2558,7 @@ impl App {
 
     /// Asks for the nicknames and roles of everyone in a conversation, also of
     /// those known from an earlier visit, who may have changed since.
-    fn ask_members(&mut self, channel: Id) {
+    pub fn ask_members(&mut self, channel: Id) {
         let guild = self.guild_of(channel);
         for m in self.logs.get(&channel).iter().flat_map(|l| &l.msgs) {
             people_in(m).for_each(|u| self.ask.want(guild, u));
@@ -2731,6 +2759,7 @@ impl App {
                         self.dirty = Rect::new(0, 0, self.size.0, self.size.1);
                     }
                 }
+                self.shelf.copies(p.id).for_each(|m| amend(m, (*p).clone()));
                 for m in self.modview.iter_mut().flat_map(|v| v.said_mut()).filter(|m| m.id == p.id) {
                     amend(m, (*p).clone());
                     self.dirty = self.dirty.union(&self.area_right);
@@ -2750,6 +2779,7 @@ impl App {
                 self.mod_gone(channel, &ids);
                 ids.iter().for_each(|id| self.unmention(*id));
                 self.bookmark_deleted(&ids);
+                self.shelf.deleted(&ids);
                 self.unpick(&ids);
                 if let Some(c) = self.d.channels.get_mut(&channel).filter(|c| c.is_thread()) {
                     c.message_count = c.message_count.saturating_sub(ids.len() as u32);
@@ -2872,6 +2902,7 @@ impl App {
             Ev::ThreadPeople(t) => self.thread_people(*t),
             Ev::Fetched(c, msg, from) => self.fetched(*c, msg, from),
             Ev::Linked(c) => {
+                self.shelf.keep_link(&c);
                 self.put_channel(*c);
                 self.lay.clear();
                 self.all();
@@ -2963,6 +2994,8 @@ impl App {
             Ev::GuildDel(id) => {
                 self.d.guilds.retain(|g| g.id != id);
                 self.d.channels.retain(|_, c| c.guild_id != id);
+                let d = &self.d;
+                self.logs.retain(|c, _| d.channels.contains_key(c));
                 self.dismiss_missing_targets();
                 let had_tabs = self.cfg.tabs.is_some();
                 self.check_tabs();
@@ -3160,7 +3193,7 @@ impl App {
             Ev::UserUp(u) => self.user_up(*u),
             Ev::Note(n) => self.note_came(n),
             Ev::Pins(now, res) => self.pins_came(now, res),
-            Ev::Found { q, page, res } => {
+            Ev::Found { key, page, res } => {
                 if let Ok(f) = &res {
                     for m in &f.messages {
                         self.learn(m);
@@ -3169,10 +3202,14 @@ impl App {
                     }
                 }
                 let mut threads = vec![];
-                let Some(s) = self.search.as_mut().filter(|s| s.done.as_ref() == Some(&q) && s.page == page) else {
+                let Some(s) = self.search.as_mut().filter(|s| s.key == key && s.page == page) else {
                     return;
                 };
                 s.busy = false;
+                if std::mem::take(&mut s.again) {
+                    s.hits.clear();
+                    self.lay.found_changed();
+                }
                 match res {
                     Ok(f) if f.indexing => {
                         s.error = Some("Fluxer is still indexing older messages. Try again in a minute.".into())
@@ -3187,6 +3224,9 @@ impl App {
                         );
                         s.hits.iter_mut().for_each(|m| m.thread = None);
                         threads = f.threads;
+                        if page == 1 {
+                            self.shelf.keep_found(key, s.hits.clone(), s.total);
+                        }
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -3226,6 +3266,7 @@ impl App {
             Ev::CardReply(r) => self.card_reply(r),
             Ev::Profile { user, guild, res } => {
                 if let Ok(p) = &res {
+                    self.shelf.keep_profile(user, guild, p.clone());
                     self.d.users.insert(user, p.user.clone());
                     let g = self.d.guilds.iter_mut().find(|g| g.id == guild);
                     if let (Some(g), Some(m)) = (g, &p.guild_member) {
@@ -3445,6 +3486,9 @@ impl App {
         );
         self.d.streamer = self.cfg.streamer;
         if old.me.id != self.d.me.id {
+            self.logs.clear();
+            self.forums.clear();
+            self.shelf = Default::default();
             if old.me.id != 0 {
                 // A different account signed in after the session ended.
                 self.leave();
@@ -3522,13 +3566,14 @@ impl App {
         self.screen = Screen::Main;
         self.sync_zone();
         // Messages may have been missed, so history is fetched again.
-        self.logs.clear();
+        let d = &self.d;
+        self.logs.retain(|c, l| d.channels.contains_key(c) && l.doubt());
+        self.shelf.renew();
         self.refresh_bookmarks();
         self.people = None;
         self.mod_stale();
         self.forum_anew();
         self.asked.clear();
-        self.linked.clear();
         self.ask = Asker::default();
         self.lay.clear();
         self.check_tabs();
@@ -3576,6 +3621,11 @@ impl App {
                     }
                 }
                 let mut log = std::mem::take(log);
+                // The newest message of before, which may be gone by now.
+                let old = if matches!(at, At::Before(_) | At::After(_)) { None } else { log.old.take() };
+                if old.is_some() && channel == self.chan {
+                    self.lay.clear();
+                }
                 self.take_threads(channel, v.iter_mut());
                 let full = v.len() >= PAGE;
                 log.loaded = true;
@@ -3588,7 +3638,7 @@ impl App {
                 match at {
                     At::Newest => {
                         // Messages that arrived while this was on its way.
-                        let last = v.last().map_or(0, |m| m.id);
+                        let last = v.last().map_or(0, |m| m.id).max(old.unwrap_or(0));
                         v.extend(std::mem::take(&mut log.msgs).into_iter().filter(|m| m.id > last));
                         log.msgs = v;
                         log.more = full;
@@ -4550,9 +4600,13 @@ impl App {
                     _ => (None, None),
                 };
                 let known = old.is_some();
+                let kept = self.shelf.profile(user, guild).filter(|_| !known);
+                // Your own changes where you change it.
+                let recent = kept.as_ref().is_some_and(|k| k.1) && user != self.d.me.id;
+                let old = old.or(kept.map(|k| Ok(k.0)));
                 self.popup =
                     Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old, quick }));
-                if known {
+                if known || recent {
                     return self.all();
                 }
                 let mut path = format!("/users/{user}/profile?with_mutual_friends=true&with_mutual_guilds=true");
