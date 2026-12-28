@@ -4203,7 +4203,12 @@ impl App {
                     vec![(format!("Remove your {name}"), Act::NoPicture(which, true)), ("Keep it".into(), Act::Close)];
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
-            Act::Flip(f) => self.flip(f),
+            Act::Flip(f) => {
+                if matches!(f, me::Flip::Icons) {
+                    self.lay.clear();
+                }
+                self.flip(f);
+            }
             Act::Rebind(cmd) => self.binding = Some(cmd),
             Act::Bind(cmd, c) => self.bind(cmd, c),
             Act::ResetKeys(cmd) => self.reset_keys(cmd),

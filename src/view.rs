@@ -63,6 +63,7 @@ pub(crate) const TEXT: f32 = 64.0;
 const HEAD: u8 = 1;
 const DAY: u8 = 2;
 const NEW: u8 = 4;
+const ADD_REACTION: u8 = 16;
 
 pub(crate) enum Pk {
     Text(TextBlock, Color),
@@ -81,6 +82,7 @@ pub(crate) enum Pk {
     Label(String, Face, Color),
     Clock(String, i64),
     CopyCode,
+    AddReaction,
     Centre(String, Face, Color),
     /// The star on a picture, which shows while the pointer is there.
     Star(Box<Keep>),
@@ -123,8 +125,8 @@ pub struct Cache {
     /// A message to centre, or place at a remembered height.
     pub jump: Option<(Id, Option<i32>)>,
     /// Messages that were found, laid out for a width, and how tall those out of sight are.
-    cards: HashMap<(Id, i32), found::Card>,
-    tall: HashMap<(Id, i32), i32>,
+    cards: HashMap<(Id, i32, bool), found::Card>,
+    tall: HashMap<(Id, i32, bool), i32>,
     /// Long ones that are shown whole.
     whole: HashSet<Id>,
     day: i64,
@@ -2109,10 +2111,15 @@ impl App {
 
     // ---- messages ----
 
-    fn flags(log: &Log, i: usize) -> u8 {
+    // The last button can wrap, so a change of permissions can change the height.
+    fn reaction_button(&self, m: &Message) -> bool {
+        self.fluxer() && !m.reactions.is_empty() && self.may_react(m)
+    }
+
+    fn flags(&self, log: &Log, i: usize) -> u8 {
         let m = &log.msgs[i];
-        let Some(p) = i.checked_sub(1).map(|i| &log.msgs[i]) else { return HEAD | DAY };
-        let mut f = 0;
+        let mut f = if self.reaction_button(m) { ADD_REACTION } else { 0 };
+        let Some(p) = i.checked_sub(1).map(|i| &log.msgs[i]) else { return f | HEAD | DAY };
         let (a, b) = (unix_secs(p.id), unix_secs(m.id));
         if crate::local(a).0 != crate::local(b).0 {
             f |= DAY | HEAD;
@@ -2135,7 +2142,7 @@ impl App {
 
     fn height(&mut self, log: &Log, i: usize, width: i32) -> i32 {
         let m = &log.msgs[i];
-        let f = Self::flags(log, i);
+        let f = self.flags(log, i);
         if let Some((g, h)) = self.lay.heights.get(&m.id) {
             if *g == f {
                 return *h;
@@ -2147,7 +2154,7 @@ impl App {
 
     fn layout(&mut self, log: &Log, i: usize, width: i32) {
         let m = &log.msgs[i];
-        let f = Self::flags(log, i);
+        let f = self.flags(log, i);
         let frame = self.imgs.frame;
         if m.poll.is_some() && self.poll_outdated(m.id) {
             self.lay.forget(m.id);
@@ -2562,6 +2569,21 @@ impl App {
                     let rad = self.px(self.theme.shape.radius as f32);
                     self.icon(cv, pr, url.clone(), name, *id, rad)
                 }
+                Pk::AddReaction => {
+                    let hit = pr.intersect(&area);
+                    let hot = self.hot(&hit);
+                    if hot {
+                        cv.rrect(pr, self.px(8.), c.hover);
+                    }
+                    let col = if hot { c.bright } else { c.faint };
+                    if self.cfg.icons {
+                        let side = self.px(20. * self.cfg.size(Sz::Reactions));
+                        self.drawing(cv, Sign::React, pr, side, col);
+                        self.signs.push((hit, Caption::Icon(Sign::React)));
+                    } else {
+                        self.centre(cv, "React", pr, Face::Small, col);
+                    }
+                }
                 Pk::CopyCode => {
                     let col = if self.hot(&pr) { c.bright } else { c.muted };
                     self.sign(cv, Sign::CopyCode, pr, Face::Small, col);
@@ -2702,6 +2724,10 @@ impl App {
 
     /// One unwrapped piece of text at an exact pixel size.
     pub(crate) fn plain_text(&mut self, s: &str, size: f32, col: Color) -> TextBlock {
+        self.styled_text(s, size, col, 0)
+    }
+
+    fn styled_text(&mut self, s: &str, size: f32, col: Color, st: u8) -> TextBlock {
         let t = self.theme.clone();
         let look = Look {
             family: &t.fonts.ui,
@@ -2716,7 +2742,7 @@ impl App {
             emoji: size,
             uni: 1.0,
         };
-        let runs = [Run { text: s.into(), st: 0, span: None }];
+        let runs = [Run { text: s.into(), st, span: None }];
         self.fonts.layout(&runs, &look, 4000, &|_| (String::new(), None))
     }
 
@@ -3468,7 +3494,7 @@ impl App {
                 y += h;
             }
         }
-        y = self.inside(&mut out, m, (x, body_x), y, w, guild);
+        y = self.inside(&mut out, m, (x, body_x), y, w, guild, f & ADD_REACTION != 0);
         Lay { h: y.max(least), parts: out }
     }
 
@@ -3483,6 +3509,7 @@ impl App {
         mut y: i32,
         w: i32,
         guild: Id,
+        add: bool,
     ) -> i32 {
         let t = self.theme.clone();
         let c = &t.colors;
@@ -3537,30 +3564,43 @@ impl App {
             });
         }
         if !m.reactions.is_empty() {
+            let flux = self.fluxer();
             let k = self.cfg.size(Sz::Reactions);
-            let (h, gap) = (self.px(self.metrics().reaction * k), self.px(if self.fluxer() { 4. } else { 5. }));
-            let es = self.px(k * if self.fluxer() { 20. } else { 18. });
+            let h = self.px(self.metrics().reaction * k);
+            let gap = self.px(if flux { 4. } else { 5. });
+            let es = self.px(k * if flux { 20. } else { 18. });
+            let pad = self.px(if flux { 7. * k } else { 7. });
+            let space = self.px(if flux { 6. * k } else { 6. });
             let mut rx = x;
-            y += self.px(2.0);
+            y += self.px(if flux { 4. } else { 2. });
             for r in &m.reactions {
                 let n = r.count.to_string();
-                let count = self.plain_text(&n, self.theme.fonts.size * 0.82 * k * self.scale, c.text);
-                let nw = count.w;
-                let cw = es + nw + self.px(22.0);
+                let fg = if r.me {
+                    c.bright
+                } else if flux {
+                    c.muted
+                } else {
+                    c.text
+                };
+                let size = t.fonts.size * if flux { 1. } else { 0.82 } * k * self.scale;
+                let count = self.styled_text(&n, size, fg, if flux { text::BOLD } else { 0 });
+                let nw = if flux { count.w.max(self.px(12. * k)) } else { count.w };
+                let cw = es + nw + if flux { 2 * pad + space } else { self.px(22.) };
                 if rx + cw > x + w && rx > x {
                     rx = x;
                     y += h + gap;
                 }
-                let (b, bg, fg) = if r.me { (c.accent, c.mention_bg, c.bright) } else { (c.border, c.raised, c.text) };
+                let base = if flux { c.sidebar } else { c.raised };
+                let (border, fill) = match (r.me, flux) {
+                    (true, true) => (c.accent, crate::tint::mix(base, c.accent, 0.22)),
+                    (true, false) => (c.accent, crate::tint::over(base, c.mention_bg)),
+                    (false, true) => (base, base),
+                    (false, false) => (c.border, base),
+                };
                 let chip = Rect::new(rx, y, cw, h);
-                let rad = self.px(t.shape.radius as f32);
-                // A separate square wash would show through the rounded corners.
-                let fill = if r.me && !self.fluxer() { crate::tint::over(c.raised, bg) } else { c.raised };
-                out.push(Part { r: chip, k: Pk::Box(b, fill, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
-                if r.me && self.fluxer() {
-                    out.push(Part { r: chip.inset(self.px(1.0)), k: Pk::Box(bg, bg, 0), act: None });
-                }
-                let er = Rect::new(rx + self.px(7.0), y + (h - es) / 2, es, es);
+                let rad = self.px(if flux { 8. * k } else { t.shape.radius as f32 });
+                out.push(Part { r: chip, k: Pk::Box(border, fill, rad), act: Some(Act::React(m.id, r.emoji.clone())) });
+                let er = Rect::new(rx + pad, y + (h - es) / 2, es, es);
                 if r.emoji.id != 0 {
                     out.push(Part { r: er, k: Pk::Pic(self.emoji_req(&r.emoji, es), 0), act: None });
                 } else {
@@ -3568,9 +3608,19 @@ impl App {
                     let tr = Rect::new(er.x + (es - tb.w) / 2, er.y + (es - tb.h) / 2, tb.w, tb.h);
                     out.push(Part { r: tr, k: Pk::Mark(tb, c.text), act: None });
                 }
-                let nr = Rect::new(er.right() + self.px(6.0), y + (h - count.h) / 2, nw, count.h);
+                let nr = Rect::new(er.right() + space + (nw - count.w) / 2, y + (h - count.h) / 2, count.w, count.h);
                 out.push(Part { r: nr, k: Pk::Mark(count, fg), act: None });
                 rx += cw + gap;
+            }
+            if add {
+                let width =
+                    if self.cfg.icons { self.px(32. * k) } else { self.tw("React", Face::Small) + self.px(12.) };
+                if rx + width > x + w {
+                    rx = x;
+                    y += h + gap;
+                }
+                let r = Rect::new(rx, y, width, h);
+                out.push(Part { r, k: Pk::AddReaction, act: Some(Act::Picker(Tab::Emoji, Some(m.id))) });
             }
             y += h + self.px(4.0);
         }
