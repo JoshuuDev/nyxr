@@ -122,7 +122,7 @@ wait 900
 where next
 check opened
 press CloseSearch
-press-right React(
+press-right Zoom(
 wait 100
 press Do(*PUT*/pins/
 wait 500

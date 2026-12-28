@@ -136,7 +136,7 @@ impl Forum {
 }
 
 impl Data {
-    fn parent(&self, c: &Channel) -> Option<&Channel> {
+    pub(crate) fn parent(&self, c: &Channel) -> Option<&Channel> {
         self.channels.get(&c.parent_id)
     }
 
@@ -152,7 +152,7 @@ impl Data {
             && (self.runs_threads(c.id) || !slow && c.owner_id == self.me.id && !c.locked())
     }
 
-    fn has_threads(&self, c: &Channel) -> bool {
+    pub(crate) fn has_threads(&self, c: &Channel) -> bool {
         matches!(c.kind, 0 | 5) && self.guild(c.guild_id).is_some_and(|g| g.threads)
     }
 
@@ -262,6 +262,7 @@ impl App {
     pub fn joined(&mut self, id: Id, m: Option<ThreadMember>) {
         let Some(c) = self.d.channels.get_mut(&id) else { return };
         c.member = m;
+        self.lay.forget(id);
         // A private thread is gone once it is left.
         if m.is_none() && c.kind == 12 && !self.d.runs_threads(id) {
             return self.on_ev(Ev::ChannelDel(id));
@@ -309,7 +310,7 @@ impl App {
             return vec![];
         }
         let r = req("POST", format!("/channels/{}/messages/{}/threads", c.id, m.id), json!({}), "").opening();
-        vec![("Start a thread".into(), ask("Start a thread".into(), "", "What it is about", "name", r))]
+        vec![("Create thread".into(), ask("Create thread".into(), "", "What it is about", "name", r))]
     }
 
     pub fn thread_items(&self, id: Id) -> Vec<(String, Act)> {
@@ -345,7 +346,7 @@ impl App {
             if !old {
                 let edit = req("PATCH", format!("/channels/{id}"), json!({}), "");
                 v.push(("Rename".into(), ask(format!("Rename {}", c.name), &c.name, "Name", "name", edit)));
-                v.push(("Archive after inactivity".into(), Act::Threads(id, Tab::ArchiveAfter)));
+                v.push(("Close after inactivity".into(), Act::Threads(id, Tab::ArchiveAfter)));
                 if post && self.d.parent(c).is_some_and(|p| !p.available_tags.is_empty()) {
                     v.push(("Tags".into(), Act::Threads(id, Tab::Post)));
                 }
@@ -353,7 +354,7 @@ impl App {
                     let (l, flags) = if c.pinned() { ("Unpin", c.flags & !2) } else { ("Pin", c.flags | 2) };
                     v.push((format!("{l} post"), self.patch(id, json!({"flags": flags}))));
                 }
-                v.push((format!("Archive {what}"), self.patch(id, json!({"archived": true}))));
+                v.push((format!("Close {what}"), self.patch(id, json!({"archived": true}))));
                 if !locked {
                     v.push((format!("Lock {what}"), self.patch(id, json!({"locked": true}))));
                 }
@@ -368,7 +369,7 @@ impl App {
             }
         }
         if old && !quiet && (boss || !locked && (mine || c.member.is_some())) {
-            v.push((format!("Reopen {what}"), self.patch(id, json!({"archived": false}))));
+            v.push((format!("Open {what} again"), self.patch(id, json!({"archived": false}))));
         }
 
         if boss {
@@ -376,6 +377,10 @@ impl App {
             v.push((format!("Delete {what}"), sure(format!("Delete {} for everyone", c.name), del)));
         }
         v
+    }
+
+    pub fn unfollow(&self, id: Id) -> Act {
+        Act::Do(Box::new(req("DELETE", format!("/channels/{id}/thread-members/@me"), Value::Null, "")))
     }
 
     pub fn follow(&self, id: Id) -> Act {
@@ -477,6 +482,9 @@ impl App {
         if c.kind == 12 {
             sub += ", private";
         }
+        if c.archived() {
+            sub += ", closed";
+        }
         if c.locked() {
             sub += ", locked";
         }
@@ -517,7 +525,7 @@ impl App {
                     (_, true, _) => "Loading".into(),
                     (_, _, false) => String::new(),
                     _ if t.tab == Tab::Active => "No active threads.".into(),
-                    _ => "No archived threads.".into(),
+                    _ => "No closed threads.".into(),
                 };
                 (note, top, rows)
             }
@@ -545,7 +553,7 @@ impl App {
                 let rows = choices
                     .into_iter()
                     .map(|(n, label)| row(label.into(), n == after, json!({"auto_archive_duration":n})));
-                ("Archive after this long without a message.".into(), vec![], rows.collect())
+                ("Close after this long without a message.".into(), vec![], rows.collect())
             }
             Tab::Post => {
                 let tags = self.d.parent(c).map(|p| p.available_tags.as_slice()).unwrap_or_default();
@@ -603,15 +611,15 @@ impl App {
         };
         let mut tabs = Vec::new();
         if matches!(t.tab, Tab::ArchiveAfter | Tab::Slow) {
-            tabs.push(("Auto-archive", Tab::ArchiveAfter));
+            tabs.push(("Close by itself", Tab::ArchiveAfter));
             if self.d.can_set_time(c, true) {
                 tabs.push(("Slow mode", Tab::Slow));
             }
         }
         if matches!(t.tab, Tab::Active | Tab::Old | Tab::Private) {
-            tabs.extend([("Active", Tab::Active), ("Archived", Tab::Old)]);
+            tabs.extend([("Active", Tab::Active), ("Closed", Tab::Old)]);
             if kind == 0 {
-                tabs.push(("Archived private", Tab::Private));
+                tabs.push(("Closed private", Tab::Private));
             }
         }
         let tabs = tabs.into_iter().map(|(s, tab)| (s, Act::Threads(t.chan, tab), tab == t.tab)).collect();
@@ -1313,7 +1321,7 @@ impl App {
         }
         let lines = if f.gallery { [17., 164., 186.] } else { [17., 41., 65.] };
         let mid = lines.map(|v| r.y + self.px(v));
-        let state: Vec<&str> = [(p.pinned(), "pinned"), (p.locked(), "locked"), (p.archived(), "archived")]
+        let state: Vec<&str> = [(p.pinned(), "pinned"), (p.locked(), "locked"), (p.archived(), "closed")]
             .into_iter()
             .filter_map(|(on, s)| on.then_some(s))
             .collect();

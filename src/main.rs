@@ -22,6 +22,7 @@ mod direct;
 #[cfg(target_os = "linux")]
 mod dnd;
 mod echo;
+mod express;
 mod film;
 mod find;
 mod folders;
@@ -49,6 +50,7 @@ mod maker;
 mod mark;
 mod me;
 mod mention;
+mod menus;
 mod model;
 mod modview;
 mod motion;

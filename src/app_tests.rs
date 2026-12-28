@@ -176,10 +176,19 @@ fn adjacent_markdown_blocks_leave_space_between_their_borders() {
     d.on(Ev::Create(Box::new(m)));
     d.paint();
     let at = |s| d.a.find_text(s).unwrap();
-    let pad = d.a.px(6.0);
+    let pad = d.a.px(8.0);
     assert!(at("Stop").y - pad > at("High water").bottom());
     assert_eq!(at("Meadow").y - at("Stop").bottom(), 2 * pad - d.a.px(1.0));
     assert!(at("Stay safe").y > at("Meadow").bottom() + pad);
+}
+
+#[test]
+fn blank_lines_stay_except_around_headings() {
+    let gaps = |s: &str| crate::text::parse(s).iter().map(|b| b.gap).collect::<Vec<_>>();
+    assert_eq!(gaps("one\n\n# Head\n\ntwo"), [0, 0, 0]);
+    assert_eq!(gaps("one\n\n- item\n\n\ntwo\n> quote"), [0, 1, 2, 0]);
+    assert_eq!(gaps("> a\n\n> b\n\n"), [0, 1]);
+    assert_eq!(gaps("\n\n```\ncode\n```\n\nafter"), [0, 1]);
 }
 
 #[test]
@@ -240,7 +249,7 @@ fn timestamps_follow_the_chat_clock_when_it_changes() {
 fn show_more_anchors_the_first_line_and_lasts_for_this_visit() {
     for code in [false, true] {
         let mut d = desk();
-        d.open(GENERAL, 990..1001);
+        d.open(GENERAL, 970..1001);
         let mut m = msg(1001, GENERAL, ME);
         let lines = "one line\n".repeat(34);
         m.content = if code {
@@ -1325,9 +1334,9 @@ fn a_right_click_on_a_link_copies_that_link() {
         let on = |h: &&Hit| crate::links::address(&h.act).as_deref() == Some(url);
         let at = d.a.hits.iter().find(on).unwrap().r;
         let items = menu(&mut d, at);
-        assert_eq!(items[0].0, "Copy link");
-        assert!(matches!(&items[0].1, Act::CopyText(t) if t == url));
-        assert_eq!(crate::links::address(&items[1].1).as_deref(), Some(url));
+        let i = items.iter().position(|(s, _)| s == "Copy link").unwrap();
+        assert!(matches!(&items[i].1, Act::CopyText(t) if t == url));
+        assert_eq!(crate::links::address(&items[i + 1].1).as_deref(), Some(url));
         assert_eq!(items.iter().filter(|(s, _)| s == "Copy message link").count(), 1);
     }
     // Next to a link it is only about the message.
@@ -2180,7 +2189,7 @@ fn a_deleted_message_leads_to_who_wrote_it() {
         )));
         d.paint();
         let shown = |h: &Hit| match h.act {
-            Act::Mod(Do::Show(u, e)) if e == entry => Some(u),
+            Act::Mod(Do::What(u, e)) if e == entry => Some(u),
             _ => None,
         };
         d.a.hits.iter().find_map(shown)

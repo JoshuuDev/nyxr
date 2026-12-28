@@ -1,0 +1,84 @@
+size 1180 900
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+type !looks
+key enter
+wait 1200
+theme familiar-dark
+press-right React(*id: 5000
+wait 200
+shot menus-reaction.png
+press Express(Who(
+wait 500
+shot menus-who.png
+check who
+key esc
+press Express(Card(*id: 5000
+wait 300
+shot menus-emoji.png
+check emoji
+key esc
+press Express(Card(*id: 5999
+wait 400
+shot menus-emoji-far.png
+check far
+key esc
+press Express(Card(*sticker: true
+wait 400
+shot menus-sticker.png
+key esc
+press-right Express(Card(*id: 5000
+wait 300
+shot menus-in-message.png
+check menu
+press CopyText(*emojis/
+press-right Row
+wait 300
+shot menus-message.png
+theme page
+shot menus-message-page.png
+theme wired
+shot menus-message-wired.png
+theme familiar-dark
+key esc
+press-right React(*id: 5000
+press Do(*reactions/
+wait 400
+shot menus-cleared.png
+right 130 125
+wait 200
+shot menus-channel.png
+press Sure(*bulk-delete-mine
+wait 200
+shot menus-erase.png
+press Do(*bulk-delete-mine
+wait 500
+press-right View(Guild(
+wait 200
+shot menus-server.png
+key esc
+press View(Dms
+wait 300
+right 130 75
+wait 200
+shot menus-dm.png
+key esc
+press View(Guild(
+wait 400
+key ctrl+k
+type news
+key enter
+wait 900
+type A test of the mast
+key enter
+wait 600
+press-right MsgMenu($mine)
+wait 200
+press Do(*crosspost
+wait 500
+shot menus-published.png

@@ -51,12 +51,16 @@ check halfway
 press Flip(Chat(Saturation(100
 wait 200
 shot chat-page.png
+wheel -400
+wait 100
 press ChooseFont(Interface
 wait 200
 shot chat-fonts.png
 press Font(Interface, "")
 wait 100
 check font
+wheel 3000
+wait 100
 press Flip(Chat(Compact(false
 wait 200
 check comfortable

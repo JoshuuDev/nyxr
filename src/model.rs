@@ -135,6 +135,9 @@ pub struct Channel {
     pub name: String,
     #[serde(deserialize_with = "nul")]
     pub topic: String,
+    /// Where a link channel leads.
+    #[serde(deserialize_with = "nul")]
+    pub url: String,
     pub nsfw_override: Option<bool>,
     #[serde(deserialize_with = "oid")]
     pub content_warning_level: u64,

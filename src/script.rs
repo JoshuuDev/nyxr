@@ -97,6 +97,7 @@ pub fn run(path: &str) {
                 a.pointer(x, y);
             }
             "hint" => println!("log hint {arg}: {}", a.hint_words()),
+            "peek" => println!("log peek {arg}: {}", a.peek_words()),
             "field" => println!("log field {arg}: {}", a.line_words()),
             "keys" => println!("log keys {arg}: {}", a.mod_keys_words()),
             "click" | "right" => {

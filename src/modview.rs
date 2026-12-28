@@ -31,7 +31,9 @@ const SAME: i64 = 10;
 /// Until an account is this old, its age is pointed out.
 const YOUNG: i64 = 30 * 86400;
 /// How wide it is.
-const WIDE: f32 = 340.0;
+pub const WIDE: i32 = 340;
+/// The least and the most it can be dragged to.
+pub const WIDTHS: (i32, i32) = (280, 900);
 
 #[derive(Clone, Debug)]
 pub enum Do {
@@ -43,6 +45,8 @@ pub enum Do {
     Feed,
     /// Shows someone. The second number tells lines about one person apart.
     Show(Id, Id),
+    /// Shows all about one line: whom it is about, and what tells it apart from others.
+    What(Id, Id),
     /// Asks for what happened before that, or for everything once more.
     Older,
     Again,
@@ -129,6 +133,15 @@ enum Row<'a> {
 }
 
 impl Row<'_> {
+    /// Tells it apart from the others. A day is nothing to open.
+    fn id(&self) -> Id {
+        match self {
+            Row::Day(_) => 0,
+            Row::Entry(e) => e.id,
+            Row::Move(m) => m.who.id ^ (m.at as u64) << 3 ^ m.what as u64,
+        }
+    }
+
     fn high(&self, scale: f32) -> i32 {
         (scale * if matches!(self, Row::Day(_)) { 30.0 } else { 46.0 }).round() as i32
     }
@@ -176,6 +189,16 @@ pub struct ModView {
     named: HashSet<Id>,
     scroll: f32,
     person: Option<Box<Person>>,
+    /// The line that is shown in full, below the person if there is one too.
+    what: Option<Line>,
+}
+
+/// A line of the list that was opened.
+struct Line {
+    id: Id,
+    /// Whom it is about.
+    user: Id,
+    scroll: f32,
 }
 
 #[derive(Default)]
@@ -221,7 +244,7 @@ impl Do {
             Do::Again => 6,
             Do::Filter => 7,
             Do::All => 8,
-            Do::Show(_, i) => *i,
+            Do::Show(_, i) | Do::What(_, i) => *i,
             Do::Only(u) => u ^ 1,
             Do::Hide(u) => u ^ 2,
         }
@@ -260,9 +283,10 @@ impl ModView {
 
     /// How far down the part that is on show is.
     pub fn scrolled(&mut self) -> &mut f32 {
-        match &mut self.person {
-            Some(p) => &mut p.scroll,
-            None => &mut self.scroll,
+        match (&mut self.person, &mut self.what) {
+            (Some(p), _) => &mut p.scroll,
+            (_, Some(l)) => &mut l.scroll,
+            _ => &mut self.scroll,
         }
     }
 
@@ -501,7 +525,7 @@ impl App {
     }
 
     pub fn mod_wide(&self) -> i32 {
-        self.px(WIDE)
+        self.px(self.cfg.mod_width as f32)
     }
 
     pub fn moderate(&mut self, d: Do) {
@@ -517,7 +541,9 @@ impl App {
                     if matches!(d, Do::Key) {
                         self.mod_focus();
                     }
-                    if self.size.0 < self.px(self.metrics().rail + self.cfg.lists[0] as f32 + 340.0 + WIDE) {
+                    if self.size.0
+                        < self.px(self.metrics().rail + self.cfg.lists[0] as f32 + 340.0) + self.px(WIDTHS.0 as f32)
+                    {
                         self.say("The mod view needs a wider window.");
                     }
                 }
@@ -532,6 +558,10 @@ impl App {
                 if v.guild != g {
                     *v = ModView::new(g);
                 }
+                if v.person.is_some() || self.popup.is_some() {
+                    // It came from elsewhere than the line.
+                    v.what = None;
+                }
                 v.person = Some(Box::new(Person { user: u, ..Default::default() }));
                 self.lay.forget_found();
                 self.mod_person();
@@ -540,9 +570,21 @@ impl App {
                     self.mod_focus();
                 }
             }
+            Do::What(user, id) => {
+                (self.popup, self.under) = (None, None);
+                let Some(v) = &mut self.modview else { return };
+                (v.person, v.what) = (None, Some(Line { id, user, scroll: 0.0 }));
+                self.mod_keyed = true;
+                if self.keyboard.is_some() {
+                    self.mod_focus();
+                }
+            }
             Do::Feed => {
                 if let Some(v) = &mut self.modview {
-                    v.person = None;
+                    // From a person back to what led there.
+                    if v.person.take().is_none() {
+                        v.what = None;
+                    }
                 }
                 if self.keyboard.is_some() {
                     self.mod_focus();
@@ -609,7 +651,7 @@ impl App {
     /// Puts the keyboard on its first button.
     fn mod_focus(&mut self) {
         self.mod_keyed = true;
-        let back = self.modview.as_ref().is_some_and(|v| v.person.is_some());
+        let back = self.modview.as_ref().is_some_and(|v| v.person.is_some() || v.what.is_some());
         self.keyboard_at(&act(if back { Do::Feed } else { Do::Toggle }));
     }
 
@@ -747,7 +789,7 @@ impl App {
     fn mod_only(&mut self, only: Option<Id>) {
         (self.popup, self.under) = (None, None);
         let Some(v) = &mut self.modview else { return };
-        (v.only, v.log, v.person, v.scroll) = (only, None, None, 0.0);
+        (v.only, v.log, v.person, v.what, v.scroll) = (only, None, None, None, 0.0);
         (v.stale, v.error, v.cut) = (true, None, v.moves.len() >= MOST);
     }
 
@@ -1077,10 +1119,13 @@ impl App {
             return None;
         }
         let row = match self.keyboard_hit().map(|h| &h.act) {
-            Some(Act::Mod(Do::Show(u, _))) => Some(*u),
+            Some(Act::Mod(Do::Show(u, _) | Do::What(u, _))) => Some(*u),
             _ => None,
         };
-        let card = || self.modview.as_ref()?.person.as_ref().map(|p| p.user);
+        let card = || {
+            let v = self.modview.as_ref()?;
+            v.person.as_ref().map(|p| p.user).or(v.what.as_ref().map(|l| l.user))
+        };
         row.or_else(card).filter(|u| *u != 0)
     }
 
@@ -1119,7 +1164,7 @@ impl App {
 
     fn mod_letter(&mut self, e: &KeyIn) -> bool {
         let Some(v) = &self.modview else { return false };
-        let (guild, card) = (v.guild, v.person.is_some());
+        let (guild, card) = (v.guild, v.person.is_some() || v.what.is_some());
         if e.k == K::Back && card {
             self.act(act(Do::Feed));
             return true;
@@ -1165,6 +1210,15 @@ impl App {
         if let Some(p) = &v.person {
             let past = p.record.as_ref().map_or(0, |r| r.past.len());
             return format!("{} was judged {past} times, wrote {}", self.mod_name(v, p.user), p.said.len());
+        }
+        if let Some(l) = &v.what {
+            let row = v.rows().into_iter().find(|r| r.id() == l.id);
+            let text = match row {
+                Some(Row::Entry(e)) => v.log.as_ref().map(|l| self.log_words(v.guild, l, e).0),
+                Some(Row::Move(m)) => Some(self.move_words(v, m)),
+                _ => None,
+            };
+            return format!("in full: {}", text.unwrap_or_else(|| "gone".into()));
         }
         let words = v.rows().into_iter().filter_map(|r| match r {
             Row::Day(_) => None,
@@ -1213,7 +1267,7 @@ impl App {
         let c = self.theme.colors.clone();
         let (pad, top, k) = (self.px(12.0), self.px(48.0), self.px(28.0));
         let mut x = area.x + pad;
-        if v.person.is_some() {
+        if v.person.is_some() || v.what.is_some() {
             let w = self.tw("Back", Face::Ui) + self.px(20.0);
             self.button(cv, Rect::new(x - self.px(8.0), (top - k) / 2, w, k), "Back", act(Do::Feed), false);
             x += w;
@@ -1243,6 +1297,18 @@ impl App {
                 cv.fill(view, c.sidebar);
             }
             v.person = Some(p);
+        } else if let Some(mut l) = v.what.take() {
+            let hits = self.hits.len();
+            for _ in 0..2 {
+                let most = (self.line_card(cv, view, &v, &l) - view.h).max(0) as f32;
+                if l.scroll <= most {
+                    break;
+                }
+                l.scroll = most;
+                self.hits.truncate(hits);
+                cv.fill(view, c.sidebar);
+            }
+            v.what = Some(l);
         } else {
             let h = self.filter_view(cv, view, &v);
             let view = Rect::new(view.x, view.y + h, view.w, view.h - h);
@@ -1335,7 +1401,7 @@ impl App {
         let scroll = v.scroll.min((all - view.h).max(0) as f32);
         let mut y = view.y - scroll as i32;
         let mut nameless = Vec::new();
-        for row in rows {
+        for row in &rows {
             let h = row.high(size);
             let r = Rect::new(view.x + self.px(6.0), y, view.w - self.px(12.0), h);
             y += h;
@@ -1346,7 +1412,7 @@ impl App {
             // Who to show, whose picture it is, what happened, and since when that is news.
             let (user, face, text, sub, col, id) = match row {
                 Row::Day(at) => {
-                    let mut s = crate::day_name(at);
+                    let mut s = crate::day_name(*at);
                     s[..1].make_ascii_uppercase();
                     self.txt(cv, &s, view.x + pad, r.y + h * 3 / 5, r.w, Face::Small, c.muted);
                     continue;
@@ -1372,8 +1438,7 @@ impl App {
                         sub += &format!(", account made {}", ago(made));
                         col = c.accent;
                     }
-                    let id = m.who.id ^ (m.at as u64) << 3 ^ m.what as u64;
-                    (m.who.id, m.who.id, self.move_words(v, m), sub, col, id)
+                    (m.who.id, m.who.id, self.move_words(v, m), sub, col, row.id())
                 }
             };
             if self.hot(&seen) && self.popup.is_none() {
@@ -1388,7 +1453,7 @@ impl App {
             let (mid, off) = (r.y + h / 2, self.px(9.0));
             self.txt(cv, &self.veil(&text), x, mid - off, w, Face::Ui, c.text);
             self.txt(cv, &self.veil(&sub), x, mid + off, w, Face::Small, col);
-            self.hits.push(Hit { r: seen, act: act(Do::Show(user, id)), alt: Some(Act::PersonMenu(user)) });
+            self.hits.push(Hit { r: seen, act: act(Do::What(user, id)), alt: Some(Act::PersonMenu(user)) });
         }
         let (note, button) = foot;
         let r = Rect::new(view.x + pad, y, view.w - 2 * pad, self.px(26.0));
@@ -1493,6 +1558,121 @@ impl App {
         pen.y += h + gap;
     }
 
+    /// Someone who took part, and what they were in it. Leads to all that is known of them.
+    fn pen_who(&mut self, cv: &mut Canvas, pen: &mut Pen, v: &ModView, part: &str, u: Id) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let (h, out, s) = (self.px(52.0), self.px(6.0), self.px(36.0));
+        let r = Rect::new(pen.x - out, pen.y, pen.w + 2 * out, h);
+        pen.y += h;
+        let seen = r.intersect(&pen.view);
+        if seen.empty() {
+            return;
+        }
+        if self.hot(&seen) && self.popup.is_none() {
+            cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
+        }
+        let who = self.mod_user(v, u);
+        self.avatar_in(cv, &seen, Rect::new(pen.x, r.y + (h - s) / 2, s, s), &who, v.guild);
+        let x = pen.x + s + self.px(10.0);
+        let w = pen.x + pen.w - x;
+        let (mid, off) = (r.y + h / 2, self.px(9.0));
+        let col = self.d.guild(v.guild).and_then(|g| g.color_of(u)).map_or(c.bright, |r| t.readable(r));
+        self.txt(cv, part, x, mid - off, w, Face::Small, c.muted);
+        self.txt(cv, &self.mod_name(v, u), x, mid + off, w, Face::Name, col);
+        self.hits.push(Hit { r: seen, act: act(Do::Show(u, 0)), alt: Some(Act::PersonMenu(u)) });
+    }
+
+    /// Everything about one line of the list. Gives how high that is.
+    fn line_card(&mut self, cv: &mut Canvas, view: Rect, v: &ModView, l: &Line) -> i32 {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let (g, pad) = (v.guild, self.px(12.0));
+        let start = view.y - l.scroll as i32;
+        let mut pen = Pen { x: view.x + pad, y: start + pad, w: view.w - 2 * pad, view };
+        let Some(row) = v.rows().into_iter().find(|r| r.id() == l.id && l.id != 0) else {
+            self.pen_text(cv, &mut pen, "This is no longer in the list.", c.muted);
+            return pen.y + pad - start;
+        };
+        let (text, at) = match (&row, &v.log) {
+            (Row::Entry(e), Some(log)) => (self.log_words(g, log, e).0, unix_secs(e.id)),
+            (Row::Move(m), _) => (self.move_words(v, m), m.at),
+            _ => return 0,
+        };
+        let runs = [Run { text: self.veil(&text).into(), st: 0, span: None }];
+        let b = self.rich(&runs, t.fonts.name_size, c.bright, pen.w, g, false);
+        self.fonts.draw(cv, &b.buf, pen.x, pen.y, c.bright, &|_| true);
+        pen.y += b.h + self.px(2.0);
+        let when = format!("{}, {}", self.cfg.display.full_time(at), ago(at));
+        self.pen_text(cv, &mut pen, &when, c.muted);
+
+        // Who did it, and to whom.
+        let mut acts: Vec<(String, Color, Option<Act>)> = Vec::new();
+        self.pen_head(cv, &mut pen, "Who");
+        match &row {
+            Row::Entry(e) => {
+                let to = e.about().filter(|u| *u != e.user_id);
+                if e.user_id != 0 {
+                    self.pen_who(cv, &mut pen, v, "Done by", e.user_id);
+                }
+                if let Some(u) = to {
+                    self.pen_who(cv, &mut pen, v, "Done to", u);
+                }
+                if let Some(u) = v.author(e) {
+                    self.pen_who(cv, &mut pen, v, "Written by", u);
+                }
+                let whole = v.log.as_ref().map(|l| self.log_whole(g, l, e)).unwrap_or_default();
+                self.pen_head(cv, &mut pen, "Reason");
+                match e.why() {
+                    "" => self.pen_text(cv, &mut pen, "No reason given.", c.muted),
+                    s => self.pen_wrap(cv, &mut pen, s, g, Act::Block),
+                }
+                if !whole.facts.is_empty() || !whole.changes.is_empty() {
+                    self.pen_head(cv, &mut pen, "Details");
+                }
+                for (label, s) in &whole.facts {
+                    self.pen_text(cv, &mut pen, label, c.muted);
+                    self.pen_wrap(cv, &mut pen, &self.veil(s), g, Act::Block);
+                }
+                for (key, old, new) in &whole.changes {
+                    self.pen_text(cv, &mut pen, key, c.muted);
+                    let s = match (old, new) {
+                        (Some(a), Some(b)) => format!("{a}  →  {b}"),
+                        (Some(a), None) => format!("{a}  →  nothing"),
+                        (None, Some(b)) => b.clone(),
+                        _ => continue,
+                    };
+                    self.pen_wrap(cv, &mut pen, &self.veil(&s), g, Act::Block);
+                }
+                match whole.place {
+                    Some((ch, Some(m))) => acts.push(("Go to message".into(), c.text, Some(Act::Goto(ch, m)))),
+                    Some((ch, None)) => acts.push(("Go to channel".into(), c.text, Some(Act::Open(ch)))),
+                    None => {}
+                }
+                if e.user_id != 0 {
+                    let s = format!("Only what {} does", self.mod_name(v, e.user_id));
+                    acts.push((s, c.text, Some(act(Do::Only(e.user_id)))));
+                }
+                acts.push(("Copy entry ID".into(), c.text, Some(Act::CopyText(e.id.to_string()))));
+            }
+            Row::Move(m) => {
+                self.pen_who(cv, &mut pen, v, "Who it is about", m.who.id);
+                let made = unix_secs(m.who.id);
+                let col = if at - made < YOUNG { c.accent } else { c.text };
+                self.pen_text(cv, &mut pen, &format!("Account made {}, on {}", ago(made), crate::date(made)), col);
+                if matches!(m.what, What::Banned | What::Unbanned) {
+                    self.pen_text(cv, &mut pen, "You can't see the log here, so not who did it.", c.muted);
+                }
+            }
+            Row::Day(_) => {}
+        }
+        if !acts.is_empty() {
+            pen.y += self.px(10.0);
+            self.pen_boxes(cv, &mut pen, acts);
+        }
+        pen.y + pad - start
+    }
+
     /// Everything about one person. Gives how high that is.
     fn person_card(&mut self, cv: &mut Canvas, view: Rect, v: &ModView, p: &Person) -> i32 {
         let t = self.theme.clone();
@@ -1593,7 +1773,7 @@ impl App {
 
         self.pen_head(cv, &mut pen, "What they wrote");
         // Someone you blocked is no secret here: this is about them.
-        let style = Style { places: true, hides: false };
+        let style = Style { places: true, hides: false, inbox: false };
         let hs = self.cards(&p.said, pen.w, style);
         self.cards_view(cv, &p.said, &hs, Rect::new(pen.x, pen.y, pen.w, 0), view, style);
         pen.y += self.cards_high(&hs);

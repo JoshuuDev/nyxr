@@ -2,6 +2,44 @@
 
 ## Not released
 
+**Closer to Fluxer**
+
+- The inbox is a panel at the top right with tabs for unread channels, bookmarks and mentions.
+  It shows whole messages, with the server and the channel above each. Unread channels show
+  their first new messages, and can be folded, marked as read or have their notifications
+  changed there. The inbox button is also in the bar above the chat.
+- Right-click menus have icons, and are in the order Fluxer has them. The menu of a message
+  begins with your most used reactions, and has new entries to translate it, publish it in an
+  announcement channel and remove its reactions. "Translate" opens a website, which gets the
+  text only when you press it. The settings can hide it.
+- A reaction has a menu of its own, and "View reactions" shows who used which.
+- Clicking an emoji or a sticker shows its name and which server it is from.
+- "Delete my messages" for channels, threads, forums, conversations and servers.
+- Pointing at a server shows its name, how many people are there and online, and who is in
+  voice or live.
+- Messages that mention you stand out in a colour of their own.
+- Role icons beside names. The settings can hide them.
+- Replies to pictures and other messages without text say what is in them. Forwarded messages
+  look as they do in Fluxer and say where they are from.
+- Who started a thread is marked, and the first message of a post has buttons to react, follow
+  and copy its link. Closed and locked threads say so, in the list and in the chat.
+- Announcement channels have a "Follow" button. Mute and deafen are beside your name, also
+  outside calls.
+- Spacing around headings, lists, quotes and code is closer to Fluxer's. The topic in the bar
+  above the chat shows its formatting.
+- Profiles show pronouns and can copy the username.
+- Muted categories are grey, link channels have an icon of their own, direct messages are above
+  the favourites, and the label for bots is beside the name.
+- A reaction's number moves when it changes.
+
+**Smaller changes**
+
+- A profile that is open no longer appears again whenever something in it is refreshed.
+- The settings can turn off "Show more" for long messages.
+- The moderator panel can be made wider by dragging its edge.
+- Clicking an action in the moderator panel shows its details, with buttons to who did it and
+  whom it was about.
+
 **Several accounts**
 
 - Right-click your name at the bottom left and choose "Switch account" to change to another

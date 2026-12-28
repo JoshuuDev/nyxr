@@ -203,6 +203,11 @@ impl Entry {
         self.target_id.parse().ok().filter(|u| person && *u != 0)
     }
 
+    /// Why, as far as whoever did it said so.
+    pub fn why(&self) -> &str {
+        self.reason.trim()
+    }
+
     /// Whether it says that someone was made to leave.
     pub fn out(&self) -> bool {
         matches!(self.kind, 20 | 22)
@@ -385,6 +390,32 @@ fn listed(v: &Value) -> Vec<String> {
     all.map(|s| s.to_lowercase().replace('_', " ")).collect()
 }
 
+/// What one entry holds, for a page of its own.
+#[derive(Default)]
+pub struct Whole {
+    /// What it was about and what that was, such as "Channel" and "#general".
+    pub facts: Vec<(&'static str, String)>,
+    /// What changed, from what, and to what.
+    pub changes: Vec<(String, Option<String>, Option<String>)>,
+    /// Where it can still be looked at: a channel, and a message in it.
+    pub place: Option<(Id, Option<Id>)>,
+}
+
+/// A value in full, or that there is one, where it says nothing to a person.
+fn full(key: &str, v: &Value) -> Option<String> {
+    let s = match v {
+        Value::Null => return None,
+        Value::Bool(b) => if *b { "yes" } else { "no" }.into(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if s.is_empty() => return None,
+        Value::String(_) if key.contains("hash") => "a picture".into(),
+        Value::String(s) => s.chars().take(500).collect(),
+        Value::Array(a) => format!("{} of them", a.len()),
+        Value::Object(_) => return None,
+    };
+    Some(s)
+}
+
 fn told(c: &Change, display: &Display) -> Option<String> {
     if c.key == QUIET {
         // That it is over has been said.
@@ -526,6 +557,101 @@ impl App {
         let named = |c: &&Change| c.key == "name" && (c.old_value.is_null() || c.new_value.is_null());
         sub.extend(e.changes.iter().filter(|c| !named(c)).filter_map(|c| told(c, &self.cfg.display)));
         (text.trim_end().into(), sub.join(", "))
+    }
+
+    /// Everything an entry says, where `log_words` has to be brief.
+    pub fn log_whole(&self, g: Id, l: &Log, e: &Entry) -> Whole {
+        let mut w = Whole::default();
+        let id: Id = e.target_id.parse().unwrap_or(0);
+        let opt = |k: &str| match &e.options[k] {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(if *b { "yes" } else { "no" }.into()),
+            _ => None,
+        };
+        let what = match e.kind {
+            10..=15 | 72..=75 => "Channel",
+            110..=112 => "Thread",
+            30..=32 => "Role",
+            40..=42 => "Invite",
+            50..=52 => "Webhook",
+            60..=62 => "Emoji",
+            90..=92 => "Sticker",
+            130..=132 => "Sound",
+            _ => "",
+        };
+        if !what.is_empty() {
+            w.facts.push((what, self.log_target(g, l, e)));
+        }
+        let chan = opt("channel_id").and_then(|s| s.parse::<Id>().ok());
+        for (k, label) in [
+            ("count", "How many"),
+            ("members_removed", "Members removed"),
+            ("delete_member_days", "Days of messages deleted"),
+            ("max_uses", "Uses allowed"),
+            ("max_age", "Seconds it lasts"),
+            ("temporary", "Only for a visit"),
+        ] {
+            w.facts.extend(opt(k).map(|s| (label, s)));
+        }
+        if let (13..=15, Some(id)) = (e.kind, opt("id").and_then(|s| s.parse::<Id>().ok())) {
+            let role = self.d.guild(g).and_then(|g| g.roles.get(&id)).map(|r| r.name.clone());
+            let whose = role.or_else(|| opt("role_name")).or_else(|| self.log_name(g, l, id));
+            w.facts.extend(whose.map(|s| ("For", s)));
+        }
+        let there = match e.kind {
+            10 | 11 | 13..=15 | 110 | 111 => Some((id, None)),
+            74 | 75 => chan.map(|c| (c, opt("message_id").and_then(|m| m.parse().ok()).or(Some(id)))),
+            _ => chan.map(|c| (c, None)),
+        };
+        w.place = there.filter(|p| self.d.sees(p.0));
+        for c in &e.changes {
+            let mut key = c.key.trim_end_matches("_diff").replace('_', " ");
+            if let Some(first) = key.get_mut(..1) {
+                first.make_ascii_uppercase();
+            }
+            if c.key == QUIET {
+                let at = |v: &Value| v.as_str().and_then(iso_secs).map(|t| self.cfg.display.full_time(t));
+                w.changes.push(("Timed out until".into(), at(&c.old_value), at(&c.new_value)));
+                continue;
+            }
+            if c.key == "roles" {
+                // Only which came and which went.
+                let ids = |v: &Value| -> Vec<Id> {
+                    v.as_array().into_iter().flatten().filter_map(|r| r.as_str()?.parse().ok()).collect()
+                };
+                let (old, new) = (ids(&c.old_value), ids(&c.new_value));
+                let names = |of: &[Id], not: &[Id]| {
+                    let all = of.iter().filter(|r| !not.contains(r)).map(|r| {
+                        let role = self.d.guild(g).and_then(|g| g.roles.get(r));
+                        role.map_or_else(|| "a role that is gone".into(), |r| r.name.clone())
+                    });
+                    Some(all.collect::<Vec<_>>().join(", ")).filter(|s| !s.is_empty())
+                };
+                w.facts.extend(names(&new, &old).map(|s| ("Roles given", s)));
+                w.facts.extend(names(&old, &new).map(|s| ("Roles taken", s)));
+                continue;
+            }
+            let diff = [&c.new_value, &c.old_value].into_iter().find(|v| v.is_object());
+            if let Some(v) = diff {
+                let part = |k: &str| Some(listed(&v[k]).join(", ")).filter(|s| !s.is_empty());
+                for (k, s) in [("added", "added"), ("removed", "removed")] {
+                    if let Some(all) = part(k) {
+                        w.changes.push((format!("{key}, {s}"), None, Some(all)));
+                    }
+                }
+                continue;
+            }
+            // Bits and the IDs of other things can't be read.
+            if key.ends_with(" id") || key.ends_with(" ids") || key.contains("ermission") || c.key == "code" {
+                continue;
+            }
+            let (old, new) = (full(&c.key, &c.old_value), full(&c.key, &c.new_value));
+            if old.is_some() || new.is_some() {
+                w.changes.push((key, old, new));
+            }
+        }
+        w
     }
 
     fn log_lines(&self, g: Id, l: &Log, kind: u32, by: Id) -> Vec<Line> {

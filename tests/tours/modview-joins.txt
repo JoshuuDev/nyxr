@@ -57,10 +57,16 @@ wait 1500
 mods erased
 shot joins-erased.png
 check erased
+press Mod(What(1003
+wait 200
 press Mod(Show(1003
 wait 900
 mods whose
 press Mod(Feed
+wait 100
+press Mod(Feed
+wait 200
+press Mod(What(1002
 wait 200
 press Mod(Show(1002
 wait 900

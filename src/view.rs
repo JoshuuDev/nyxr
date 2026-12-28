@@ -5,6 +5,7 @@
 use crate::app::*;
 use crate::calls::{Row, Seat};
 use crate::canvas::{with_alpha, Canvas, Color, Rect};
+use crate::express;
 use crate::folders::{Do, Item, What};
 use crate::friends::Circle;
 use crate::haul::Load;
@@ -30,9 +31,11 @@ mod edges;
 mod embeds;
 pub mod fonts;
 pub mod found;
+mod inbox;
 mod long;
-mod menu;
+pub(crate) mod menu;
 mod metrics;
+pub mod server;
 pub use metrics::Layout;
 mod sidebar;
 mod topic;
@@ -97,6 +100,12 @@ pub(crate) enum Pk {
     Hover(i32),
     /// A label and whether it is the main action. The part's act is its own.
     Button(String, bool),
+    /// A small button with an icon before its words, if it has any.
+    Tool(Sign, String),
+    /// An icon that does nothing by itself.
+    Sign(Sign, Color),
+    /// How many reacted, the size of that, and with what. It rolls when it changes.
+    Count(TextBlock, Color, f32, Box<Emoji>),
 }
 
 pub(crate) struct Part {
@@ -209,6 +218,35 @@ impl Face {
         };
         (f, s * scale, b)
     }
+}
+
+/// What a reply shows of a message that is only pictures, files or the like.
+const NO_WORDS: &str = "Message contains attached media";
+const GONE: &str = "Original message was deleted";
+
+/// The room between two blocks of a message, in heights of its letters, as Fluxer has it.
+/// Where both ask for some, the larger counts.
+fn room_between(before: Option<Kind>, kind: Kind) -> f32 {
+    let quote = |k| matches!(k, Kind::Quote | Kind::Alert(_));
+    let Some(before) = before else {
+        return if matches!(kind, Kind::Head(_)) { 0.25 } else { 0.0 };
+    };
+    let above = match before {
+        Kind::Head(_) => 0.75,
+        Kind::Code if matches!(kind, Kind::Head(_) | Kind::Item(_)) || quote(kind) => 0.25,
+        Kind::Code => 0.75,
+        Kind::Table(_) if matches!(kind, Kind::Table(false)) => 0.0,
+        Kind::Quote | Kind::Alert(_) | Kind::Table(_) => 0.25,
+        _ => 0.0,
+    };
+    let below = match kind {
+        Kind::Head(_) if matches!(before, Kind::Code | Kind::Table(_)) => 0.25,
+        Kind::Head(_) => 1.25,
+        Kind::Table(false) if matches!(before, Kind::Table(_)) => 0.0,
+        Kind::Item(_) | Kind::Quote | Kind::Alert(_) | Kind::Table(_) | Kind::Code => 0.25,
+        _ => 0.0,
+    };
+    f32::max(above, below)
 }
 
 /// A guild's channels in sidebar order: loose ones, then each category. Every
@@ -577,6 +615,7 @@ impl App {
             self.popup_view(cv);
         } else {
             self.tip_view(cv);
+            self.peek_view(cv);
             self.hint_view(cv);
         }
         self.film_seen();
@@ -762,6 +801,11 @@ impl App {
             (_, true) => self.px(self.cfg.lists[1] as f32),
             _ => 0,
         };
+        // The mod view gives way to the chat before it goes.
+        let most = left - self.px(340.0);
+        if mods && self.search.is_none() && most >= self.px(crate::modview::WIDTHS.0 as f32) {
+            right = right.min(most);
+        }
         if left - right < self.px(340.0) {
             // Too narrow for both: results cover the chat, the other two wait.
             // After a jump, show the conversation. Search brings the list back in place.
@@ -859,10 +903,7 @@ impl App {
         let foot = (if short { stride } else { count * stride }) + gap;
         let list = Rect::new(area.x, 0, area.w, (area.h - foot).max(0));
         let mut entries: Vec<Entry> =
-            vec![(Place::Favs, "★".into(), None, 0, None), (Place::Dms, "@".into(), None, 0, None)];
-        if flux {
-            entries.swap(0, 1);
-        }
+            vec![(Place::Dms, "@".into(), None, 0, None), (Place::Favs, "★".into(), None, 0, None)];
         // Whoever wrote stands below the direct messages until that is read.
         let waits = |id: &Id| self.d.attention(&self.d.channels[id]) > 0;
         let waiting: Vec<Id> = self.d.dms().into_iter().filter(waits).take(WAITING).collect();
@@ -1370,7 +1411,7 @@ impl App {
                 let w = if flux { self.px(12.) } else { col_w };
                 let col = if self.hot(&r) {
                     c.text
-                } else if flux && self.d.hushed(id) {
+                } else if self.d.hushed(id) {
                     crate::tint::mix(c.muted, c.sidebar, 0.35)
                 } else if flux {
                     c.faint
@@ -1502,6 +1543,7 @@ impl App {
                 self.parts_view(cv, &v, (0, 0), list, 0, 0);
             }
             let act = match ch.kind {
+                998 if !ch.url.is_empty() => self.leads(false, &ch.url),
                 998 => Act::Block,
                 2 | 13 => Act::Voice(id),
                 _ => Act::Open(id),
@@ -1533,7 +1575,7 @@ impl App {
         let sw = self.sign_w(Sign::Settings);
         let sr = Rect::new(right - sw, cy - self.px(m.button / 2.), sw, h);
         right = sr.x;
-        if flux && self.net.http.voice {
+        if self.net.http.voice {
             let (mute, deaf) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
             let mut tools = Vec::new();
             if self.my_part().is_none_or(|p| p == crate::stage::Part::Speaks) {
@@ -1541,14 +1583,16 @@ impl App {
             }
             tools.push((if deaf { Sign::Undeafen } else { Sign::Deafen }, Act::Deafen, deaf));
             let gap = self.px(4.);
-            self.fit_tools(&mut tools, right - x - 2 * gap);
+            // Beside the wider list of nyxr the name keeps some room.
+            let name = if flux { 0 } else { self.px(56.) };
+            self.fit_tools(&mut tools, right - x - 2 * gap - name);
             for (sign, act, on) in tools.into_iter().rev() {
                 let w = self.sign_w(sign);
                 right -= w + gap;
                 self.call_button(cv, Rect::new(right, cy - h / 2, w, h), sign, act, on);
             }
         }
-        let r = if flux { Rect { w: right - user.x, ..user } } else { user };
+        let r = Rect { w: right - user.x, ..user };
         self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
         // With words instead of icons, a narrow list has no room for a name.
         let w = (right - x - self.px(4.0)).max(0);
@@ -1608,8 +1652,8 @@ impl App {
             } else {
                 8.0
             });
-        let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic);
-        let topic = text::plain(&self.cfg.display, &self.veil(about), &|s| self.d.mention(s, ch.guild_id).0);
+        let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic).clone();
+        let topic = text::plain(&self.cfg.display, &self.veil(&about), &|s| self.d.mention(s, ch.guild_id).0);
         let mut right = end;
         let search = (Sign::Search, Act::Search, self.search.is_some());
         let mut tools = Vec::new();
@@ -1669,6 +1713,9 @@ impl App {
                 tools.insert(0, search);
             }
             tools.push(inbox);
+        } else {
+            let open = matches!(self.popup, Some(Popup::Inbox(_)));
+            tools.push((Sign::Inbox, Act::Inbox(crate::inbox::Do::Open), open));
         }
         self.fit_spaced(&mut tools, room, gap);
         for (s, act, on) in tools.into_iter().rev() {
@@ -1747,11 +1794,54 @@ impl App {
         } else {
             self.marked(cv, ch.mark(), &name, Rect::new(x, 0, right - x, hh), c.bright)
         };
-        let tx = x + nw + self.px(if flux { 16. } else { 12. });
+        let mut tx = x + nw + self.px(if flux { 16. } else { 12. });
+        for (_, s) in [(ch.archived(), "Closed"), (ch.locked(), "Locked")].into_iter().filter(|s| s.0 && ch.is_thread())
+        {
+            let w = self.tw(s, Face::Small) + self.px(14.);
+            if right - tx > w {
+                let h = self.px(22.);
+                let r = Rect::new(tx, (hh - h) / 2, w, h);
+                cv.boxed(r, self.px(t.shape.radius as f32).min(h / 3), self.px(1.), c.border, c.raised);
+                self.centre(cv, s, r, Face::Small, c.muted);
+                tx += w + self.px(8.);
+            }
+        }
+        if let Some((_, act)) = self.d.follow_item(ch.id) {
+            let w = self.tw("Follow", Face::Small) + self.px(18.);
+            if right - tx > w + self.px(12.) {
+                let h = self.px(26.);
+                let r = Rect::new(tx, (hh - h) / 2, w, h);
+                let rad = self.px(t.shape.radius as f32);
+                cv.boxed(r, rad, self.px(1.), c.border, if self.hot(&r) { c.hover } else { c.raised });
+                self.centre(cv, "Follow", r, Face::Small, c.bright);
+                tool_hits.push(Hit { r, act, alt: None });
+                tx += w + self.px(12.);
+            }
+        }
         if !topic.is_empty() && right - tx > self.px(if flux { 40. } else { 32. }) {
             let r = Rect::new(tx, 0, right - tx, hh);
-            self.txt(cv, &topic, tx, hh / 2, r.w, Face::Small, if self.hot(&r) { c.bright } else { c.muted });
+            let col = if self.hot(&r) { c.bright } else { c.muted };
+            // A dot divides it from the name.
+            let d = self.px(4.);
+            cv.rrect(Rect::new(tx, (hh - d) / 2, d, d), d / 2, c.faint);
+            let step = d + self.px(10.);
+            let r = Rect { x: tx + step, w: r.w - step, ..r };
+            let runs = text::one_line(&self.cfg.display, &self.veil(&about));
+            let b = self.rich(&runs, t.fonts.size * 0.86, col, 20_000, ch.guild_id, false);
+            let more = b.w > r.w;
+            let dots = if more { self.tw("…", Face::Small) } else { 0 };
+            let seen = Rect { w: (r.w - dots).max(0), ..r };
+            let old = cv.push_clip(seen);
+            let n = self.hits.len();
+            self.block_view(cv, &b, col, Rect::new(r.x, (hh - b.h) / 2, b.w, b.h), 0, seen, &[]);
+            cv.clip = old;
+            if more {
+                self.txt(cv, "…", seen.right(), hh / 2, dots, Face::Small, col);
+            }
             tool_hits.push(Hit { r, act: Act::Topic, alt: Some(Act::ChanMenu(ch.id)) });
+            // Its links and mentions work here too. What is hidden shows in the full text.
+            let inside = self.hits.split_off(n);
+            tool_hits.extend(inside.into_iter().filter(|h| !h.r.empty() && !matches!(h.act, Act::Spoiler(_))));
         }
         self.rule(cv, area.x, hh, area.w);
         self.hits.push(Hit { r: Rect::new(area.x, 0, area.w, hh), act: Act::Row, alt: Some(Act::ChanMenu(ch.id)) });
@@ -1813,7 +1903,7 @@ impl App {
             if flux {
                 let why = if self.d.silenced(self.chan) == Some(crate::admin::Silence::Denied) {
                     if self.d.channels.get(&self.chan).is_some_and(|c| c.archived()) {
-                        "This thread is archived."
+                        "This thread is closed."
                     } else {
                         "You can't send messages in this channel."
                     }
@@ -1978,8 +2068,13 @@ impl App {
         self.area_box = Rect::new(outer.x, vis.y, outer.w, vis.h);
         let old = cv.push_clip(vis);
         if self.ed_text.is_empty() {
+            let open = self.d.channels.get(&self.chan).filter(|c| c.is_thread());
             let s = if self.in_forum() {
                 "What do you want to say?".into()
+            } else if open.is_some_and(|c| c.archived()) {
+                let post = open.and_then(|c| self.d.parent(c)).is_some_and(|p| p.is_forum());
+                let what = if post { "post" } else { "thread" };
+                format!("This {what} is closed. Sending a message will open it again.")
             } else {
                 let prefix = match self.d.channels.get(&self.chan).filter(|_| flux) {
                     Some(ch) if ch.guild_id != 0 => "#",
@@ -2411,9 +2506,9 @@ impl App {
         let hot = hot && self.popup.is_none() && !self.selecting() && !below;
         let pinged = self.d.calls_me(m);
         if pinged {
-            cv.fill(r, c.mention_bg);
-            cv.fill(r, with_alpha(c.mention, 24));
-            cv.fill(Rect::new(r.x, r.y, self.px(3.0), r.h), c.mention);
+            // Not the colour of the mention itself, which has to stand out on it.
+            cv.fill(r, with_alpha(c.highlight, 26));
+            cv.fill(Rect::new(r.x, r.y, self.px(3.0), r.h), c.highlight);
         }
         if self.flash.is_some_and(|f| f.0 == m.id) {
             cv.fill(r, with_alpha(c.accent, 50));
@@ -2424,7 +2519,7 @@ impl App {
         }
         if hot {
             // The colour of a mention stays under the pointer.
-            cv.fill(r, if pinged { with_alpha(c.bright, 12) } else { c.hover });
+            cv.fill(r, if pinged { with_alpha(c.highlight, 14) } else { c.hover });
         }
         if self.picked(m.id) {
             cv.fill(r, with_alpha(c.accent, 40));
@@ -2654,6 +2749,52 @@ impl App {
                     let hot = self.hot(&pr.intersect(&area));
                     self.txt(cv, s, pr.x, pr.y + pr.h / 2, pr.w, Face::Ui, if hot { c.bright } else { c.accent });
                 }
+                Pk::Tool(sign, s) => {
+                    let rad = self.px(self.theme.shape.radius as f32);
+                    let hot = self.hot(&pr.intersect(&area)) && self.popup.is_none();
+                    cv.boxed(pr, rad, self.px(1.0), c.border, c.raised);
+                    if hot {
+                        cv.rrect(pr, rad, c.hover);
+                    }
+                    let col = if hot { c.bright } else { c.text };
+                    let side = self.px(18.0);
+                    let mut tx = pr.x + self.px(10.0);
+                    if self.cfg.icons {
+                        let x = if s.is_empty() { pr.x + (pr.w - side) / 2 } else { tx };
+                        self.drawing(cv, *sign, Rect::new(x, pr.y, side, pr.h), side, col);
+                        tx += side + self.px(6.0);
+                    }
+                    if s.is_empty() {
+                        self.signs.push((pr.intersect(&area), Caption::Icon(*sign)));
+                    } else {
+                        self.txt(cv, s, tx, pr.y + pr.h / 2, pr.right() - tx, Face::Small, col);
+                    }
+                }
+                Pk::Sign(s, col) => self.drawing(cv, *s, pr, pr.w.min(pr.h), *col),
+                Pk::Count(b, col, size, emoji) => match self.rolled(msg, emoji) {
+                    None => self.block_view(cv, b, *col, pr, msg, area, &[]),
+                    Some((was, part, up)) => {
+                        // The old number leaves the way the new one comes from.
+                        let far = self.px(20.0);
+                        let way = if up { 1 } else { -1 };
+                        let off = (far as f32 * part) as i32;
+                        let seen = Rect::new(
+                            pr.x - self.px(8.0),
+                            pr.y - self.px(2.0),
+                            pr.w + self.px(16.0),
+                            pr.h + self.px(4.0),
+                        );
+                        let old = cv.push_clip(seen.intersect(&area));
+                        self.fonts.draw(cv, &b.buf, pr.x, pr.y + way * (far - off), *col, &|_| true);
+                        if was > 0 {
+                            let st = if self.fluxer() { text::BOLD } else { 0 };
+                            let gone = self.styled_text(&was.to_string(), *size, *col, st);
+                            self.fonts
+                                .draw(cv, &gone.buf, pr.x + (pr.w - gone.w) / 2, pr.y - way * off, *col, &|_| true);
+                        }
+                        cv.clip = old;
+                    }
+                },
                 Pk::Button(s, strong) => {
                     let n = self.hits.len();
                     self.button(cv, pr, s, Act::Block, *strong);
@@ -2663,6 +2804,10 @@ impl App {
             if let Some(a) = &p.act {
                 let alt = match a {
                     Act::Profile(u) | Act::FullProfile(u) => Some(Act::PersonMenu(*u)),
+                    Act::React(m, e) => Some(Act::Express(express::Do::Reaction(*m, e.clone()))),
+                    Act::Express(express::Do::Card(p)) if msg != 0 && self.listed.is_none() => {
+                        Some(Act::Express(express::Do::InMessage(msg, p.clone())))
+                    }
                     _ => alt.clone(),
                 };
                 self.hits.push(Hit { r: pr.intersect(&area), act: a.clone(), alt });
@@ -2701,6 +2846,7 @@ impl App {
                 Span::Tap(Tap::Thread(t)) if self.d.channels.contains_key(t) || guild_threads => Some(Act::Open(*t)),
                 Span::Tap(Tap::Pins) => Some(Act::Pins),
                 Span::Spoiler if !shown => Some(Act::Spoiler(msg)),
+                Span::Emoji(e) if msg != 0 => Some(Act::Express(express::Do::Card(express::Piece::emoji(e)))),
                 _ => None,
             };
             let to = sr.intersect(&area);
@@ -2724,10 +2870,16 @@ impl App {
             if let Some(a) = act {
                 let alt = match a {
                     Act::Profile(u) => Some(Act::PersonMenu(u)),
+                    Act::Express(express::Do::Card(ref p)) if self.listed.is_none() => {
+                        Some(Act::Express(express::Do::InMessage(msg, p.clone())))
+                    }
                     _ => self.menu_of(msg),
                 };
                 self.hits.push(Hit { r: sr.intersect(&area), act: a, alt });
             }
+        }
+        if msg != 0 && self.lively {
+            self.emoji_hits(b, r, msg, area);
         }
         // Over the background of code and mentions, which would hide it.
         for s in selected {
@@ -2747,6 +2899,29 @@ impl App {
                     self.txt(cv, "?", pr.x, pr.y + s / 2, s, Face::Ui, c.muted);
                 }
             }
+        }
+    }
+
+    /// Ordinary emoji are letters of the text. They can be pressed like any other.
+    fn emoji_hits(&mut self, b: &TextBlock, r: Rect, msg: Id, area: Rect) {
+        let mut found = Vec::new();
+        for run in b.buf.layout_runs().filter(|run| !run.text.is_ascii()) {
+            for g in run.glyphs.iter().filter(|g| g.metadata == 0) {
+                let Some(e) = run.text.get(g.start..g.end).filter(|s| !s.is_ascii()).and_then(emojis::get) else {
+                    continue;
+                };
+                let at =
+                    Rect::new(r.x + g.x as i32, r.y + run.line_top as i32, g.w.ceil() as i32, run.line_height as i32);
+                found.push((at, Emoji { name: e.as_str().into(), ..Default::default() }));
+            }
+        }
+        for (at, e) in found {
+            let p = express::Piece::emoji(&e);
+            let alt = match self.listed {
+                Some(_) => self.menu_of(msg),
+                None => Some(Act::Express(express::Do::InMessage(msg, p.clone()))),
+            };
+            self.hits.push(Hit { r: at.intersect(&area), act: Act::Express(express::Do::Card(p)), alt });
         }
     }
 
@@ -2775,6 +2950,21 @@ impl App {
     }
 
     pub fn rich(&mut self, runs: &[Run], size: f32, col: Color, w: i32, guild: Id, big: bool) -> TextBlock {
+        self.rich_lines(runs, size, col, w, guild, big, 1.45)
+    }
+
+    /// The same, with lines so many times as tall as the letters.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rich_lines(
+        &mut self,
+        runs: &[Run],
+        size: f32,
+        col: Color,
+        w: i32,
+        guild: Id,
+        big: bool,
+        tall: f32,
+    ) -> TextBlock {
         let t = self.theme.clone();
         let c = &t.colors;
         let k = self.cfg.size(Sz::Emoji);
@@ -2785,7 +2975,7 @@ impl App {
             family: &t.fonts.ui,
             code: &t.fonts.code,
             size,
-            line: if big { emoji * 1.15 } else { (size * 1.45).round() },
+            line: if big { emoji * 1.15 } else { (size * tall).round() },
             uni: if big { 1.0 } else { k },
             color: col,
             link: c.link,
@@ -2817,7 +3007,7 @@ impl App {
         message: Option<(Id, Option<Run>)>,
     ) -> i32 {
         let (id, tail) = message.unwrap_or_default();
-        let fold = id != 0 && !self.lay.expanded.contains(&id);
+        let fold = id != 0 && self.cfg.display.fold && !self.lay.expanded.contains(&id);
         let limit = if self.fluxer() { long::DESKTOP_LINES } else { long::LINES };
         let start = y;
         let t = self.theme.clone();
@@ -2827,30 +3017,26 @@ impl App {
         if let Some(run) = tail {
             match blocks.last_mut() {
                 Some(b) if b.kind == Kind::Para => b.runs.push(run),
-                _ => blocks.push(text::Block { kind: Kind::Small, runs: vec![run] }),
+                _ => blocks.push(text::Block { kind: Kind::Small, gap: 0, runs: vec![run] }),
             }
         }
-        let gap = self.px(4.0);
         let line = self.px(t.fonts.size * self.cfg.size(Sz::Text) * 1.45).max(1);
-        let mut bordered = false;
+        let rem = t.fonts.size * self.cfg.size(Sz::Text);
+        let mut last: Option<Kind> = None;
         for b in &blocks {
-            if bordered && matches!(b.kind, Kind::Quote | Kind::Alert(_) | Kind::Table(true)) {
-                y += gap;
-            }
-            bordered = matches!(b.kind, Kind::Quote | Kind::Alert(_) | Kind::Table(_));
+            y += self.px(rem * room_between(last, b.kind)) + i32::from(b.gap) * line;
+            last = Some(b.kind);
             let room = limit - (y - start) / line;
             if fold && room <= 0 {
                 return self.more_button(out, id, x, y, w);
             }
             let base = t.fonts.size;
-            let (size, col, dx) = match b.kind {
-                Kind::Head(1) => (base * 1.6, c.bright, 0),
-                Kind::Head(2) => (base * 1.35, c.bright, 0),
-                Kind::Head(3) => (base * 1.15, c.bright, 0),
-                Kind::Head(_) => (base, c.bright, 0),
-                Kind::Small => (base * 0.82, c.muted, 0),
-                Kind::Quote => (base, c.muted, self.px(12.0)),
-                Kind::Alert(_) => (base, c.text, self.px(12.0)),
+            let indent = self.px(rem) + self.px(2.0);
+            let (size, tall, col, dx) = match b.kind {
+                Kind::Head(n) => (base * [1.375, 1.25, 1.125, 1.0][(n.max(1) as usize - 1).min(3)], 1.25, c.bright, 0),
+                Kind::Small => (base * 0.8125, 1.375, c.muted, 0),
+                Kind::Quote => (base, 1.45, c.muted, indent),
+                Kind::Alert(_) => (base, 1.45, c.text, indent),
                 Kind::Item(_) | Kind::Table(_) => {
                     let at = Rect::new(x, y, w, 0);
                     let left = (fold && self.fluxer()).then_some(room);
@@ -2865,8 +3051,8 @@ impl App {
                     y = end;
                     continue;
                 }
-                Kind::Code => (base * 0.94, c.code_text, self.px(10.0)),
-                Kind::Para => (base, c.text, 0),
+                Kind::Code => (base * 0.84, 1.4, c.code_text, self.px(12.0)),
+                Kind::Para => (base, 1.45, c.text, 0),
             };
             let copy = if b.kind == Kind::Code
                 && !b.runs.iter().any(|r| matches!(r.span, Some(Span::Hidden(_) | Span::Spoiler)))
@@ -2875,13 +3061,14 @@ impl App {
             } else {
                 0
             };
-            let mut tb = self.rich(&b.runs, size, col, w - 2 * dx - copy, guild, big);
+            let mut tb = self.rich_lines(&b.runs, size, col, w - 2 * dx - copy, guild, big, tall);
             let cut = fold && self.fold_text(&mut tb, room, b.kind == Kind::Code);
             let (tw, th) = (tb.w, tb.h);
             match b.kind {
                 Kind::Code => {
-                    let p = self.px(8.0);
-                    let r = Rect::new(x, y + gap / 2, w.min((tw + 2 * dx + copy).max(self.px(120.0))), th + 2 * p);
+                    let p = self.px(12.0);
+                    let gap = self.px(4.0);
+                    let r = Rect::new(x, y, w.min((tw + 2 * dx + copy).max(self.px(120.0))), th + 2 * p);
                     out.push(Part { r, k: Pk::Box(c.border, c.code_bg, self.px(t.shape.radius as f32)), act: None });
                     out.push(Part { r: Rect::new(x + dx, r.y + p, tw, th), k: Pk::Text(tb, col), act: None });
                     if copy > 0 {
@@ -2894,14 +3081,22 @@ impl App {
                             act: Some(Act::CopyCode(text::clean(&code).as_ref().into())),
                         });
                     }
-                    y = r.bottom() + gap;
+                    y = r.bottom();
                 }
                 Kind::Quote | Kind::Alert(_) => {
-                    let bar = Rect::new(x, y, self.px(3.0), th);
-                    let tint = if b.kind == Kind::Alert(true) { c.danger } else { c.accent };
-                    out.push(Part { r: bar, k: Pk::Box(tint, tint, 0), act: None });
-                    out.push(Part { r: Rect::new(x + dx, y, tw, th), k: Pk::Text(tb, col), act: None });
-                    y += th;
+                    // The bar reaches a little past the words.
+                    let p = self.px(rem * 0.25);
+                    let wide = self.px(4.0);
+                    let bar = Rect::new(x, y, wide, th + 2 * p);
+                    let tint = match b.kind {
+                        Kind::Alert(true) => c.danger,
+                        Kind::Alert(_) => c.accent,
+                        _ => c.faint,
+                    };
+                    let rad = if t.shape.radius > 0 { wide / 2 } else { 0 };
+                    out.push(Part { r: bar, k: Pk::Box(tint, tint, rad), act: None });
+                    out.push(Part { r: Rect::new(x + dx, y + p, tw, th), k: Pk::Text(tb, col), act: None });
+                    y += th + 2 * p;
                 }
                 _ => {
                     out.push(Part { r: Rect::new(x, y, tw, th), k: Pk::Text(tb, col), act: None });
@@ -3245,7 +3440,8 @@ impl App {
         }
         for st in &s.stickers {
             let p = self.px(140.0);
-            out.push(Part { r: Rect::new(x, y, p, p), k: Pk::Pic(self.sticker_req(st, p), 0), act: None });
+            let act = Act::Express(express::Do::Card(express::Piece { e: st.clone(), sticker: true }));
+            out.push(Part { r: Rect::new(x, y, p, p), k: Pk::Pic(self.sticker_req(st, p), 0), act: Some(act) });
             y += p + self.px(4.0);
         }
         y
@@ -3274,22 +3470,16 @@ impl App {
             let col = self.d.guild(guild).and_then(|g| g.color_of(r.author.id));
             (self.d.user_name(r.author.id, guild), col)
         };
+        // Without words of its own, a forwarded message says what it carries.
+        let words = match r.message_snapshots.first() {
+            Some(f) if r.content.is_empty() => &f.content,
+            _ => r.displayed(),
+        };
         let said = crate::polls::brief(r)
-            .unwrap_or_else(|| text::plain(&self.cfg.display, r.displayed(), &|s| self.d.mention(s, guild).0));
+            .unwrap_or_else(|| text::plain(&self.cfg.display, words, &|s| self.d.mention(s, guild).0));
         let mut s: String = self.veil(&said).split_whitespace().collect::<Vec<_>>().join(" ");
         if s.is_empty() {
-            let kinds = r.attachments.iter().map(|a| a.media.content_type.split('/').next().unwrap_or(""));
-            s = match kinds.collect::<Vec<_>>()[..] {
-                _ if !r.message_snapshots.is_empty() => "A forwarded message",
-                _ if !r.stickers.is_empty() => "A sticker",
-                ["image"] => "A picture",
-                ["video"] => "A video",
-                ["audio"] => "A sound",
-                [_] => "A file",
-                [] => "Something without text",
-                _ => "Several files",
-            }
-            .into();
+            s = NO_WORDS.into();
         }
         (who, col, s.chars().take(200).collect())
     }
@@ -3386,7 +3576,7 @@ impl App {
             let h = self.px(22.0 * self.cfg.size(Sz::Text).max(1.));
             let (who, col, said) = match &m.referenced_message {
                 Some(r) => self.quoted(r, guild),
-                None => (String::new(), None, "The message was deleted".into()),
+                None => (String::new(), None, GONE.into()),
             };
             // A line from the picture of whoever answers to what they answer.
             if !compact && f & HEAD != 0 {
@@ -3407,10 +3597,26 @@ impl App {
             if let Some(col) = dot {
                 self.role_dot(&mut out, &mut nx, y + h / 2, col);
             }
+            // Someone the answer calls for has a sign before their name.
+            let calls = |r: &Message| m.mentions.iter().any(|u| u.id == r.author.id);
+            let who = match &m.referenced_message {
+                Some(r) if !who.is_empty() && calls(r) => format!("@{who}"),
+                _ => who,
+            };
             for (s, col) in [(who, tint), (said, c.muted)] {
                 let room = x + w - nx;
                 if s.is_empty() || room < small {
                     continue;
+                }
+                if s == NO_WORDS || s == GONE {
+                    let size = (t.fonts.size * 0.82).round() * self.scale * self.cfg.size(Sz::Text);
+                    let tb = self.styled_text(&s, size, col, text::ITALIC);
+                    if tb.w <= room {
+                        let r = Rect::new(nx, y + (h - tb.h) / 2, tb.w, tb.h);
+                        nx += tb.w + small;
+                        out.push(Part { r, k: Pk::Mark(tb, col), act: None });
+                        continue;
+                    }
                 }
                 let sw = self.tw(&s, Face::MsgSmall).min(room);
                 out.push(Part { r: Rect::new(nx, y, sw, h), k: Pk::Centre(s, Face::MsgSmall, col), act: None });
@@ -3440,21 +3646,27 @@ impl App {
                 (self.d.user_name(m.author.id, guild), self.d.guild(guild).and_then(|g| g.color_of(m.author.id)))
             };
             let h = self.px(self.metrics().name * self.cfg.size(Sz::Text));
-            let tag = if m.webhook_id != 0 {
-                "WEBHOOK"
-            } else if m.author.bot {
-                "BOT"
-            } else {
-                ""
-            };
+            // Whoever began a thread or post is marked in it, also on the message it began with.
+            let thread = [m.channel_id, self.chan]
+                .iter()
+                .filter_map(|id| self.d.channels.get(id))
+                .find(|c| c.is_thread() && (c.id == m.channel_id || c.id == m.id));
+            let began = m.webhook_id == 0 && thread.is_some_and(|t| t.owner_id == m.author.id);
+            let tags: Vec<&str> =
+                [(m.webhook_id != 0, "WEBHOOK"), (m.webhook_id == 0 && m.author.bot, "BOT"), (began, "OP")]
+                    .into_iter()
+                    .filter_map(|(on, s)| on.then_some(s))
+                    .collect();
             // Keep the source of automated messages visible even with a long name.
             let gap = self.px(8.0);
-            let tag_w =
-                if tag.is_empty() { 0 } else { self.tw(tag, Face::MsgTag) + self.px(10.0 * self.cfg.size(Sz::Text)) };
+            let near = self.px(4.0);
+            let edges = self.px(10.0 * self.cfg.size(Sz::Text));
+            let tag_w = tags.iter().map(|s| self.tw(s, Face::MsgTag) + edges + near).sum::<i32>()
+                - near * i32::from(!tags.is_empty());
             let separate = tag_w > 0 && tag_w + gap + self.px(40.0) > w;
             let mut name_w = if separate || tag_w == 0 { w } else { w - tag_w - gap };
-            let icon_size = self.px(16. * self.cfg.size(Sz::Text));
-            let icon = if self.fluxer()
+            let icon_size = self.px(18. * self.cfg.size(Sz::Text));
+            let icon = if self.cfg.display.role_icons
                 && m.webhook_id == 0
                 && f & display::SAMPLE == 0
                 && name_w > self.px(72.) + icon_size + gap
@@ -3513,7 +3725,10 @@ impl App {
                     y += h;
                     nx = x - gap;
                 }
-                nx = self.tag(&mut out, tag, nx + gap, y + h / 2).right();
+                nx += gap - near;
+                for s in tags {
+                    nx = self.tag(&mut out, s, nx + near, y + h / 2).right();
+                }
             }
             if nx + gap + sw <= x + w {
                 let r = Rect::new(nx + gap, y, sw + 1, h);
@@ -3579,30 +3794,27 @@ impl App {
             y = r.bottom() + self.px(4.0);
         }
         for s in &m.message_snapshots {
-            let r = Rect::new(x, y, w, self.px(20.0));
+            let start = y;
+            let (h, dx) = (self.px(20.0), self.px(16.0));
+            let mut hx = x + dx;
+            if self.cfg.icons {
+                let side = self.px(14.0);
+                out.push(Part { r: Rect::new(hx, y, side, h), k: Pk::Sign(Sign::Forward, c.muted), act: None });
+                hx += side + self.px(4.0);
+            }
+            let small = (t.fonts.size * 0.82).round() * self.scale * self.cfg.size(Sz::Text);
+            let head = self.styled_text("Forwarded", small, c.muted, text::ITALIC);
+            let r = Rect::new(hx, y + (h - head.h) / 2, head.w, head.h);
+            out.push(Part { r, k: Pk::Mark(head, c.muted), act: None });
+            y = self.body(out, s, m.id, x + dx, y + h, w - dx, guild, None, None);
             // Where it came from is named only to someone who can see it there.
-            let from = m.message_reference.filter(|r| r.kind == 1 && self.d.sees(r.channel_id));
-            let (label, act) = match from {
-                Some(r) => {
-                    let ch = self.d.channels.get(&r.channel_id);
-                    let (mark, there) = ch.map_or(("", 0), |c| (c.mark(), c.guild_id));
-                    let mut s = format!("Forwarded from {mark}{}", self.d.chan_name(r.channel_id));
-                    if let Some(g) = self.d.guild(there).filter(|g| g.id != guild) {
-                        s = format!("{s} in {}", g.name);
-                    }
-                    (s, Some(Act::Goto(r.channel_id, r.message_id)))
-                }
-                None => ("Forwarded".into(), None),
-            };
-            out.push(Part { r, k: Pk::Label(label, Face::Small, c.muted), act });
-            let start = r.bottom();
-            let dx = self.px(12.0);
-            y = self.body(out, s, m.id, x + dx, start, w - dx, guild, None, None);
-            out.push(Part {
-                r: Rect::new(x, start, self.px(3.0), y - start),
-                k: Pk::Box(c.border, c.border, 0),
-                act: None,
-            });
+            if let Some(r) = m.message_reference.filter(|r| r.kind == 1 && self.d.sees(r.channel_id)) {
+                y = self.source_chip(out, (r.channel_id, r.message_id), (x + dx, y + self.px(2.0)), w - dx, guild);
+            }
+            let wide = self.px(4.0);
+            let rad = if t.shape.radius > 0 { wide / 2 } else { 0 };
+            out.push(Part { r: Rect::new(x, start, wide, y - start), k: Pk::Box(c.faint, c.faint, rad), act: None });
+            y += self.px(4.0);
         }
         if !m.reactions.is_empty() {
             let flux = self.fluxer();
@@ -3650,7 +3862,8 @@ impl App {
                     out.push(Part { r: tr, k: Pk::Mark(tb, c.text), act: None });
                 }
                 let nr = Rect::new(er.right() + space + (nw - count.w) / 2, y + (h - count.h) / 2, count.w, count.h);
-                out.push(Part { r: nr, k: Pk::Mark(count, fg), act: None });
+                let k = Pk::Count(count, fg, size, Box::new(r.emoji.clone()));
+                out.push(Part { r: nr, k, act: None });
                 rx += cw + gap;
             }
             if add {
@@ -3665,6 +3878,7 @@ impl App {
             }
             y += h + self.px(4.0);
         }
+        y = self.post_actions(out, m, x, y, w);
         // The thread started from it has the same ID.
         if let Some(th) =
             self.d.channels.get(&m.id).filter(|t| t.is_thread() && t.id != m.channel_id && t.id != self.chan)
@@ -3686,6 +3900,93 @@ impl App {
             y += h + self.px(4.0);
         }
         y
+    }
+
+    /// Below a forwarded message: the channel it is from, which leads there.
+    fn source_chip(
+        &mut self,
+        out: &mut Vec<Part>,
+        (chan, msg): (Id, Id),
+        (x, y): (i32, i32),
+        w: i32,
+        guild: Id,
+    ) -> i32 {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let Some(ch) = self.d.channels.get(&chan).cloned() else { return y };
+        let from = self.d.guild(ch.guild_id).filter(|g| g.id != guild).map(|g| (g.id, g.name.clone()));
+        let picture = from.as_ref().and_then(|f| self.d.guild(f.0)).and_then(|g| self.guild_picture(g));
+        let (h, pad, gap, side) = (self.px(28.0), self.px(8.0), self.px(5.0), self.px(16.0));
+        let start = out.len();
+        let end = x + w - pad;
+        let label = |out: &mut Vec<Part>, a: &mut App, x: &mut i32, s: String, col: Color| {
+            let sw = a.tw(&s, Face::MsgSmall).min(end - *x);
+            if sw > 0 {
+                let k = Pk::Label(s, Face::MsgSmall, col);
+                out.push(Part { r: Rect::new(*x, y, sw + 1, h), k, act: None });
+                *x += sw + gap;
+            }
+        };
+        let mut nx = x + pad;
+        label(out, self, &mut nx, "From".into(), c.muted);
+        if let Some((id, name)) = &from {
+            let r = Rect::new(nx, y + (h - side) / 2, side, side);
+            out.push(Part { r, k: Pk::Icon(picture, name.clone(), *id), act: None });
+            nx += side + gap;
+            label(out, self, &mut nx, name.clone(), c.muted);
+        }
+        let name = self.d.chan_name(chan);
+        match self.channel_sign(&ch) {
+            Some(s) => {
+                out.push(Part { r: Rect::new(nx, y, side, h), k: Pk::Sign(s, c.muted), act: None });
+                nx += side + self.px(2.0);
+                label(out, self, &mut nx, name, c.bright);
+            }
+            None => label(out, self, &mut nx, format!("{}{name}", ch.mark()), c.bright),
+        }
+        label(out, self, &mut nx, "›".into(), c.muted);
+        let r = Rect::new(x, y, (nx - gap + pad - x).min(w), h);
+        let rad = self.px(t.shape.radius as f32).min(self.px(6.0));
+        out.insert(start, Part { r, k: Pk::Box(c.border, c.raised, rad), act: Some(Act::Goto(chan, msg)) });
+        r.bottom() + self.px(2.0)
+    }
+
+    /// Below the first message of a post: reacting to it, following it, and its link.
+    fn post_actions(&mut self, out: &mut Vec<Part>, m: &Message, x: i32, mut y: i32, w: i32) -> i32 {
+        let Some(ch) = self.d.channels.get(&m.channel_id).filter(|c| c.id == m.id && c.is_thread()).cloned() else {
+            return y;
+        };
+        if self.listed.is_some() || !self.d.parent(&ch).is_some_and(|p| p.is_forum()) {
+            return y;
+        }
+        let mut acts: Vec<(Sign, &str, Act)> = Vec::new();
+        if !ch.archived() && !ch.locked() && self.may_react(m) {
+            acts.push((Sign::React, "React to post", Act::Picker(Tab::Emoji, Some(m.id))));
+        }
+        if ch.member.is_some() {
+            acts.push((Sign::Follow, "Following", self.unfollow(ch.id)));
+        } else if self.can_follow(&ch) {
+            acts.push((Sign::Follow, "Follow", self.follow(ch.id)));
+        }
+        acts.push((Sign::Link, if self.cfg.icons { "" } else { "Copy link" }, Act::CopyText(self.channel_link(ch.id))));
+        let (h, gap, pad, side) = (self.px(32.0), self.px(8.0), self.px(10.0), self.px(18.0));
+        let mut nx = x;
+        y += self.px(6.0);
+        for (sign, s, act) in acts {
+            let icon = if self.cfg.icons { side } else { 0 };
+            let words = if s.is_empty() { 0 } else { self.tw(s, Face::Small) };
+            let between = if icon > 0 && words > 0 { self.px(6.0) } else { 0 };
+            let bw = (icon + between + words + if words > 0 { 2 * pad } else { h - side }).min(w);
+            if nx + bw > x + w && nx > x {
+                (nx, y) = (x, y + h + gap);
+            }
+            out.push(Part { r: Rect::new(nx, y, bw, h), k: Pk::Tool(sign, s.into()), act: Some(act) });
+            nx += bw + gap;
+        }
+        y += h + self.px(10.0);
+        let c = &self.theme.colors;
+        out.push(Part { r: Rect::new(x, y, w, self.px(1.0)), k: Pk::Box(c.border, c.border, 0), act: None });
+        y + self.px(6.0)
     }
 
     // ---- popups ----
@@ -3913,13 +4214,14 @@ impl App {
                 MemberRow::Group(name, n, role) => {
                     let cy = r.bottom() - self.px(12.);
                     let mut x = x;
-                    let group = self.d.guild(guild).and_then(|g| g.roles.get(&role)).filter(|_| flux && role != 0);
+                    let group = self.d.guild(guild).and_then(|g| g.roles.get(&role)).filter(|_| role != 0);
                     let s = if flux {
                         format!("{} — {n}", group.map_or(&name, |r| &r.name))
                     } else {
                         format!("{name} {n}")
                     };
-                    if let Some(role) = group.filter(|_| cv.visible(&r)) {
+                    let icons = self.cfg.display.role_icons;
+                    if let Some(role) = group.filter(|_| icons && cv.visible(&r)) {
                         let d = self.px(16.);
                         let icon = Rect::new(x, cy - d / 2, d, d);
                         if let Some(req) = self.role_picture(role, d) {
@@ -3973,13 +4275,6 @@ impl App {
                             alt: Some(Act::PersonMenu(id)),
                         });
                         tw -= w;
-                    } else if u.bot {
-                        let w = self.tw("BOT", Face::Tag) + self.px(8.0);
-                        let h = self.px(16.0);
-                        let b = Rect::new(r.right() - w - pad, r.y + (rh - h) / 2, w, h);
-                        cv.rrect(b, self.px(t.shape.radius as f32).min(self.px(4.0)), c.accent);
-                        self.centre(cv, "BOT", b, Face::Tag, c.on_accent);
-                        tw -= w + pad;
                     }
                     let name = self.d.user_name(id, guild);
                     let mid = r.y + rh / 2;
@@ -3990,10 +4285,18 @@ impl App {
                     } else {
                         status
                     };
-                    if status.is_empty() {
-                        self.txt(cv, &name, tx, mid, tw, Face::Name, col);
-                    } else {
-                        self.txt(cv, &name, tx, mid - self.px(8.0), tw, Face::Name, col);
+                    // The tag stands right after the name.
+                    let bw = if u.bot { self.tw("BOT", Face::Tag) + self.px(8.0) } else { 0 };
+                    let room = if u.bot { tw - bw - self.px(5.0) } else { tw };
+                    let cy = if status.is_empty() { mid } else { mid - self.px(8.0) };
+                    let nw = self.txt(cv, &name, tx, cy, room, Face::Name, col);
+                    if u.bot && room > 0 {
+                        let h = self.px(15.0);
+                        let b = Rect::new(tx + nw + self.px(5.0), cy - h / 2, bw, h);
+                        cv.rrect(b, self.px(t.shape.radius as f32).min(self.px(4.0)), c.accent);
+                        self.centre(cv, "BOT", b, Face::Tag, c.on_accent);
+                    }
+                    if !status.is_empty() {
                         let status = self.veil(&status);
                         self.txt(cv, &status, tx, mid + self.px(8.0), tw, Face::Small, c.muted);
                     }
@@ -4081,7 +4384,7 @@ impl App {
 
     /// How they are listed. All pins are from one channel, and so is a private conversation.
     fn found_style(&self, pins: bool) -> found::Style {
-        found::Style { places: !pins && self.guild_of(self.chan) != 0, hides: true }
+        found::Style { places: !pins && self.guild_of(self.chan) != 0, hides: true, inbox: false }
     }
 
     fn hits_height(&self, s: &Search, hs: &[(i32, i32)]) -> i32 {
@@ -4175,6 +4478,8 @@ impl App {
             Popup::Invite(f) => self.invite_view(cv, f),
             Popup::Polls(panel) => self.poll_panel(cv, panel),
             Popup::Pins(s) => self.pins_view(cv, s),
+            Popup::Who(w) => self.who_view(cv, w),
+            Popup::Piece(c) => self.piece_view(cv, c),
         }
         p
     }
@@ -4263,13 +4568,15 @@ impl App {
             self.tag(&mut out, "BOT", ix + nw + self.px(8.0), y + nh / 2);
         }
         y += nh;
-        let mut under = self.handle_of(&known);
+        let under = self.handle_of(&known);
         let pronouns = pick(&own.pronouns, &base.pronouns);
-        if !pronouns.is_empty() {
-            under += &format!(", {pronouns}");
-        }
         out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(under, Face::Small, c.muted), act: None });
         y += line;
+        if !pronouns.is_empty() {
+            let s = self.veil(&pronouns).into_owned();
+            out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(s, Face::Small, c.text), act: None });
+            y += line;
+        }
         if !preview {
             let here = self.standing(s);
             if let Standing::Asked(Some(at)) = here {
@@ -4489,6 +4796,10 @@ impl App {
         (out, y)
     }
 
+    fn copy_handle(&self, user: Id) -> Act {
+        Act::CopyText(self.d.users.get(&user).map(|u| self.handle_of(u)).unwrap_or_default())
+    }
+
     fn profile_view(&mut self, cv: &mut Canvas, s: &mut Sheet) -> f32 {
         let user = s.user;
         let m = self.px(8.0);
@@ -4496,7 +4807,20 @@ impl App {
         let w = self.px(if s.full { 620.0 } else { 330.0 }).min(sw - if s.full { 4 * m } else { 0 });
         let (out, y) = self.profile_parts(s, w, None);
         let y = y + self.px(8.0);
-        let buttons = self.px(if s.full { 56.0 } else { 52.0 });
+        // The two that copy go on a line of their own when all don't fit on one.
+        let copy = [("Copy ID", Act::CopyText(user.to_string())), ("Copy username", self.copy_handle(user))];
+        let two = !s.full && {
+            let mut all = vec!["Full profile", "Copy ID", "Copy username"];
+            if user == self.d.me.id {
+                all.push("Edit profile");
+            } else if self.can_message(user) {
+                all.push("Open chat");
+            }
+            let words: i32 = all.iter().map(|s| self.tw(s, Face::Ui)).sum();
+            words + all.len() as i32 * self.px(12.0) > w - self.px(32.0) && w >= self.px(260.0)
+        };
+        let second = if two { self.px(36.0) } else { 0 };
+        let buttons = self.px(if s.full { 56.0 } else { 52.0 }) + second;
         let quick = self.can_write_card(user);
         let write = self.card_field_height() + m;
         let foot = buttons + if quick { write } else { 0 };
@@ -4563,7 +4887,10 @@ impl App {
         if !s.full {
             acts.push(("Full profile", Act::FullProfile(user)));
         }
-        acts.push(("Copy ID", Act::CopyText(user.to_string())));
+        let below = if two { copy.to_vec() } else { Vec::new() };
+        if !two {
+            acts.extend(copy);
+        }
         if s.full {
             // Asking, or answering, is worth a button. The rest is in the menu.
             let first = self.bond_items(user).into_iter().next();
@@ -4606,6 +4933,12 @@ impl App {
             self.button(cv, b, label, act, i == 0);
             b.x += b.w + gap;
         }
+        b = Rect { x: r.x + self.px(16.0), y: b.y + second, ..b };
+        for (label, act) in below {
+            b.w = (self.tw(label, Face::Ui) + pad).min(end - b.x);
+            self.button(cv, b, label, act, false);
+            b.x += b.w + gap;
+        }
         if s.full {
             let x = Rect::new(r.right() - k - 2 * m, b.y, k, k);
             self.cross(cv, x, Act::Close);
@@ -4636,16 +4969,21 @@ impl App {
         let items = menu::rows(items, &gap);
         // A volume needs room for both its label and its track. Only the other rows shrink.
         let volume = self.px(50.0);
-        let sliders = items.iter().filter(|(_, a)| matches!(a, Act::Volume(_))).count() as i32;
+        let sliders = items.iter().filter(|(_, a)| matches!(a, Act::Volume(_) | Act::Quicks(_))).count() as i32;
         let lines = items.iter().filter(|(_, a)| matches!(a, Act::Block)).count() as i32;
         let thirds = (items.len() as i32 - sliders - lines) * 3 + lines;
         let fit = (self.size.1 - 4 * p - sliders * volume) * 3 / thirds.max(3);
-        let rh = if fit >= self.px(t.fonts.size + 3.0) { fit.min(self.px(30.0)) } else { self.px(26.0) };
-        let mut w = self.px(150.0);
+        let rh = if fit >= self.px(t.fonts.size + 3.0) { fit.min(self.px(32.0)) } else { self.px(26.0) };
+        // A question has no use for them.
+        let asking = matches!(items.last(), Some((_, Act::Close)));
+        let icons = self.cfg.icons && !asking && items.iter().any(|(s, a)| menu::glyph(s, a).is_some());
+        let side = self.px(18.0).min(rh);
+        let tail = if icons { side + self.px(14.0) } else { 0 };
+        let mut w = self.px(if icons { 200.0 } else { 150.0 });
         for (s, a) in &items {
             // A volume has its percentage behind it.
             let more = if matches!(a, Act::Volume(_)) { self.tw("100%", Face::Small) + self.px(8.0) } else { 0 };
-            w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0));
+            w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0) + tail);
         }
         if sliders > 0 {
             w = w.max(self.px(230.0));
@@ -4656,7 +4994,7 @@ impl App {
             w = w.min(self.px(360.0));
         }
         let w = w.min(self.size.0 - 2 * p);
-        let room = w - 2 * p - self.px(16.0);
+        let room = w - 2 * p - self.px(16.0) - tail;
         let split = if asks && self.size.1 >= 3 * rh + 4 * p && self.tw(&items[0].0, Face::Ui) > room {
             let question = &items[0].0;
             question.match_indices(' ').min_by_key(|(i, _)| i.abs_diff(question.len() / 2)).map(|(i, _)| i)
@@ -4664,7 +5002,7 @@ impl App {
             None
         };
         let tall = |a: &Act| match a {
-            Act::Volume(_) => volume,
+            Act::Volume(_) | Act::Quicks(_) => volume,
             Act::Block => rh / 3,
             Act::Close => rh,
             _ if split.is_some() => 2 * rh,
@@ -4690,6 +5028,10 @@ impl App {
                 self.hits.last_mut().unwrap().r = seen;
                 continue;
             }
+            if let Act::Quicks(id) = a {
+                self.quick_row(cv, row, *id, view);
+                continue;
+            }
             if s.is_empty() {
                 cv.fill(Rect::new(row.x, row.y + row.h / 2, row.w, self.px(1.0)), c.border);
                 self.on(seen, Act::Block);
@@ -4700,11 +5042,8 @@ impl App {
             if hot {
                 cv.rrect(row, self.px(t.shape.radius as f32), c.selected);
             }
-            let danger = if matches!(items.last(), Some((_, Act::Close))) {
-                i + 2 == items.len()
-            } else {
-                menu::danger(a) || matches!(a, Act::Report(_))
-            };
+            let danger =
+                if matches!(items.last(), Some((_, Act::Close))) { i + 2 == items.len() } else { menu::red(s, a) };
             let col = if hot {
                 c.selected_text
             } else if danger {
@@ -4721,6 +5060,11 @@ impl App {
                 self.txt(cv, &s[at + 1..], x, cy + rh, room, face, col);
             } else {
                 self.txt(cv, s, x, cy, room, face, col);
+            }
+            if let Some(sign) = menu::glyph(s, a).filter(|_| icons) {
+                let at = Rect::new(row.right() - side - self.px(8.0), row.y, side, rh);
+                let faint = if hot || danger { col } else { c.muted };
+                self.drawing(cv, sign, at, side, faint);
             }
             self.on(seen, a.clone());
         }

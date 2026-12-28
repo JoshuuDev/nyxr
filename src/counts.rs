@@ -57,7 +57,10 @@ impl App {
             let new = Some((c.online_count, c.member_count));
             if g.count != new {
                 g.count = new;
-                if self.place == Place::Guild(g.id) {
+                let id = g.id;
+                if self.peek.as_ref().is_some_and(|p| p.at.is_none()) {
+                    self.all();
+                } else if self.place == Place::Guild(id) {
                     let top = Rect::new(self.area_side.x, 0, self.area_side.w, self.area_side.y);
                     self.dirty = self.dirty.union(&top);
                 }

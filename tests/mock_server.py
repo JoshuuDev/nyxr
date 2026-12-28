@@ -113,6 +113,24 @@ def system_lines(server, cid):
     server.post(message(cid, who, "A note from **Fluxer** itself.", 0, type=99))
 
 
+def looks(server, cid):
+    """What Fluxer lays out in its own way: every sort of block, replies to pictures, forwards and mentions."""
+    who, other = USERS[1], USERS[2]
+    server.post(message(cid, who, "# Settings page\n\nPick a **language** and a `theme`.\n## Lists\n- one\n- two\n  - inside two\n    - deeper\n- three\n\n1. first\n2. second\n\n"
+                        "### Quotes\n> What was said\n> over two lines\n\nAfter a blank line.\n```\nnyxr --help\n```\n-# Small print, with a [link](https://example.org).", 0))
+    picture = message(cid, other, "", 0, attachments=[{"id": snow(), "filename": "ridge.png", "size": 1000, **pic("ridge", 320, 120)}])
+    server.post(picture)
+    server.post(message(cid, who, "Nice one", 0, type=19, referenced_message=picture, mentions=[other]))
+    server.post(message(cid, who, "Gone already", 0, type=19, referenced_message=None))
+    far = next(c for c in GUILDS[1]["channels"] if c["name"] == "general")
+    for at in (RELAY["id"], far["id"], "4"):
+        server.post(message(cid, other, "", 0, message_reference={"type": 1, "channel_id": at, "message_id": MSGS.get(at, [{"id": "5"}])[-1]["id"]},
+                            message_snapshots=[{"content": "The signal holds **all night** now.\nFrom the new mast.", "attachments": [], "embeds": [], "stickers": []}]))
+    server.post(message(cid, who, f"Emoji 🎉 and <:{E[0]['name']}:{E[0]['id']}> and <:lamp:5999>", 0, stickers=GUILDS[0]["stickers"][:1],
+                        reactions=[{"emoji": E[0], "count": 2, "me": False}, {"emoji": {"id": None, "name": "👍"}, "count": 3, "me": False}]))
+    server.post(message(cid, other, f"<@{ME['id']}> can you look at <#{RELAY['id']}>?", 0, mentions=[ME]))
+
+
 def pic(name, w, h, kind="image/png", flags=0):
     u = f"{BASE}/files/{name}?w0={w}&h0={h}"
     return {"url": u, "proxy_url": u, "width": w, "height": h, "content_type": kind, "flags": flags}
@@ -977,6 +995,8 @@ class H(BaseHTTPRequestHandler):
                         "footer": {"text": "Field notes", "proxy_icon_url": BASE + "/files/owner"}, "timestamp": "2026-03-07T10:20:30Z"}
                 cards = [card] + [{"type": "image", "url": site + "/", "image": pic("ridge" + str(i), 600, 360)} for i in range(4)]
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], "", 0, embeds=cards))).start()
+            if text == "!looks":
+                threading.Timer(.2, lambda: looks(self, m[1])).start()
             if text == "!code":
                 blocks = ['rust\n// count them\nfn main() { let n: u32 = 42; println!("{n} ships"); }',
                           "py\ndef add(a, b=1.5):\n    return a + b  # sum", 'json\n{"on": true, "left": 3}']
@@ -1154,6 +1174,38 @@ class H(BaseHTTPRequestHandler):
                 x["edited_timestamp"] = "2026-01-01T00:00:00Z"
                 emit("MESSAGE_UPDATE", x)
             return self.out(x)
+        if m := re.fullmatch(r"/(emojis|stickers)/(\d+)/source", path):
+            return self.out({"id": "77", "name": "Lantern Society", "icon": None, "features": ["DISCOVERABLE"]} if m[2] == "5999" else {"message": "Not found"}, 200 if m[2] == "5999" else 404)
+        if path == "/channels/messages/bulk":
+            LOG.append([method, path, b])
+            return self.out({"channels": [{"channel_id": r["channel_id"], "messages": [x for x in MSGS.get(r["channel_id"], []) if int(x["id"]) > int(r.get("after", 0))][:r["limit"]][::-1]} for r in b["requests"]]})
+        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/crosspost", path):
+            x = next(y for y in MSGS[m[1]] if y["id"] == m[2])
+            x["flags"] |= 1
+            emit("MESSAGE_UPDATE", x)
+            LOG.append([method, path, b])
+            return self.out(x)
+        if m := re.fullmatch(r"/(?:channels|users/@me/guilds)/(\d+)/messages/bulk-delete-mine", path):
+            LOG.append([method, path, b])
+            for cid in [m[1]] if m[1] in MSGS else [c["id"] for g in GUILDS if g["id"] == m[1] for c in g["channels"] if c["id"] in MSGS]:
+                gone = [x["id"] for x in MSGS[cid] if x["author"]["id"] == ME["id"]]
+                MSGS[cid][:] = [x for x in MSGS[cid] if x["id"] not in gone]
+                if gone:
+                    emit("MESSAGE_DELETE_BULK", {"channel_id": cid, "ids": gone})
+            return self.out({"deleted": 1})
+        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions", path):
+            next(y for y in MSGS[m[1]] if y["id"] == m[2])["reactions"].clear()
+            LOG.append([method, path, b])
+            emit("MESSAGE_REACTION_REMOVE_ALL", {"channel_id": m[1], "message_id": m[2]})
+            return self.out(b"", 204)
+        if (m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)", path)) and method == "DELETE":
+            x = next(y for y in MSGS[m[1]] if y["id"] == m[2])
+            name, _, eid = m[3].partition(":")
+            r = next(r for r in x["reactions"] if (r["emoji"]["id"] or "") == eid and r["emoji"]["name"] == name)
+            x["reactions"].remove(r)
+            LOG.append([method, path, b])
+            emit("MESSAGE_REACTION_REMOVE_EMOJI", {"channel_id": m[1], "message_id": m[2], "emoji": r["emoji"]})
+            return self.out(b"", 204)
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)(/@me)?", path):
             if not any(x["id"] == m[2] for x in MSGS.get(m[1], [])):
                 LOG.append(f"NOT IN THIS CHANNEL {method} {path}")

@@ -1,0 +1,49 @@
+size 1180 900
+wait 300
+press Login
+wait 3000
+hover View(Guild(
+wait 900
+peek server
+shot looks-server.png
+key ctrl+k
+type gen
+key enter
+wait 900
+type !looks
+key enter
+wait 1200
+shot looks.png
+check looks
+move 600 400
+wheel 700
+wait 300
+shot looks-blocks.png
+check blocks
+theme familiar-dark
+shot looks-dark.png
+check dark
+theme page
+shot looks-page.png
+check page
+theme familiar-dark
+key ctrl+k
+type move the
+key enter
+wait 1200
+shot looks-post.png
+check post
+press-right Row
+wait 200
+shot looks-post-menu.png
+key esc
+key ctrl+k
+type field
+key enter
+wait 1200
+move 600 400
+wheel -4000
+wait 900
+shot looks-closed.png
+press Open(*
+wait 100

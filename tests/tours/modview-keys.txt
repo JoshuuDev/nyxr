@@ -9,6 +9,8 @@ wait 900
 press Mod(Toggle
 wait 1500
 keys unopened
+press Mod(What(1003
+wait 200
 press Mod(Show(1003
 wait 900
 mods before
@@ -45,6 +47,10 @@ keys in the text
 check in the text
 shot modkeys-text.png
 press Mod(Feed
+wait 100
+press Mod(Feed
+press Mod(What(1003
+wait 200
 press Mod(Show(1003
 wait 900
 keys back
@@ -55,6 +61,8 @@ type t
 keys escaped
 press Mod(Toggle
 wait 1500
+press Mod(What(1003
+wait 200
 press Mod(Show(1003
 wait 900
 type h
@@ -70,12 +78,15 @@ key esc
 mods escaped again
 press Mod(Toggle
 wait 1500
+press Mod(What(1003
+wait 200
 press Mod(Show(1003
 wait 900
 press Editor(
 key ctrl+shift+l
 keys by key
 move 600 400
+key back
 key back
 keys in the list
 key down

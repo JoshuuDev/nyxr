@@ -145,6 +145,8 @@ pub enum Act {
     Open(Id),
     Travel(isize),
     Collapse(Id),
+    /// Every category of a server.
+    CollapseAll(Id, bool),
     /// Lists the devices someone is in a voice channel with, or no longer.
     Devices(Id, Id),
     Tab(crate::tabs::Action),
@@ -180,6 +182,9 @@ pub enum Act {
     Keep(Box<Keep>),
     Star(Box<Keep>),
     MsgMenu(Id),
+    Express(crate::express::Do),
+    /// A row of emoji to react with, in the menu of a message.
+    Quicks(Id),
     Found(crate::view::found::Do),
     ChanMenu(Id),
     More(Vec<(String, Act)>),
@@ -450,11 +455,24 @@ pub struct Hit {
 pub const TOAST: Duration = Duration::from_secs(6);
 
 pub enum Popup {
-    Picker { tab: Tab, q: String, react: Option<Id>, scroll: f32 },
-    Switcher { q: String, sel: usize, items: Vec<crate::switcher::Choice> },
+    Picker {
+        tab: Tab,
+        q: String,
+        react: Option<Id>,
+        scroll: f32,
+    },
+    Switcher {
+        q: String,
+        sel: usize,
+        items: Vec<crate::switcher::Choice>,
+    },
     Forward(Box<crate::forward::Forward>),
-    Audience { scroll: f32 },
-    Topic { scroll: f32 },
+    Audience {
+        scroll: f32,
+    },
+    Topic {
+        scroll: f32,
+    },
     Gate(Id, crate::age::Gate, Box<Act>),
     Ask(Ask),
     Verify(Box<crate::devices::Confirm>),
@@ -466,20 +484,39 @@ pub enum Popup {
     Case(Box<crate::judge::Case>),
     Report(Box<crate::report::Report>),
     Threads(Threads),
-    Friends { circle: Circle, q: String, scroll: f32 },
-    Menu { x: i32, y: i32, items: Vec<(String, Act)> },
+    Friends {
+        circle: Circle,
+        q: String,
+        scroll: f32,
+    },
+    Menu {
+        x: i32,
+        y: i32,
+        items: Vec<(String, Act)>,
+    },
     Zoom(Zoom),
     Movie,
     Profile(Sheet),
-    Settings { page: me::Page, scroll: f32, q: String },
+    Settings {
+        page: me::Page,
+        scroll: f32,
+        q: String,
+    },
     Maker(Box<Maker>),
     Inbox(crate::inbox::Inbox),
-    News { all: bool, scroll: f32 },
+    News {
+        all: bool,
+        scroll: f32,
+    },
     Places(crate::join::Panel),
     Group(crate::group::Pick),
     Invite(crate::admin::invite::Form),
     Polls(crate::polls::Panel),
     Pins(Search),
+    /// Who reacted to a message.
+    Who(crate::express::Who),
+    /// What an emoji or a sticker is.
+    Piece(Box<crate::express::Card>),
 }
 impl Popup {
     pub(crate) fn private_form(&self) -> bool {
@@ -501,6 +538,7 @@ impl Popup {
                 | Popup::Places(_)
                 | Popup::Group(crate::group::Pick { links: None, .. })
                 | Popup::Pins(_)
+                | Popup::Who(_)
                 | Popup::Profile(Sheet { full: true, .. })
         )
     }
@@ -886,6 +924,8 @@ pub struct Config {
     /// How wide the channel list and the member list are.
     pub lists: [i32; 2],
     pub resized: [bool; 2],
+    /// How wide the mod view is.
+    pub mod_width: i32,
     pub layout: crate::view::Layout,
     pub keys: crate::keys::Keys,
     pub tabs: Option<Box<crate::tabs::Tabs>>,
@@ -978,6 +1018,9 @@ impl Config {
                 .collect(),
             layout,
             lists,
+            mod_width: t.get("mod_width").and_then(|v| v.as_integer()).map_or(crate::modview::WIDE, |v| {
+                v.clamp(crate::modview::WIDTHS.0.into(), crate::modview::WIDTHS.1.into()) as i32
+            }),
             resized: [0, 1].map(|i| {
                 t.get("resized").and_then(|v| v.get(i)).and_then(|v| v.as_bool()).unwrap_or(lists[i] != defaults[i])
             }),
@@ -1051,6 +1094,7 @@ impl Config {
             t.insert("layout".into(), "fluxer".into());
         }
         t.insert("resized".into(), self.resized.to_vec().into());
+        t.insert("mod_width".into(), self.mod_width.into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
         t.insert("mod_view".into(), self.mod_view.into());
@@ -1336,6 +1380,9 @@ pub struct App {
     asked: HashSet<(Id, Id)>,
     /// The server whose people were last counted, and when.
     pub counted: Option<(Id, Instant)>,
+    /// The server under the pointer, and when each was last counted for that.
+    pub peek: Option<crate::view::server::Peek>,
+    pub peeked: HashMap<Id, Instant>,
     /// What was found, looked at and linked to lately.
     pub shelf: crate::shelf::Shelf,
     pub ask: Asker,
@@ -1492,6 +1539,8 @@ impl App {
             grid_busy: false,
             asked: HashSet::new(),
             counted: None,
+            peek: None,
+            peeked: HashMap::new(),
             shelf: Default::default(),
             ask: Asker::default(),
             revealed: HashSet::new(),
@@ -2817,6 +2866,7 @@ impl App {
             Ev::Bookmarks(n) => self.bookmark_news(n),
             Ev::Mentions { path, res } => self.mentions_came(path, res),
             Ev::MentionGone(id) => self.unmention(id),
+            Ev::Previews(b) => self.previews_came(b),
             Ev::Delete { channel, ids } => {
                 self.mod_gone(channel, &ids);
                 ids.iter().for_each(|id| self.unmention(*id));
@@ -2849,11 +2899,23 @@ impl App {
                     self.all();
                 }
             }
-            Ev::Reactors { message, emoji, users } => self.tip_known(message, emoji, users),
+            Ev::Reactors { message, emoji, users } => {
+                self.who_known(message, &emoji, users.as_deref());
+                self.tip_known(message, emoji, users);
+            }
+            Ev::PieceHome(id, home) => self.piece_known(id, home),
             Ev::Reaction { ev, add } => {
                 self.tip_changed(ev.message_id, &ev.emoji, ev.user_id, add);
                 let mine = ev.user_id == self.d.me.id;
+                let count = |a: &App| {
+                    let m = a.shown(ev.message_id)?;
+                    Some(m.reactions.iter().find(|r| r.emoji == ev.emoji).map_or(0, |r| r.count))
+                };
+                let was = count(self);
                 self.revise(ev.channel_id, ev.message_id, |m| react(m, &ev.emoji, mine, add));
+                if let (Some(was), Some(now)) = (was, count(self)) {
+                    self.roll(ev.message_id, &ev.emoji, was, now);
+                }
             }
             Ev::NotReacted { ev, add, why } => {
                 self.on_ev(Ev::Reaction { ev, add });
@@ -3326,8 +3388,12 @@ impl App {
                 let top = self.popup.as_mut().filter(|p| matches!(p, Popup::Profile(_)));
                 if let Some(Popup::Profile(s)) = top.or(self.under.as_deref_mut()) {
                     if s.user == user {
+                        // What was on show already is only brought up to date.
+                        let new = s.data.is_none();
                         s.data = Some(res);
-                        self.card_fills();
+                        if new {
+                            self.card_fills();
+                        }
                     }
                 }
                 self.ask_standing();
@@ -3806,6 +3872,9 @@ impl App {
         if ping {
             self.mention_came(&m);
         }
+        if !mine && !blocked {
+            self.unread_came(&m);
+        }
         let Some(c) = self.d.channels.get_mut(&chan) else { return };
         let before = c.last_message_id;
         c.last_message_id = before.max(id);
@@ -4083,6 +4152,16 @@ impl App {
                 *scroll = (*scroll + dy as f32).max(0.0);
             }
             Act::Devices(chan, user) => self.open_devices(chan, user),
+            Act::CollapseAll(guild, shut) => {
+                for c in self.d.channels.values().filter(|c| c.kind == 4 && c.guild_id == guild) {
+                    if shut {
+                        self.cfg.collapsed.insert(c.id);
+                    } else {
+                        self.cfg.collapsed.remove(&c.id);
+                    }
+                }
+                self.cfg.save();
+            }
             Act::Collapse(c) => {
                 if !self.cfg.collapsed.remove(&c) {
                     self.cfg.collapsed.insert(c);
@@ -4184,79 +4263,12 @@ impl App {
                 let items = vec![("Remove from favourites".into(), Act::UnFav(id)), ("Keep it".into(), Act::Close)];
                 self.over(Popup::Menu { x, y, items });
             }
-            Act::MsgMenu(id) => self.msg_menu(id),
+            Act::MsgMenu(id) => self.msg_menu(id, None),
+            Act::Express(d) => self.express(d),
+            Act::Quicks(_) => {}
             Act::Found(d) => self.found_do(d),
             Act::More(items) => self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items }),
-            Act::ChanMenu(id) => {
-                let fav = self.d.prefs.channels.iter().any(|c| c.channel == id);
-                let mut items = Vec::new();
-                if self.chan != 0
-                    && id != self.chan
-                    && self.d.sees(id)
-                    && self.d.channels.get(&id).is_some_and(|c| c.has_text() || c.is_forum())
-                {
-                    items.push(("Open in new tab".into(), Act::Tab(crate::tabs::Action::Add(id))));
-                }
-                if self.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
-                    items.push(("Mark category as read".into(), Act::MarkCategory(id)));
-                } else if self.d.channels.get(&id).is_some_and(|c| c.is_thread() || c.is_forum()) {
-                    items.push(("Mark as read".into(), Act::MarkRead(id)));
-                } else if self.d.channels.get(&id).is_some_and(|c| c.has_text()) {
-                    let l = if fav { "Remove from favourites" } else { "Add to favourites" };
-                    items.push((l.into(), Act::FavChan(id)));
-                    items.push(("Mark as read".into(), Act::MarkRead(id)));
-                }
-                if let Some(u) = self.d.channels.get(&id).filter(|c| c.kind == 1).and_then(|c| c.recipients.first()) {
-                    items.insert(0, ("View profile".into(), Act::FullProfile(u.id)));
-                    items.extend(self.bond_items(u.id).into_iter().filter(|(s, _)| s == "Friend nickname"));
-                    items.push(("Copy user ID".into(), Act::CopyText(u.id.to_string())));
-                }
-                if self.net.http.voice && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
-                    let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == id);
-                    let voice = if ours { ("Leave", Act::Leave) } else { ("Join", Act::Join(id)) };
-                    items.insert(0, (voice.0.into(), voice.1));
-                    items.insert(1, ("Open the chat".into(), Act::Open(id)));
-                }
-                if let Some(c) = self.voice.call.as_ref().filter(|c| c.chan == id) {
-                    if self.may_share() {
-                        items.insert(0, c.share_item());
-                        if c.sharing() {
-                            items.insert(0, ("Stream quality".into(), Act::ShareScreen));
-                        }
-                    }
-                    if c.screen_sound {
-                        items.insert(0, ("Stop sharing sound".into(), Act::StopScreenSound));
-                    }
-                    if self.may_share() {
-                        items.insert(0, c.camera_item());
-                    }
-                    if c.live {
-                        items.insert(0, ("Show everyone".into(), Act::CallGrid));
-                    }
-                    if self.has_cameras() {
-                        items.insert(0, ("Watch cameras".into(), Act::Cameras));
-                    }
-                }
-                if id == self.chan && self.d.channels.get(&id).is_some_and(Channel::has_text) {
-                    items.push(Ask::jump_to_date());
-                }
-                items.extend(self.d.follow_item(id));
-                items.extend(self.stage_menu(id));
-                items.extend(self.thread_items(id));
-                items.extend(self.invite_items(id));
-                items.extend(self.quiet_items(id));
-                items.push(crate::admin::gap());
-                items.extend(self.d.direct_items(id));
-                items.extend(self.group_items(id));
-                items.extend(self.hook_items(id));
-                items.extend(self.channel_items(id));
-                items.push(crate::admin::gap());
-                if self.d.channels.get(&id).is_some_and(|c| (c.has_text() || c.is_forum()) && !c.is_thread()) {
-                    items.push(("Copy channel link".into(), Act::CopyText(self.channel_link(id))));
-                }
-                items.push(("Copy channel ID".into(), Act::CopyText(id.to_string())));
-                self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
-            }
+            Act::ChanMenu(id) => self.chan_menu(id),
             Act::FavChan(id) => {
                 let guild = self.guild_of(id);
                 self.change_prefs(move |p| prefs::toggle_channel(p, id, guild));
@@ -4585,31 +4597,7 @@ impl App {
             Act::MoreFound => self.find(true),
             Act::Pins => self.pins(false),
             Act::Complete(i) => self.accept(i),
-            Act::GuildMenu(g) => {
-                let level = self.d.gset.get(&g).map_or(3, |s| s.message_notifications);
-                let mut items = vec![("Mark all as read".into(), Act::MarkGuild(g))];
-                items.extend(self.mute_items(g, 0, "server"));
-                for (n, name) in [(0, "all messages"), (1, "only mentions"), (2, "nothing")] {
-                    if n != level {
-                        let a = Act::Notify(g, 0, crate::notify::Change::Level(n));
-                        items.push((format!("Notify for {name}"), a));
-                    }
-                }
-                if level != 3 {
-                    let reset = Act::Notify(g, 0, crate::notify::Change::Level(3));
-                    items.push(("Use server default".into(), reset));
-                }
-                items.push(("Unread badges".into(), Act::BadgeMenu(g, 0)));
-                items.push(("Mentions and mobile alerts".into(), Act::ServerAlerts(g)));
-                items.push(self.d.hide_muted_item(g));
-                items.push(crate::admin::gap());
-                items.extend(self.move_items(crate::folders::What::Server(g)));
-                items.push(("Copy server ID".into(), Act::CopyText(g.to_string())));
-                items.push(crate::admin::gap());
-                items.extend(self.invite_channel(g).into_iter().flat_map(|c| self.invite_items(c)));
-                items.extend(self.guild_items(g));
-                self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
-            }
+            Act::GuildMenu(g) => self.guild_menu(g),
             Act::Notify(g, c, change) => {
                 // A menu is done with once its choice is made; a settings window stays.
                 if !self.popup.as_ref().is_some_and(Popup::stays) {
@@ -4806,7 +4794,12 @@ impl App {
             _ => None,
         });
         let theirs = self.modview.iter().flat_map(|v| v.said());
-        log.chain(self.search.iter().chain(pins).flat_map(|s| &s.hits)).chain(theirs).find(|m| m.id == id)
+        let inbox = self.popup.as_ref().into_iter().chain(self.under.as_deref()).filter_map(|p| match p {
+            Popup::Inbox(i) => Some(i.messages()),
+            _ => None,
+        });
+        let found = self.search.iter().chain(pins).flat_map(|s| &s.hits);
+        log.chain(found).chain(theirs).chain(inbox.flatten()).find(|m| m.id == id)
     }
 
     /// Changes a message wherever it is on show.
@@ -4816,6 +4809,10 @@ impl App {
         let mut any = false;
         let theirs = self.modview.iter_mut().flat_map(|v| v.said_mut());
         for m in log.chain(found).chain(theirs).filter(|m| m.id == id) {
+            change(m);
+            any = true;
+        }
+        for m in self.inbox().into_iter().flat_map(|i| i.messages_mut()).filter(|m| m.id == id) {
             change(m);
             any = true;
         }
@@ -4881,79 +4878,6 @@ impl App {
             }
         }
         items
-    }
-
-    fn msg_menu(&mut self, id: Id) {
-        let chan = self.chan;
-        let me = self.d.me.id;
-        let Some(m) = self.log().msgs.iter().find(|m| m.id == id).cloned() else { return };
-        let mut items = Vec::new();
-        let open = !self.system_dm(chan) && self.d.silenced(chan).is_none();
-        if open && !matches!(m.kind, 18 | 21 | 99) {
-            items.push(("Reply".into(), Act::Reply(id)));
-        }
-        if matches!(m.kind, 0 | 19) && !self.system_dm(chan) && m.poll.is_none() && !m.source_deleted() {
-            items.push(("Forward".into(), Act::Forward(id)));
-        }
-        items.extend(self.start_items(&m));
-        if self.may_react(&m) {
-            items.push(("Add reaction".into(), Act::Picker(Tab::Emoji, Some(id))));
-        }
-        items.push(crate::admin::gap());
-        if m.webhook_id == 0 {
-            items.push(("More about this person".into(), Act::PersonMenu(m.author.id)));
-            items.push(("Copy user ID".into(), Act::CopyText(m.author.id.to_string())));
-        }
-        if self.sel.is_some() {
-            items.insert(0, ("Copy selection".into(), Act::CopyText(self.selected())));
-        }
-        items.push(crate::admin::gap());
-        items.push(self.bookmark_entry(&m));
-        self.kept_ask();
-        let known = |s: &&Emoji| self.d.guilds.iter().any(|g| g.stickers.iter().any(|o| o.image.id == s.id));
-        for s in m.stickers.iter().filter(known) {
-            let on = self.d.prefs.stickers.contains(&s.id);
-            let what = if on { "Remove this sticker from favourites" } else { "Favourite this sticker" };
-            items.push((what.into(), Act::FavSticker(s.id)));
-        }
-        let mut fav = |what: &str, k: Keep| {
-            let s = match self.stars.find(&k) {
-                Some(_) => format!("Remove {what} from favourites"),
-                None => format!("Favourite {what}"),
-            };
-            items.push((s, Act::Keep(Box::new(k))));
-        };
-        for a in &m.attachments {
-            if ["image/", "video/", "audio/"].iter().any(|k| a.media.content_type.starts_with(k)) {
-                fav(&a.filename, Keep::file(chan, id, a.id, &a.media.url));
-            }
-        }
-        for (n, e) in m.embeds.iter().enumerate().filter(|_| !m.previews_hidden() && !m.source_deleted()) {
-            if e.image.is_some() || e.video.is_some() || e.thumbnail.is_some() {
-                fav(if e.kind == "gifv" { "this GIF" } else { "this preview" }, Keep::embed(chan, id, n, e));
-            }
-        }
-        items.extend(self.file_items(&m));
-        items.extend(self.text_items(&m));
-        items.push(("Mark as unread".into(), Act::MarkUnread(id)));
-        items.push(Ask::jump_to_date());
-        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
-        items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
-        items.push(crate::admin::gap());
-        items.extend(self.message_items(&m));
-        items.extend(self.poll_items(&m));
-        if m.author.id == me {
-            if open && m.editable() {
-                items.push(("Edit".into(), Act::Edit(id)));
-            }
-            if self.may_delete(&m) {
-                items.push(("Delete".into(), Act::AskDelete(id)));
-            }
-        } else if matches!(m.kind, 0 | 19) && !m.source_deleted() && !self.system_dm(chan) {
-            let person = if m.webhook_id == 0 { m.author.id } else { 0 };
-            items.push(crate::report::Target::Message(chan, id, person).item());
-        }
-        self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
 
     // ---- picker ----
@@ -5034,6 +4958,7 @@ impl App {
             self.dirty = self.dirty.union(&self.area_msgs);
         }
         self.tip_follow();
+        self.peek_follow();
         self.hint_follow();
         self.steer_on();
         click
@@ -5097,8 +5022,7 @@ impl App {
                     items.splice(0..0, [("Play with sound".to_string(), film), crate::admin::gap()]);
                 }
                 if let (Some(url), Some(Popup::Menu { items, .. })) = (url, &mut self.popup) {
-                    let own = [("Copy link".to_string(), Act::CopyText(url)), ("Open link".to_string(), a)];
-                    items.splice(0..0, own.into_iter().chain([crate::admin::gap()]));
+                    crate::view::menu::add_link(items, url, a);
                 }
             }
             Some((Act::Editor(..), _)) if !right => {
@@ -5324,6 +5248,7 @@ impl App {
                 | Popup::Friends { scroll, .. }
                 | Popup::Inbox(crate::inbox::Inbox { scroll, .. })
                 | Popup::Pins(Search { scroll, .. })
+                | Popup::Who(crate::express::Who { scroll, .. })
                 | Popup::News { scroll, .. }
                 | Popup::Audience { scroll }
                 | Popup::Topic { scroll }
@@ -5882,6 +5807,7 @@ impl App {
             self.forum.as_ref().and_then(|f| f.at),
             self.tip.as_ref().and_then(|t| t.at),
             self.hint.as_ref().and_then(|h| h.at),
+            self.peek.as_ref().and_then(|p| p.at),
             self.motion.at.filter(|_| !self.motion.paced),
             self.toast_wake(),
             self.voice_wake(),
@@ -5974,6 +5900,7 @@ impl App {
         if self.hint.as_ref().and_then(|h| h.at).is_some_and(|t| t <= now) {
             self.hint_show();
         }
+        self.peek_show(now);
         if self.tip.as_ref().and_then(|t| t.at).is_some_and(|t| t <= now) {
             self.tip_ask();
         }

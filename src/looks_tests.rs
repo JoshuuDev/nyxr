@@ -568,8 +568,7 @@ fn desktop_server_actions_scroll_after_servers_and_never_become_drag_targets() {
                     _ => None,
                 })
                 .collect();
-        let front = if flux { [Place::Dms, Place::Favs] } else { [Place::Favs, Place::Dms] };
-        assert_eq!(&order[..2], &front);
+        assert_eq!(&order[..2], &[Place::Dms, Place::Favs]);
     }
     d.a.resize(900, 245, 1.);
     d.a.rail_scroll = 10000.;

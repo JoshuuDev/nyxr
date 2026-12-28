@@ -31,6 +31,19 @@ pub struct Style {
     pub places: bool,
     /// Whether messages of people you blocked wait for a click.
     pub hides: bool,
+    /// Whether they come from everywhere, and are listed in the inbox.
+    pub inbox: bool,
+}
+
+impl Style {
+    /// The channel whose server names and colours are from.
+    fn home(&self, m: &Message, open: Id) -> Id {
+        if self.inbox {
+            m.channel_id
+        } else {
+            open
+        }
+    }
 }
 
 pub(super) struct Card {
@@ -131,9 +144,14 @@ impl App {
         cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), edge, c.raised);
         // What is in it lies on top of this, and does something of its own.
         let menu = Act::Found(Do::Menu(m.id));
-        self.hits.push(Hit { r: seen, act: Act::Goto(m.channel_id, m.id), alt: Some(menu.clone()) });
+        let open = if style.inbox {
+            Act::Inbox(crate::inbox::Do::Visit(m.channel_id, m.id))
+        } else {
+            Act::Goto(m.channel_id, m.id)
+        };
+        self.hits.push(Hit { r: seen, act: open, alt: Some(menu.clone()) });
         let body = Rect { h: card.cut.unwrap_or(r.h), ..r }.intersect(&view);
-        let guild = self.guild_of(self.chan);
+        let guild = self.guild_of(style.home(m, self.chan));
         let old = cv.push_clip(body);
         (self.listed, self.lively) = (Some(menu), hot);
         self.parts_view(cv, &card.lay.parts, (r.x, r.y), body, m.id, guild);
@@ -154,7 +172,7 @@ impl App {
     fn lay_card(&mut self, m: &Message, w: i32, style: Style) -> Card {
         let t = self.theme.clone();
         let c = &t.colors;
-        let guild = self.guild_of(self.chan);
+        let guild = self.guild_of(style.home(m, self.chan));
         let (x, gap) = (self.px(SIDE), self.px(GAP));
         let inner = w - 2 * x;
         let mut out = Vec::new();
@@ -229,7 +247,7 @@ impl App {
         }
 
         let (all, most) = (y + gap, self.px(MOST));
-        let long = all > most + self.px(SPARE) && !self.lay.whole.contains(&m.id);
+        let long = self.cfg.display.fold && all > most + self.px(SPARE) && !self.lay.whole.contains(&m.id);
         let cut = long.then_some(most);
         if long {
             out.retain(|p| p.r.y < most);
@@ -269,7 +287,7 @@ impl App {
             if let Some(c) = self.d.channels.get(&chan).filter(|c| c.guild_id != 0) {
                 q = format!("{q} in {}{}", c.mark(), self.d.chan_name(chan));
             }
-            items.push(("Delete".into(), sure(q, req("DELETE", path, Value::Null, "Message deleted."))));
+            items.push(("Delete message".into(), sure(q, req("DELETE", path, Value::Null, "Message deleted."))));
         }
         let (x, y) = self.mouse;
         self.over(Popup::Menu { x, y, items });

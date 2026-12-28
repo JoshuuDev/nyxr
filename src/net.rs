@@ -76,6 +76,10 @@ pub enum Ev {
         emoji: Emoji,
         users: Option<Vec<User>>,
     },
+    /// The first messages of unread channels.
+    Previews(crate::inbox::Bulk),
+    /// Which server an emoji or a sticker is from.
+    PieceHome(Id, Option<Box<crate::express::Home>>),
     ReactionsCleared {
         channel: Id,
         message: Id,

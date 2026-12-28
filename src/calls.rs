@@ -1424,7 +1424,7 @@ impl App {
         let (m, d) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
         // Listeners have nothing to mute.
         let mut acts = if part.is_some() { stage } else { Vec::new() };
-        if !self.fluxer() || self.area_side.w == 0 {
+        if self.area_side.w == 0 {
             if part.is_none() {
                 acts.push((if m { Sign::Unmute } else { Sign::Mute }, Act::Mute, m));
             }
