@@ -5,6 +5,7 @@ use crate::admin;
 use crate::app::{App, Complete, Popup, Tab};
 use crate::compose::Pending;
 use crate::judge::{Deed, Do};
+use crate::mention::Item;
 use crate::model::{Channel, Id};
 use crate::net::Ev;
 use serde_json::{json, Value};
@@ -68,19 +69,19 @@ impl App {
         let mut items = Vec::new();
         for (name, value) in SIMPLE {
             if name.contains(&query) {
-                items.push((format!("{name}    {value}"), value.to_string(), None));
+                items.push(Item::plain(format!("{name}    {value}"), value));
             }
         }
         for (name, description) in COMMANDS {
             if (name.contains(&query) || name == "/favorites" && "saved".starts_with(&query))
                 && self.command_allowed(name)
             {
-                items.push((format!("{name}    {description}"), format!("{name} "), None));
+                items.push(Item::plain(format!("{name}    {description}"), format!("{name} ")));
             }
         }
-        items.sort_by_key(|i| crate::mention::rank(i.0[1..].split_whitespace().next().unwrap_or_default(), &query));
+        items.sort_by_key(|i| crate::mention::rank(i.label[1..].split_whitespace().next().unwrap_or_default(), &query));
         items.truncate(8);
-        (!items.is_empty()).then_some(Complete { start: before.len() - word.len(), items, sel: 0, stickers: false })
+        (!items.is_empty()).then_some(Complete { start: before.len() - word.len(), items, ..Default::default() })
     }
 
     /// Returns the ordinary message body, or None when handled here.

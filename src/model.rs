@@ -383,7 +383,7 @@ pub struct Media {
     pub flags: u32,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Attachment {
     #[serde(deserialize_with = "oid")]
@@ -396,6 +396,9 @@ pub struct Attachment {
     pub size: u64,
     #[serde(deserialize_with = "nul")]
     pub description: String,
+    /// When Fluxer deletes it, if ever.
+    #[serde(deserialize_with = "nul")]
+    pub expires_at: String,
     #[serde(flatten)]
     pub media: Media,
 }

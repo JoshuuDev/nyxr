@@ -53,6 +53,7 @@ impl App {
     pub fn pins_came(&mut self, now: Instant, result: Result<Pins, String>) {
         for i in result.iter().flat_map(|p| &p.items) {
             self.learn(&i.message);
+            self.ask_named(&i.message, 0);
         }
         // A picture from one of them may be open above them.
         let top = self.popup.as_mut().filter(|p| p.stays());
@@ -63,15 +64,7 @@ impl App {
         s.busy = false;
         s.pin_request = None;
         match result {
-            Ok(p) => {
-                let guild = self.d.channels.get(&self.chan).map_or(0, |c| c.guild_id);
-                for i in &p.items {
-                    if i.message.webhook_id == 0 {
-                        self.ask.want(guild, i.message.author.id);
-                    }
-                }
-                s.append_pins(p);
-            }
+            Ok(p) => s.append_pins(p),
             Err(e) => s.error = Some(e),
         }
         self.all();

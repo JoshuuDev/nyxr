@@ -218,6 +218,8 @@ G0 = GUILDS[0]
 # Never opened, so there is no read state.
 del READ[next(c["id"] for c in G0["channels"] if c["name"] == "antennas")]
 # Members nobody has heard from yet.
+# In no server, and nobody.
+LONER, NOBODY = user(60, "Vesna"), 1061
 STRANGERS = [user(50, "Ines"), user(51, "Rafael")]
 G0["members"] += [{"user": u, "nick": None, "avatar": None, "joined_at": "2025-03-04T10:00:00Z", "roles": [G0["roles"][i]["id"]]} for i, u in enumerate(STRANGERS)]
 # A muted server where one channel is muted too. Both have something new.
@@ -318,6 +320,8 @@ TEXT_FILES = {
     "sample.hidden.txt": b"Spoiler",
     "sample.redirect.txt": b"Redirect",
     "sample.txt": b"Bring a map and compass.\nRemember the spare battery.",
+    "review.md": ("# Review of the relay\n\nThanks for this, it's a lot of good work. The night log, the new mast and the spare batteries are all worth having, and a few things need fixing before winter.\n\n"
+                  "## Before the snow\n\n### 1. The mast leans\n- **Steps:** stand below it and look up.\n" + "".join(f"- Note {i}: checked twice\n" for i in range(9, 109)) + "Last line of the review").encode(),
     "sample.rs": b'fn main() {\n    // First, check the weather.\n    let x = 42;\n    if x > 10 {\n        println!("hello");\n    }\n    let y = x + 3;\n    println!("{y}");\n}',
 }
 
@@ -497,6 +501,9 @@ def fav_gif(g):
 for i in range(8):
     FAVS.append(fav_gif(GIFS[i * 2]))
 p = pic("saved", 500, 400)
+# One of Fluxer's own that moves, saved from a link: nothing says where its picture is.
+FAVS.append({"id": snow(), "kind": "gif", "name": "saved clip", "url": f"{BASE}/files/test.mp4?own=1#favourite", "proxy_url": None, "media": None,
+             "content_type": "video/mp4", "width": 320, "height": 180, "size": 37865})
 FAVS.insert(2, {"id": snow(), "kind": "image", "name": "saved picture", "url": p["url"], "proxy_url": p["proxy_url"], "width": 500, "height": 400,
                 "content_type": "image/png", "media": {}, "source": {"type": "url", "url": p["url"]}, "is_gifv": False})
 
@@ -816,7 +823,7 @@ class H(BaseHTTPRequestHandler):
                 return self.end_headers()
             if path == "/files/listing.txt":
                 return self.out(b"First file line\n" + b"More text\n" * 50 + b"Last file line", kind="text/plain")
-            if path.startswith("/files/sample."):
+            if path.startswith(("/files/sample.", "/files/review.")):
                 if path.endswith(".big.txt") or path.endswith(".hidden.txt"):
                     LOG.append("unexpected text attachment download")
                 LOG.append(["GET", path, {}])
@@ -1070,8 +1077,15 @@ class H(BaseHTTPRequestHandler):
                 a = dict(id="45678901234567", filename="listing.txt", url=url, proxy_url=url, size=530, content_type="text/plain")
                 body = "```py\n# Start of code\n" + "pass\n" * 20 + "# End of code\n```"
                 self.post(message(m[1], USERS[1], body, attachments=[a]))
+            if text == "!review":
+                url = f"{BASE}/files/review.md"
+                a = dict(id="45678901234999", filename="review.md", url=url, proxy_url=url, size=len(TEXT_FILES["review.md"]),
+                         content_type="text/markdown", expires_at="2099-12-27T12:00:00.000Z")
+                self.post(message(m[1], USERS[1], "", attachments=[a]))
             if text == "!text-files":
                 for name, data in TEXT_FILES.items():
+                    if name == "review.md":
+                        continue
                     url = f"{BASE}/files/{name}"
                     a = dict(id=snow(), filename=name, url=url, proxy_url=url, size=len(data),
                              content_type="application/octet-stream", flags=8 if "hidden" in name else 0)
@@ -1133,6 +1147,9 @@ class H(BaseHTTPRequestHandler):
                 emit("CHANNEL_UPDATE", c)
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
+            if text == "!welcome":
+                # A bot names people without the list of them.
+                self.post(message(m[1], USERS[4], f"Welcome <@{LONER['id']}>, say hi to <@{STRANGERS[1]['id']}> and <@{NOBODY}>", 0))
             if text == "!ping":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], "hey <@1000>", mentions=[ME]))).start()
             x = message(m[1], ME, text, nonce=b.get("nonce"))
@@ -1296,7 +1313,7 @@ class H(BaseHTTPRequestHandler):
             return self.out({**ME, **MINE, "email": "you@example.org"})
         if m := re.fullmatch(r"/users/(\d+)", path):
             LOG.append(["GET", path, q])
-            u = next((u for u in [STRANGER, *USERS] if u["id"] == m[1]), None)
+            u = next((u for u in [STRANGER, LONER, *USERS] if u["id"] == m[1]), None)
             return self.out(u) if u else self.out({"code": "UNKNOWN_USER", "message": "Unknown user"}, 404)
         if m := re.fullmatch(r"/users/(\d+)/profile", path):
             u = next((u for u in USERS if u["id"] == m[1]), None)

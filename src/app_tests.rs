@@ -729,7 +729,9 @@ fn someone_reading_further_up_stays_there() {
     let seen = |d: &Desk| {
         let r = d.a.area_msgs;
         let rows = r.y + 60..r.bottom() - 60;
-        rows.flat_map(|y| d.px[(y * 1100 + r.x) as usize..(y * 1100 + r.right()) as usize].to_vec()).collect::<Vec<_>>()
+        // The bar beside them does move: there is more below.
+        let end = r.right() - 8;
+        rows.flat_map(|y| d.px[(y * 1100 + r.x) as usize..(y * 1100 + end) as usize].to_vec()).collect::<Vec<_>>()
     };
     let before = seen(&d);
     for i in 1002..3000 {
@@ -2344,7 +2346,7 @@ fn what_is_too_long_is_counted_and_stays_in_the_box() {
     assert_eq!(d.a.room_left(), Some(0));
     d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     let seen = d.a.room_left().unwrap();
-    d.a.picked = vec![(format!("@u{MIRA}"), MIRA)];
+    d.a.picked = vec![crate::compose::Chip::new(0, format!("@u{MIRA}"), Means::User(MIRA))];
     d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     assert_eq!(d.a.room_left().unwrap(), seen - 1);
     d.a.picked.clear();
@@ -2622,9 +2624,8 @@ fn writing_undo_groups_typing_and_restores_selection_and_mentions() {
     assert_eq!(a.ed_text, "@hel");
     a.comp = Some(Complete {
         start: 0,
-        items: vec![("@Helen".into(), "@Helen ".into(), Some(Emoji { id: MIRA, ..Default::default() }))],
-        sel: 0,
-        stickers: false,
+        items: vec![Item { means: Some(Means::User(MIRA)), ..Item::plain("@Helen", "@Helen ") }],
+        ..Default::default()
     });
     a.accept(0);
     ctrl(a, "z", false);
@@ -2725,16 +2726,16 @@ fn writing_ranks_mentions_and_keeps_a_keyboard_choice_when_names_arrive() {
     d.on(joined(6, "ann"));
     d.a.typed("@ann");
     let list = d.a.comp.as_ref().unwrap();
-    let names: Vec<_> = list.items.iter().map(|i| i.0.as_str()).collect();
+    let names: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(names, ["@ann", "@anny", "@mary_ann", "@joanna"]);
     d.press_key(K::Down, false);
     d.press_key(K::Down, false);
     d.on(joined(7, "anna"));
     let list = d.a.comp.as_ref().unwrap();
-    assert_eq!(list.items[list.sel].0, "@mary_ann");
+    assert_eq!(list.items[list.sel].label, "@mary_ann");
     d.press_key(K::PgDn, false);
     let list = d.a.comp.as_ref().unwrap();
-    assert_eq!(list.items[list.sel].0, "@joanna");
+    assert_eq!(list.items[list.sel].label, "@joanna");
     d.press_key(K::PgUp, false);
     d.press_key(K::Tab, true);
     d.press_key(K::Tab, false);
@@ -2751,14 +2752,14 @@ fn writing_ranks_exact_channels_and_stickers_before_partial_matches() {
     d.open(GENERAL, 990..1001);
     d.a.d.channels.get_mut(&RANDOM).unwrap().name = "gen".into();
     d.a.typed("#gen");
-    assert_eq!(d.a.comp.as_ref().unwrap().items[0].0, "#gen");
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].label, "#gen");
     d.a.clear_editor();
     d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().stickers = from(json!([
         {"id": 31, "name": "wave_back"}, {"id": 32, "name": "wave"}
     ]));
     d.a.d.prefs.stickers = vec![31];
     d.a.typed("/sticker wave");
-    assert_eq!(d.a.comp.as_ref().unwrap().items[0].2.as_ref().unwrap().id, 32);
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].emoji.as_ref().unwrap().id, 32);
 }
 
 #[test]

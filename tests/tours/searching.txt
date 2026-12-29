@@ -18,6 +18,7 @@ shot search-people.png
 check people
 key enter
 type in:
+shot search-channels.png
 key down
 key down
 key up
@@ -45,6 +46,15 @@ wait 200
 key enter
 wait 200
 check nobody
+key ctrl+back
+type from:<@1060>
+wait 900
+shot search-id.png
+check by-id
+key enter
+type tea
+key enter
+wait 400
 theme page
 key ctrl+back
 shot search-page.png

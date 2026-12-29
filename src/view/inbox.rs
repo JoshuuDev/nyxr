@@ -280,6 +280,7 @@ impl App {
             }
         }
         cv.clip = old;
+        self.bar_beside(cv, Pane::Page, view, all, scroll);
         scroll
     }
 

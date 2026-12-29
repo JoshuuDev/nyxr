@@ -30,6 +30,9 @@ pub enum Ev {
     Gift(String, crate::gift::Reply),
     Film,
     PictureCopied(Vec<u8>),
+    /// Who was looked up by ID, and who was found.
+    /// Accounts that don't exist, and those that were found.
+    Strangers(Vec<Id>, Vec<User>),
     FileText(Id, Id, Option<crate::snippet::Preview>),
     LargeFile(String, crate::upload::Source),
     ReportFlow(Instant, Result<Value, String>),
@@ -640,6 +643,23 @@ impl Http {
 
     pub fn media_bytes(&self, url: &str) -> Res<Vec<u8>> {
         self.media_within(url, 24 << 20)
+    }
+
+    /// The address through which Fluxer passes on a file. Without one the file may be
+    /// Fluxer's own, but any other site must not learn who looks at it.
+    pub fn passed(&self, proxy: &str, url: &str) -> String {
+        if !proxy.is_empty() {
+            return proxy.into();
+        }
+        let url = url.split('#').next().unwrap_or_default();
+        let own = |root: &str| {
+            !root.is_empty() && url.strip_prefix(root.trim_end_matches('/')).is_some_and(|s| s.starts_with('/'))
+        };
+        if own(&self.media) || own(&self.cdn) {
+            url.into()
+        } else {
+            String::new()
+        }
     }
 
     pub fn media_within(&self, url: &str, most: u64) -> Res<Vec<u8>> {

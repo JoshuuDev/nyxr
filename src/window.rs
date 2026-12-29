@@ -567,6 +567,13 @@ impl ApplicationHandler<Ev> for Win {
                     a.stop_wheel();
                     a.wheel(dy);
                 }
+                let dx = match delta {
+                    MouseScrollDelta::LineDelta(x, _) => x * 60.0 * a.scale,
+                    MouseScrollDelta::PixelDelta(p) => p.x as f32,
+                };
+                if dx != 0.0 {
+                    a.sideways(dx);
+                }
             }
             #[cfg(any(windows, target_os = "macos"))]
             WindowEvent::Ime(event) => a.compose_input(event),

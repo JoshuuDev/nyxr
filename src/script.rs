@@ -24,7 +24,7 @@
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
-use crate::app::{App, Config, KeyIn, Screen, K};
+use crate::app::{App, Config, KeyIn, Popup, Screen, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
 use crate::icons::Caption;
@@ -135,6 +135,39 @@ pub fn run(path: &str) {
                 paint(&mut a, &mut buf);
                 a.pointer(r.x + r.w * part / 100, r.y + r.h / 2);
                 a.pull();
+            }
+            "bar" => {
+                // Drags a scroll bar by so many pixels.
+                let (what, by) = arg.rsplit_once(' ').expect("bar PANE PIXELS");
+                let by: i32 = by.parse().expect("a distance");
+                let bar = |a: &App| a.hits.iter().rev().find(|h| named(&h.act, &format!("Bar({what}"))).map(|h| h.r);
+                let Some(r) = appear(&mut a, &rx, &mut buf, bar) else {
+                    eprintln!("no scroll bar for {what}");
+                    std::process::exit(1);
+                };
+                let (x, y) = middle(&r);
+                a.pointer(x, y);
+                a.down();
+                paint(&mut a, &mut buf);
+                a.pointer(x + if r.w > r.h { by } else { 0 }, y + if r.w > r.h { 0 } else { by });
+                a.pull();
+                paint(&mut a, &mut buf);
+                a.up();
+            }
+            "scrolls" => {
+                let people = a.people.as_ref().map_or(0.0, |p| p.scroll);
+                let (rail, side, chat) = (a.rail_scroll, a.side_scroll, a.log().scroll);
+                println!("log scrolls {arg}: servers {rail} channels {side} people {people} chat {chat}");
+            }
+            "popup" => {
+                let name = match &a.popup {
+                    None => "none".into(),
+                    Some(Popup::Picker { tab, .. }) => format!("{tab:?}"),
+                    Some(Popup::File(_)) => "a file".into(),
+                    Some(Popup::Languages(_)) => "languages".into(),
+                    Some(_) => "another".into(),
+                };
+                println!("log popup {arg}: {name}, recording {}", a.recorder.is_some());
             }
             "target" => {
                 let target = a.keyboard_hit().map(|h| (&h.act, &h.alt));
@@ -507,6 +540,10 @@ pub fn run(path: &str) {
                 let files = a.files.len();
                 let (reply, edit) = (a.reply.is_some(), a.editing.is_some());
                 println!("log composer {arg}: {:?} reply {reply} edit {edit} files {files}", a.ed_string());
+            }
+            "named" => {
+                let id = arg.parse().expect("an ID");
+                println!("log named {arg}: {}", a.d.mention(&crate::text::Span::User(id), a.guild_of(a.chan)).0);
             }
             "speed" => {
                 let t = Instant::now();

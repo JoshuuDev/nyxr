@@ -1589,6 +1589,7 @@ impl App {
             self.row_view(cv, area, view, row, l, fit, ink, rad);
         }
         cv.clip = inner;
+        self.bar_beside(cv, crate::bars::Pane::Page, view, total, scroll);
         if !strip.empty() {
             self.head_view(cv, &title, strip.x, strip.right(), strip.y + strip.h / 2);
         }

@@ -3,6 +3,7 @@
 //! are cached while they are near the screen.
 
 use crate::app::*;
+use crate::bars::Pane;
 use crate::calls::{Row, Seat};
 use crate::canvas::{with_alpha, Canvas, Color, Rect};
 use crate::express;
@@ -18,7 +19,7 @@ use crate::net::At;
 use crate::system::{self, Tap};
 use crate::text::{self, Kind, Look, Run, Span, TextBlock};
 use crate::theme::{Rule, Theme};
-use cosmic_text::{Buffer, Cursor, Edit, Editor, Metrics};
+use cosmic_text::{Cursor, Edit, Editor};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -93,6 +94,11 @@ pub(crate) enum Pk {
     Star(Box<Keep>),
     Audio(Box<crate::audio::Clip>),
     LoadText(Id, String),
+    /// Lines of a text file that scroll by themselves: their colour, the file, and whether
+    /// there are more of them above or below.
+    Pane(TextBlock, Color, Id, bool),
+    /// A button without a border until the pointer is there, and what it says of itself.
+    Press(Sign, Caption),
     /// The card for an invite code, drawn from what is known by then.
     Invite(String),
     Gift(String),
@@ -183,7 +189,7 @@ impl Cache {
     }
 
     /// The same, only for where it is listed as something that was found.
-    fn forget_card(&mut self, id: Id) {
+    pub(crate) fn forget_card(&mut self, id: Id) {
         self.cards.retain(|k, _| k.0 != id);
         self.tall.retain(|k, _| k.0 != id);
     }
@@ -543,6 +549,8 @@ impl App {
         self.haul.spots.clear();
         self.watch_covers();
         self.glows.get_mut().clear();
+        self.bars.clear();
+        self.panes.clear();
         self.texts.clear();
         self.dots.clear();
         self.minute = None;
@@ -1090,6 +1098,7 @@ impl App {
         }
         self.lay.rail_edges.draw(self, cv, list, true);
         cv.clip = old;
+        self.bar_beside(cv, Pane::Servers, list, total, self.rail_scroll);
         let b = self.px(30.0);
         let mut r = Rect::new(area.x + self.px(6.0), area.bottom() - foot + gap / 2, area.w - self.px(13.0), b);
         if short {
@@ -1562,6 +1571,7 @@ impl App {
         }
         self.lay.side_edges.draw(self, cv, list, false);
         cv.clip = old;
+        self.bar_beside(cv, Pane::Channels, list, total, self.side_scroll);
         // Who is signed in.
         let me = self.d.me.clone();
         if flux {
@@ -2110,12 +2120,11 @@ impl App {
         let typing = !self.search.as_ref().is_some_and(|s| s.focus)
             && !self.forum.as_ref().is_some_and(|f| f.id == self.chan && f.in_title);
         let caret = self.focused && self.popup.is_none() && typing && !self.mod_held();
-        let ed = std::mem::replace(&mut self.ed, Editor::new(Buffer::new_empty(Metrics::new(14.0, 20.0))));
-        self.draw_editor(cv, &ed, (ex, vis.y - off), caret);
-        self.ed = ed;
+        self.draft_view(cv, (ex, vis.y - off), caret);
         cv.clip = old;
         // All of the box takes a click, not only the lines in it.
         self.on(Rect::new(ex - inner / 2, y, ew + inner / 2, box_h), Act::Editor(0, 0));
+        self.chip_hits((ex, vis.y - off), vis);
 
         let guild = self.guild_of(self.chan);
         let who = self.typing.iter().filter(|t| t.0 == self.chan && self.d.users.contains_key(&t.1));
@@ -2169,6 +2178,18 @@ impl App {
 
     /// Text being written, with its selection and cursor.
     pub fn draw_editor(&mut self, cv: &mut Canvas, ed: &Editor<'static>, at: (i32, i32), caret: bool) {
+        self.draw_part(cv, ed, at, caret, &|_| true);
+    }
+
+    /// The same, but only the letters whose tag `show` lets through.
+    pub(crate) fn draw_part(
+        &mut self,
+        cv: &mut Canvas,
+        ed: &Editor<'static>,
+        at: (i32, i32),
+        caret: bool,
+        show: &dyn Fn(usize) -> bool,
+    ) {
         let c = self.theme.colors.clone();
         let lh = ed.with_buffer(|b| b.metrics().line_height as i32);
         if let Some((a, b)) = ed.selection_bounds() {
@@ -2182,7 +2203,7 @@ impl App {
             });
         }
         let fonts = &mut self.fonts;
-        ed.with_buffer(|b| fonts.draw(cv, b, at.0, at.1, c.bright, &|_| true));
+        ed.with_buffer(|b| fonts.draw(cv, b, at.0, at.1, c.bright, show));
         if caret {
             let (cx, cy) = ed.cursor_position().unwrap_or((0, 0));
             let cursor = Rect::new(at.0 + cx, at.1 + cy, self.px(2.0), lh);
@@ -2196,7 +2217,10 @@ impl App {
 
     fn complete_view(&mut self, cv: &mut Canvas, area: Rect, bottom: i32) {
         let Some(comp) = &self.comp else { return };
-        let items: Vec<_> = comp.items.iter().map(|i| (i.0.clone(), i.2.clone())).collect();
+        if comp.mentions {
+            return self.names_view(cv, area, bottom);
+        }
+        let items = comp.items.clone();
         let sel = comp.sel;
         let stickers = comp.stickers;
         let t = self.theme.clone();
@@ -2206,24 +2230,21 @@ impl App {
         let w = self.px(320.0).min(area.w - 2 * self.px(EDGE));
         let r = Rect::new(area.x + self.px(EDGE), bottom - h, w, h);
         self.panel(cv, r);
-        for (i, (s, e)) in items.into_iter().enumerate() {
-            let id = e.as_ref().map(|e| e.id);
+        for (i, item) in items.into_iter().enumerate() {
+            let (s, e) = (item.label, item.emoji);
             let row = Rect::new(r.x + self.px(4.0), r.y + self.px(4.0) + i as i32 * rh, r.w - self.px(8.0), rh);
             let on = i == sel;
             if on || self.hot(&row) {
                 cv.rrect(row, self.px(t.shape.radius as f32), if on { c.selected } else { c.hover });
             }
             let mut x = row.x + self.px(8.0);
-            if let Some(e) = e.filter(|e| !e.name.is_empty()) {
+            if let Some(e) = e {
                 let s = self.px(20.0);
                 let req = if stickers { self.sticker_req(&e, s) } else { self.emoji_req(&e, s) };
                 self.pic(cv, Rect::new(x, row.y + (rh - s) / 2, s, s), &req, 0);
                 x += s + self.px(8.0);
             }
-            // A role is written in its colour, which tells it from a person.
-            let guild = self.d.guild(self.guild_of(self.chan));
-            let role = id.and_then(|id| guild?.roles.get(&id)).filter(|r| r.color != 0);
-            let col = if on { c.selected_text } else { role.map_or(c.text, |r| 0xff00_0000 | r.color) };
+            let col = if on { c.selected_text } else { c.text };
             self.txt(cv, &s, x, row.y + rh / 2, row.right() - x, Face::Ui, col);
             self.on(row, Act::Complete(i));
         }
@@ -2450,6 +2471,7 @@ impl App {
             self.button(cv, r, "Jump to latest", Act::Bottom, false);
         }
         self.chat_fade(cv, area);
+        self.chat_bar(cv, &log, area, foot + 2 * pad);
         // Repaint the banner too when a scroll reaches the first unread post.
         self.area_msgs = area;
         cv.clip = old;
@@ -2458,6 +2480,18 @@ impl App {
             self.load(At::Before(oldest));
         } else if fresh && newest != 0 {
             self.load(At::After(newest));
+        }
+    }
+
+    /// How far up the loaded history goes. What hasn't been on screen yet counts as if
+    /// it were as high as the rest.
+    fn chat_bar(&mut self, cv: &mut Canvas, log: &Log, area: Rect, around: i32) {
+        let known = log.msgs.iter().filter_map(|m| self.lay.heights.get(&m.id).map(|h| h.1));
+        let (n, sum) = known.fold((0, 0), |(n, sum), h| (n + 1, sum + h));
+        if n > 0 {
+            let total = (i64::from(sum) * log.msgs.len() as i64 / n) as i32 + around;
+            let above = ((total - area.h) as f32 - log.scroll).max(0.0);
+            self.bar_beside(cv, Pane::Chat, area, total, above);
         }
     }
 
@@ -2660,6 +2694,16 @@ impl App {
         self.listed.clone().or((msg != 0).then_some(Act::MsgMenu(msg)))
     }
 
+    /// Until when a file can be had, in a line below it.
+    fn expiry(&mut self, out: &mut Vec<Part>, a: &Attachment, x: i32, y: i32, w: i32) -> i32 {
+        let Some(at) = iso_secs(&a.expires_at) else { return y };
+        let r = Rect::new(x, y + self.px(3.0), w, self.px(18.0));
+        let words = if at > crate::now() { "Expires on" } else { "Expired on" };
+        let k = Pk::Label(format!("{words} {}", crate::date(at)), Face::Small, self.theme.colors.muted);
+        out.push(Part { r, k, act: None });
+        r.bottom()
+    }
+
     /// Draws laid out parts at an offset. `msg` is 0 outside of messages.
     fn parts_view(&mut self, cv: &mut Canvas, parts: &[Part], at: (i32, i32), area: Rect, msg: Id, guild: Id) {
         let c = self.theme.colors.clone();
@@ -2760,6 +2804,35 @@ impl App {
                     }
                     self.block_view(cv, b, *col, pr, (msg, guild), area, &sel)
                 }
+                Pk::Pane(b, col, file, tall) => {
+                    let most = ((b.w - pr.w).max(0), if *tall { b.h - pr.h } else { 0 });
+                    let (dx, dy) = self.file_text.hold(msg, *file, most);
+                    let seen = pr.intersect(&area);
+                    if most != (0, 0) {
+                        self.panes.push((seen, msg, *file, most));
+                    }
+                    let mut sel = Vec::new();
+                    if text {
+                        self.texts.push((pr, msg, n));
+                        sel = self.selected_boxes(b, msg, n);
+                    }
+                    let old = cv.push_clip(pr);
+                    let whole = Rect::new(pr.x - dx, pr.y - dy, b.w, b.h);
+                    self.block_view(cv, b, *col, whole, (msg, guild), seen, &sel);
+                    cv.clip = old;
+                    self.pane_bars(cv, b, pr, (msg, *file), *tall);
+                }
+                Pk::Press(sign, caption) => {
+                    let seen = pr.intersect(&area);
+                    let hot = self.hot(&seen) && (msg == 0 || self.popup.is_none());
+                    if hot {
+                        cv.rrect(pr, self.px(self.theme.shape.radius as f32), c.hover);
+                    }
+                    let had = self.signs.len();
+                    self.sign(cv, *sign, pr, Face::Small, if hot { c.bright } else { c.muted });
+                    self.signs.truncate(had);
+                    self.signs.push((seen, *caption));
+                }
                 Pk::Mark(b, col) => {
                     let own = self.hits.len();
                     self.block_view(cv, b, *col, pr, (msg, guild), area, &[]);
@@ -2774,7 +2847,7 @@ impl App {
                         cv.rrect(pr, *rad, c.hover);
                     }
                 }
-                Pk::Button(s, _) if matches!(p.act, Some(Act::ShowMore(_) | Act::ExpandText(..))) => {
+                Pk::Button(s, _) if matches!(p.act, Some(Act::ShowMore(_))) => {
                     let hot = self.hot(&pr.intersect(&area));
                     self.txt(cv, s, pr.x, pr.y + pr.h / 2, pr.w, Face::Ui, if hot { c.bright } else { c.accent });
                 }
@@ -2928,6 +3001,11 @@ impl App {
                     self.txt(cv, "?", pr.x, pr.y + s / 2, s, Face::Ui, c.muted);
                 }
             }
+        }
+        if b.spans.iter().any(|s| matches!(s.visible(shown), Span::Emoji(_))) {
+            // A line through the words goes over the pictures among them as well.
+            let kept = |meta: usize| shown || meta == 0 || b.spans[meta - 1].visible(shown) != &Span::Spoiler;
+            text::strikes(cv, &b.buf, r.x, r.y, col, &kept);
         }
     }
 
@@ -3433,6 +3511,8 @@ impl App {
                     Some((chan, msg)) => Keep::file(chan, msg, a.id, &a.media.url),
                     None => Keep::url(&a.media.url),
                 });
+            } else if let Some(end) = self.text_card(out, a, msg, Rect::new(x, y + self.px(2.0), w, 0)) {
+                y = self.expiry(out, a, x, end, w) + self.px(6.0);
             } else {
                 let act = if k.starts_with("audio/") {
                     Act::Play(a.media.url.clone())
@@ -3446,7 +3526,7 @@ impl App {
                 out.push(Part { r: ir, k: Pk::Label(a.filename.clone(), Face::Ui, c.link), act: None });
                 let sr = Rect::new(ir.x, r.y + self.px(21.0), ir.w, self.px(18.0));
                 out.push(Part { r: sr, k: Pk::Label(bytes(a.size), Face::Small, c.muted), act: None });
-                y = self.file_preview(out, a, msg, r) + self.px(6.0);
+                y = self.expiry(out, a, x, r.bottom(), w) + self.px(6.0);
             }
             if !a.description.is_empty() {
                 let h = self.px(20.0);
@@ -4015,8 +4095,16 @@ impl App {
 
     fn text_part(&self, msg: Id, part: usize) -> Option<&TextBlock> {
         match &self.lay.lays.get(&msg)?.1.parts.get(part)?.k {
-            Pk::Text(b, _) | Pk::Cell(b, ..) => Some(b),
+            Pk::Text(b, _) | Pk::Cell(b, ..) | Pk::Pane(b, ..) => Some(b),
             _ => None,
+        }
+    }
+
+    /// How far a piece of text is scrolled inside its place.
+    fn slid(&self, msg: Id, part: usize) -> (i32, i32) {
+        match self.lay.lays.get(&msg).and_then(|l| l.1.parts.get(part)).map(|p| &p.k) {
+            Some(Pk::Pane(_, _, file, _)) => self.file_text.at(msg, *file),
+            _ => (0, 0),
         }
     }
 
@@ -4026,6 +4114,7 @@ impl App {
         let away = |r: &Rect| (gap(r.y, r.bottom(), y), gap(r.x, r.right(), x));
         let &(r, msg, part) = self.texts.iter().min_by_key(|(r, ..)| away(r))?;
         let b = self.text_part(msg, part)?;
+        let (dx, dy) = self.slid(msg, part);
         let y = if y < r.y {
             return Some(Spot { msg, part, cur: Cursor::new(0, 0) });
         } else if y >= r.bottom() {
@@ -4033,7 +4122,7 @@ impl App {
         } else {
             y - r.y
         };
-        Some(Spot { msg, part, cur: b.buf.hit((x - r.x) as f32, y as f32)? })
+        Some(Spot { msg, part, cur: b.buf.hit((x - r.x + dx) as f32, (y + dy) as f32)? })
     }
 
     /// Where a piece of message text is on screen, for scripts.
@@ -4056,8 +4145,10 @@ impl App {
                 .buf
                 .layout_runs()
                 .find_map(|r| Some((r.line_top, r.line_height, text::marked(&r, from, to).first().copied()?)))?;
-            let r = Rect::new(at.x + x as i32, at.y + top as i32, w.ceil() as i32, h as i32);
-            Some(r.intersect(&at)).filter(|r| r.y >= self.area_msgs.y && r.bottom() <= self.area_msgs.bottom())
+            let (dx, dy) = self.slid(m, p);
+            let r = Rect::new(at.x - dx + x as i32, at.y - dy + top as i32, w.ceil() as i32, h as i32);
+            Some(r.intersect(&at))
+                .filter(|r| !r.empty() && r.y >= self.area_msgs.y && r.bottom() <= self.area_msgs.bottom())
         })
     }
 
@@ -4135,7 +4226,7 @@ impl App {
             for (n, p) in l.1.parts.iter().enumerate() {
                 let (b, sep) = match &p.k {
                     Pk::Cell(b, _, true) => (b, '\t'),
-                    Pk::Text(b, _) | Pk::Cell(b, _, false) => (b, '\n'),
+                    Pk::Text(b, _) | Pk::Cell(b, _, false) | Pk::Pane(b, ..) => (b, '\n'),
                     _ => continue,
                 };
                 if let Some((from, to)) = self.selected_in(b, m.id, n) {
@@ -4333,6 +4424,7 @@ impl App {
                 }
             }
         }
+        self.bar_beside(cv, Pane::People, area, total as i32 * rh + top + pad, scroll as f32);
     }
 
     fn search_view(&mut self, cv: &mut Canvas, area: Rect) {
@@ -4376,7 +4468,7 @@ impl App {
         if !s.hits.is_empty() {
             let style = self.found_style(false);
             let hs = self.cards(&s.hits, view.w - 2 * pad, style);
-            self.hits_view(cv, &mut s, view, &hs, style);
+            self.hits_view(cv, &mut s, view, &hs, style, Pane::Found);
         }
         self.search = Some(s);
         Rect { h: top - f.y, ..f }
@@ -4408,7 +4500,7 @@ impl App {
             };
             self.txt(cv, note, x, view.y + self.px(12.0), tw, Face::Small, col);
         } else {
-            self.hits_view(cv, s, view, &hs, style);
+            self.hits_view(cv, s, view, &hs, style, Pane::Page);
         }
     }
 
@@ -4422,7 +4514,15 @@ impl App {
     }
 
     /// Draws a list of messages below how many there are. `hs` is what `cards` gave.
-    fn hits_view(&mut self, cv: &mut Canvas, s: &mut Search, view: Rect, hs: &[(i32, i32)], style: found::Style) {
+    fn hits_view(
+        &mut self,
+        cv: &mut Canvas,
+        s: &mut Search,
+        view: Rect,
+        hs: &[(i32, i32)],
+        style: found::Style,
+        pane: Pane,
+    ) {
         let c = self.theme.colors.clone();
         let (pad, line) = (self.px(12.0), self.px(30.0));
         let (x, w) = (view.x + pad, view.w - 2 * pad);
@@ -4452,6 +4552,7 @@ impl App {
             }
         }
         cv.clip = old;
+        self.bar_beside(cv, pane, view, all, s.scroll);
     }
 
     fn popup_view(&mut self, cv: &mut Canvas) {
@@ -4462,11 +4563,15 @@ impl App {
             self.under = Some(Box::new(self.draw_popup(cv, *u)));
             self.line = line;
         }
-        // Everything below stops reacting while a popup is open.
-        self.hits.clear();
-        self.signs.clear();
+        // Everything below stops reacting while a popup is open, but the buttons in the
+        // message box lead from one of their menus straight to the next.
+        let picker = matches!(p, Popup::Picker { react: None, .. });
+        let beside = |a: &Act| picker && matches!(a, Act::Picker(_, None) | Act::Record(crate::audio::Record::Start));
+        let kept: Vec<Hit> = self.hits.drain(..).filter(|h| beside(&h.act)).collect();
+        self.signs.retain(|s| kept.iter().any(|h| h.r == s.0));
         let (w, h) = self.size;
         self.on(Rect::new(0, 0, w, h), Act::Close);
+        self.hits.extend(kept);
         self.popup_uncover();
         self.popup = Some(self.draw_popup(cv, p));
         self.popup_fade(cv);
@@ -4490,6 +4595,8 @@ impl App {
             Popup::Verify(f) => self.verify_view(cv, f),
             Popup::Zone(p) => self.zone_view(cv, p),
             Popup::Fonts(p) => self.font_list(cv, p),
+            Popup::File(w) => self.whole_view(cv, w),
+            Popup::Languages(l) => self.languages_view(cv, l),
             Popup::Note(f) => self.note_view(cv, f),
             Popup::Way(w) => self.way_view(cv, w),
             Popup::Picker { tab, q, react, scroll } => *scroll = self.picker_view(cv, *tab, q, *react, *scroll),
@@ -5379,10 +5486,10 @@ impl App {
                 let (act, alt) = (Act::Fav(Box::new(f.clone())), Act::AskUnFav(f.id));
                 let (url, w, h) = match gif_preview(&f.media) {
                     Some(m) => (m.proxy_src.clone(), m.width, m.height),
-                    None => (f.proxy_url.clone(), f.width, f.height),
+                    None => (self.net.http.passed(&f.proxy_url, &f.url), f.width, f.height),
                 };
                 let gif = f.kind == "gif" || f.is_gifv;
-                let film = gif && url == f.proxy_url && f.content_type.starts_with("video/") && crate::web(&url);
+                let film = gif && f.media.is_empty() && f.content_type.starts_with("video/") && crate::web(&url);
                 // Older favourites don't say whether a picture moves.
                 let anim = gif || f.content_type.starts_with("image/");
                 cells.push(Cell { url, w, h, anim, film, name: f.name.clone(), act, alt });

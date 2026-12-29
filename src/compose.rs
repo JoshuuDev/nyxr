@@ -2,11 +2,13 @@
 //! files, also over a restart (Fluxer keeps the text so). A message that did not
 //! go out stays under the others until it is sent again or removed.
 
+mod chips;
 mod emoji;
 mod history;
 mod length;
 mod lines;
 mod silent;
+pub use chips::{Chip, Means};
 pub use history::History;
 pub use silent::{silent_content, SUPPRESS_NOTIFICATIONS};
 
@@ -28,8 +30,8 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub struct Draft {
     pub text: String,
-    /// Mentions picked from the list: the visible "@name" and who it means.
-    pub picked: Vec<(String, Id)>,
+    /// Its mentions and emoji.
+    pub picked: Vec<Chip>,
     pub reply: Option<Reply>,
     pub editing: Option<Id>,
     pub files: Vec<Waiting>,
@@ -40,7 +42,7 @@ pub struct Draft {
 #[derive(Default, Clone)]
 pub struct Aside {
     pub text: String,
-    pub picked: Vec<(String, Id)>,
+    pub picked: Vec<Chip>,
     pub reply: Option<Reply>,
 }
 
@@ -54,7 +56,7 @@ impl Draft {
     }
 
     /// The part that is not sent yet, whether or not an edit is in the way.
-    fn unsent(&self) -> (&str, &[(String, Id)], Option<Reply>) {
+    fn unsent(&self) -> (&str, &[Chip], Option<Reply>) {
         match (&self.aside, self.editing) {
             (Some(a), Some(_)) => (&a.text, &a.picked, a.reply),
             (_, Some(_)) => ("", &[], None),
@@ -73,8 +75,11 @@ struct Saved {
 #[derive(Serialize, Deserialize)]
 struct SavedDraft {
     text: String,
+    /// Names and IDs, as versions without the places of chips read them.
     #[serde(default)]
     picked: Vec<(String, Id)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chips: Vec<Chip>,
     #[serde(default)]
     reply: Option<Reply>,
 }
@@ -97,7 +102,7 @@ pub struct Pending {
     pub channel: Id,
     /// As it was typed.
     pub text: String,
-    pub picked: Vec<(String, Id)>,
+    pub picked: Vec<Chip>,
     pub reply: Option<Reply>,
     /// The message this changes, when it is an edit.
     pub edit: Option<Id>,
@@ -159,7 +164,7 @@ impl App {
     }
 
     /// Starts changing an old message, keeping the new one being written.
-    pub fn begin_edit(&mut self, id: Id, text: &str, picked: Vec<(String, Id)>) {
+    pub fn begin_edit(&mut self, id: Id, text: &str, picked: Vec<Chip>) {
         if self.editing.is_none() {
             let (t, p) = (self.ed_string(), std::mem::take(&mut self.picked));
             self.aside = Some(Aside { text: t, picked: p, reply: self.reply });
@@ -189,7 +194,8 @@ impl App {
             return;
         }
         for (chan, s) in saved.drafts {
-            let d = Draft { text: s.text, picked: s.picked, reply: s.reply, ..Default::default() };
+            let picked = if s.chips.is_empty() { self.chips_of(&s.text, chan, &s.picked) } else { s.chips };
+            let d = Draft { text: s.text, picked, reply: s.reply, ..Default::default() };
             self.drafts.entry(chan).or_insert(d);
         }
     }
@@ -199,10 +205,15 @@ impl App {
         if !self.drafts_read {
             return true;
         }
-        let keep = |text: &str, picked: &[(String, Id)], reply: Option<Reply>| {
+        let keep = |text: &str, picked: &[Chip], reply: Option<Reply>| {
+            let named = |c: &Chip| match c.means {
+                Means::User(id) | Means::Role(id) | Means::Channel(id) => Some((c.text.clone(), id)),
+                _ => None,
+            };
             (!text.trim().is_empty() || reply.is_some()).then(|| SavedDraft {
                 text: text.into(),
-                picked: picked.to_vec(),
+                picked: picked.iter().filter_map(named).collect(),
+                chips: picked.to_vec(),
                 reply,
             })
         };
@@ -431,10 +442,18 @@ impl App {
         let now = self.ed_string();
         let text = match (p.text.is_empty(), now.trim().is_empty()) {
             (true, _) => now,
-            (_, true) => p.text,
-            _ => format!("{}\n{now}", p.text),
+            (_, true) => {
+                self.picked = p.picked;
+                p.text
+            }
+            _ => {
+                let below = p.text.len() + 1;
+                let mut picked = p.picked;
+                picked.extend(self.picked.drain(..).map(|c| Chip { at: c.at + below, ..c }));
+                self.picked = picked;
+                format!("{}\n{now}", p.text)
+            }
         };
-        self.picked.extend(p.picked);
         self.set_editor(&text);
         self.reply = p.reply.or(self.reply);
         let after = std::mem::take(&mut self.files);

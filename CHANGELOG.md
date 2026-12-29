@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+**Mentions, emoji and search**
+
+- Typing @ lists people with their picture, nickname and full username. The people who wrote
+  last in the channel come first.
+- A mention or an emoji in the message box looks as it will in the chat, also when you type a
+  username or `<@ID>` by hand. Click one for the profile. Backspace turns it into the text
+  that was there before.
+- "from:", "mentions:" and "in:" take IDs, and so does Ctrl+K. The people offered have their
+  picture and full username. "in:" begins with this channel and the ones you opened last.
+- People a bot mentions no longer show as "@unknown user" while nyxr doesn't know them yet.
+
+**Closer to Fluxer**
+
+- Text files in messages have a card with a preview that scrolls by itself. Its buttons open
+  the whole file, copy it or change the language it is coloured as. Files that expire say when.
+- Thin scroll bars for servers, channels, members, messages, search results and threads. Drag
+  one to go further at once.
+- Crossed out text has one thin line through words, mentions and emoji. Plain words between
+  two crossed out ones are no longer crossed out as well.
+- The buttons in the message box lead straight from one menu to the next.
+- Favourite films saved from a link show a preview.
+
 ## 0.8.1
 
 - nyxr starts from the menu of desktops that don't look for programs in `~/.local/bin`,

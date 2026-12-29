@@ -101,6 +101,13 @@ pub enum Sign {
     Delete,
     Reply,
     CopyCode,
+    CopyText,
+    /// Opens and closes the card of a text file.
+    Unfold,
+    Fold,
+    Language,
+    Whole,
+    Tick,
     More,
     Bold,
     Italic,
@@ -259,6 +266,16 @@ const OUTWARD: &[S] = &[
     Line(&[(9.5, 20.0), (4.0, 20.0), (4.0, 14.5)]),
     Line(&[(14.5, 20.0), (20.0, 20.0), (20.0, 14.5)]),
 ];
+const COPY: &[S] = &[
+    Line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]),
+    Line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]),
+];
+const ANGLES: &[S] = &[
+    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
+    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
+    Line(&[(14., 4.5), (10., 19.5)]),
+];
+const TICK: &[S] = &[Line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)])];
 const INWARD: &[S] = &[
     Line(&[(9.5, 4.0), (9.5, 9.5), (4.0, 9.5)]),
     Line(&[(14.5, 4.0), (14.5, 9.5), (20.0, 9.5)]),
@@ -650,15 +667,13 @@ impl Sign {
             Sign::React => (":)", "React", None, SMILE),
             Sign::Delete => ("delete", "Delete without asking", None, BIN),
             Sign::Reply => ("reply", "Reply", None, REPLY),
-            Sign::CopyCode => (
-                "copy",
-                "Copy code",
-                None,
-                &[
-                    Line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]),
-                    Line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]),
-                ],
-            ),
+            Sign::CopyCode => ("copy", "Copy code", None, COPY),
+            Sign::CopyText => ("copy", "Copy text", None, COPY),
+            Sign::Unfold => ("+", "Expand", None, &[Line(&[(5., 9.), (12., 16.), (19., 9.)])]),
+            Sign::Fold => ("-", "Collapse", None, &[Line(&[(5., 15.), (12., 8.), (19., 15.)])]),
+            Sign::Language => ("lang", "Change language", None, ANGLES),
+            Sign::Whole => ("whole", "View whole file", None, OUTWARD),
+            Sign::Tick => ("ok", "Chosen", None, TICK),
             Sign::More => ("more", "More", None, DOTS),
             Sign::Bold => ("B", "Bold", Some(Cmd::Bold), HEAVY_B),
             Sign::Italic => (
@@ -683,21 +698,12 @@ impl Sign {
                 ],
             ),
             Sign::Strike => ("S", "Strikethrough", Some(Cmd::Strike), STRUCK_S),
-            Sign::Code => (
-                "<>",
-                "Code",
-                Some(Cmd::Code),
-                &[
-                    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
-                    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
-                    Line(&[(14., 4.5), (10., 19.5)]),
-                ],
-            ),
+            Sign::Code => ("<>", "Code", Some(Cmd::Code), ANGLES),
             Sign::Spoiler => ("||", "Spoiler", Some(Cmd::Spoiler), NO_EYE),
             Sign::InboxUnread => ("unread", "Unread", None, BELL),
             Sign::InboxSaved => ("saved", "Bookmarks", None, Glyph::Bookmark.strokes()),
             Sign::InboxMentions => ("mentions", "Mentions", None, AT),
-            Sign::InboxRead => ("read", "Mark as read", None, &[Line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)])]),
+            Sign::InboxRead => ("read", "Mark as read", None, TICK),
             Sign::InboxCollapse => ("hide", "Hide its messages", None, &[Line(&[(5.5, 9.), (12., 15.5), (18.5, 9.)])]),
             Sign::InboxExpand => ("show", "Show its messages", None, Glyph::Right.strokes()),
             Sign::Menu(g) => ("", "", None, g.strokes()),
@@ -760,6 +766,8 @@ pub enum Caption {
     Time(i64),
     /// A changed message, and when that was last.
     Edited(i64),
+    /// A text file that is open or not, and how many lines it has.
+    Fold(bool, usize),
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -937,6 +945,9 @@ impl App {
         match s {
             Caption::Icon(s) => (s.row().1.into(), String::new()),
             Caption::Edited(at) => (format!("Last edited {}", exact(at)), crate::judge::away(at)),
+            Caption::Fold(open, n) => {
+                (format!("{} ({n} lines)", if open { "Collapse" } else { "Expand" }), String::new())
+            }
             Caption::Time(at) => (exact(at), crate::judge::away(at)),
         }
     }
@@ -988,7 +999,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 92] = [
+    const ALL: [Sign; 98] = [
         Sign::InboxUnread,
         Sign::InboxSaved,
         Sign::InboxMentions,
@@ -1080,6 +1091,12 @@ mod tests {
         Sign::Delete,
         Sign::Reply,
         Sign::CopyCode,
+        Sign::CopyText,
+        Sign::Unfold,
+        Sign::Fold,
+        Sign::Language,
+        Sign::Whole,
+        Sign::Tick,
         Sign::More,
     ];
 
