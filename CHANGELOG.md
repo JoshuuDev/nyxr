@@ -48,6 +48,7 @@
   white ones is installed.
 - What a server notifies of is in one menu, "Notifications".
 - The moderator panel can be made wider by dragging its edge.
+- Going to another server closes the search, the moderator panel and any open menu.
 - Clicking an action in the moderator panel shows its details, with buttons to who did it and
   whom it was about.
 

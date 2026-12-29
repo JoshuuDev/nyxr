@@ -2222,6 +2222,10 @@ impl App {
         self.save_drafts();
 
         let left = self.guild_of(old);
+        // After a lost connection nothing is open, and what was beside it stays.
+        if left != guild && old != 0 {
+            self.leave_panels();
+        }
         if left != guild {
             let mut subs = serde_json::Map::new();
             self.people = None;
@@ -2288,6 +2292,16 @@ impl App {
         self.lay.expanded.clear();
         self.want_ack();
         self.all();
+    }
+
+    /// What stands beside the conversation is about the server that is left.
+    fn leave_panels(&mut self) {
+        if self.search.take().is_some() {
+            self.lay.forget_found();
+        }
+        if self.cfg.mod_view {
+            self.mod_close();
+        }
     }
 
     /// What to hear of the open server.
@@ -4179,6 +4193,9 @@ impl App {
                     if let Some(c) = been.or_else(first) {
                         self.open(c);
                         self.place = p;
+                    } else {
+                        // Nothing can be opened there, but this server was left as well.
+                        self.leave_panels();
                     }
                 }
             }

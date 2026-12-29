@@ -3193,6 +3193,40 @@ fn words(d: &Desk) -> Vec<String> {
 }
 
 #[test]
+fn what_is_open_beside_the_chat_closes_with_its_server() {
+    use crate::modview::Do;
+    let mut d = desk();
+    own(&mut d, TEA);
+    own(&mut d, ROCKS);
+    let both = |d: &mut Desk| {
+        d.open(GENERAL, 990..1001);
+        if !d.a.cfg.mod_view {
+            d.a.act(Act::Mod(Do::Toggle));
+        }
+        d.a.search = Some(Search::default());
+        d.paint();
+    };
+    let there = |d: &Desk| (d.a.search.is_some(), d.a.cfg.mod_view);
+    both(&mut d);
+    d.a.open(RANDOM);
+    assert_eq!(there(&d), (true, true), "another channel of the same server closed them");
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    assert_eq!(there(&d), (true, true), "a new session closed them");
+    own(&mut d, TEA);
+    both(&mut d);
+    d.a.act(Act::Inbox(crate::inbox::Do::Open));
+    d.a.act(Act::View(Place::Guild(ROCKS)));
+    assert_eq!((d.a.chan, there(&d)), (QUARTZ, (false, false)));
+    assert!(d.a.popup.is_none() && d.a.under.is_none());
+    d.paint();
+    // Also where there is no channel to open.
+    d.a.d.channels.retain(|_, c| c.guild_id != ROCKS);
+    both(&mut d);
+    d.a.act(Act::View(Place::Guild(ROCKS)));
+    assert_eq!(there(&d), (false, false));
+}
+
+#[test]
 fn the_menu_of_a_person_is_about_the_server_they_were_seen_in() {
     let mut d = desk();
     own(&mut d, ROCKS);
