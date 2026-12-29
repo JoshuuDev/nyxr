@@ -1,6 +1,17 @@
 # Changelog
 
-## Not released
+## 0.8.0
+
+**Pop-out streams and moving GIFs**
+
+- Watch a shared screen or the camera grid in its own window. Move it to a second monitor
+  and press F or F11 for full screen while you keep chatting. Closing it brings the
+  picture back above the chat.
+- GIFs that are WebM or MP4 files play in the chat without sound, like other GIFs. Click
+  one to open it large. If it has sound, right-click it and pick "Play with sound". On a
+  Mac only MP4 files play.
+- Large animated WebP pictures and GIFs keep moving when you open them.
+- Animated WebP pictures and films among your favourite GIFs move too.
 
 **Closer to Fluxer**
 
@@ -109,17 +120,6 @@
 - Someone who is both muted and deafened is shown with both signs.
 - Unlocking a channel you locked brings back who could write there before, and keeps what
   else was changed in the meantime.
-
-## 0.7.3
-
-- Watch a shared screen or the camera grid in its own window. Move it to a second monitor
-  and press F or F11 for full screen while you keep chatting. Closing it brings the
-  picture back above the chat.
-- GIFs that are WebM or MP4 files play in the chat without sound, like other GIFs. Click
-  one to open it large. If it has sound, right-click it and pick "Play with sound". On a
-  Mac only MP4 files play.
-- Large animated WebP pictures and GIFs keep moving when you open them.
-- Animated WebP pictures and films among your favourite GIFs move too.
 
 ## 0.7.2
 
