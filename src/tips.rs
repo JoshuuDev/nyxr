@@ -83,7 +83,8 @@ impl App {
         let (message, emoji) = (t.msg, t.emoji.clone());
         let chan = self.shown(message).map_or(self.chan, |m| m.channel_id);
         let path = format!("/channels/{chan}/messages/{message}/reactions/{}?limit={NAMES}", code(&emoji));
-        self.net.side(move |h| Some(Ev::Reactors { message, emoji, users: h.get::<Vec<User>>(&path).ok() }));
+        self.net
+            .side(move |h| Some(Ev::Reactors { all: false, message, emoji, users: h.get::<Vec<User>>(&path).ok() }));
     }
 
     pub fn tip_known(&mut self, message: Id, emoji: Emoji, users: Option<Vec<User>>) {

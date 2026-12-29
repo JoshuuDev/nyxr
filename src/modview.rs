@@ -1453,7 +1453,7 @@ impl App {
             let (mid, off) = (r.y + h / 2, self.px(9.0));
             self.txt(cv, &self.veil(&text), x, mid - off, w, Face::Ui, c.text);
             self.txt(cv, &self.veil(&sub), x, mid + off, w, Face::Small, col);
-            self.hits.push(Hit { r: seen, act: act(Do::What(user, id)), alt: Some(Act::PersonMenu(user)) });
+            self.hits.push(Hit { r: seen, act: act(Do::What(user, id)), alt: Some(Act::PersonMenu(user, v.guild)) });
         }
         let (note, button) = foot;
         let r = Rect::new(view.x + pad, y, view.w - 2 * pad, self.px(26.0));
@@ -1580,7 +1580,7 @@ impl App {
         let col = self.d.guild(v.guild).and_then(|g| g.color_of(u)).map_or(c.bright, |r| t.readable(r));
         self.txt(cv, part, x, mid - off, w, Face::Small, c.muted);
         self.txt(cv, &self.mod_name(v, u), x, mid + off, w, Face::Name, col);
-        self.hits.push(Hit { r: seen, act: act(Do::Show(u, 0)), alt: Some(Act::PersonMenu(u)) });
+        self.hits.push(Hit { r: seen, act: act(Do::Show(u, 0)), alt: Some(Act::PersonMenu(u, v.guild)) });
     }
 
     /// Everything about one line of the list. Gives how high that is.
@@ -1747,7 +1747,7 @@ impl App {
             }
         }
         acts.push(("Profile".into(), c.text, Some(Act::FullProfile(u))));
-        acts.push(("More".into(), c.text, Some(Act::PersonMenu(u))));
+        acts.push(("More".into(), c.text, Some(Act::PersonMenu(u, g))));
         pen.y += self.px(6.0);
         self.pen_boxes(cv, &mut pen, acts);
 

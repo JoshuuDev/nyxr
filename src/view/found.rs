@@ -35,17 +35,6 @@ pub struct Style {
     pub inbox: bool,
 }
 
-impl Style {
-    /// The channel whose server names and colours are from.
-    fn home(&self, m: &Message, open: Id) -> Id {
-        if self.inbox {
-            m.channel_id
-        } else {
-            open
-        }
-    }
-}
-
 pub(super) struct Card {
     lay: Lay,
     /// Where it is cut off, if it is a long one.
@@ -151,7 +140,7 @@ impl App {
         };
         self.hits.push(Hit { r: seen, act: open, alt: Some(menu.clone()) });
         let body = Rect { h: card.cut.unwrap_or(r.h), ..r }.intersect(&view);
-        let guild = self.guild_of(style.home(m, self.chan));
+        let guild = self.home_of(m);
         let old = cv.push_clip(body);
         (self.listed, self.lively) = (Some(menu), hot);
         self.parts_view(cv, &card.lay.parts, (r.x, r.y), body, m.id, guild);
@@ -172,7 +161,7 @@ impl App {
     fn lay_card(&mut self, m: &Message, w: i32, style: Style) -> Card {
         let t = self.theme.clone();
         let c = &t.colors;
-        let guild = self.guild_of(style.home(m, self.chan));
+        let guild = self.home_of(m);
         let (x, gap) = (self.px(SIDE), self.px(GAP));
         let inner = w - 2 * x;
         let mut out = Vec::new();
@@ -271,6 +260,12 @@ impl App {
         }
     }
 
+    /// The server a listed message is from. A thread that was found may be unknown, but then
+    /// it is from the open server, where the search was.
+    fn home_of(&self, m: &Message) -> Id {
+        self.d.channels.get(&m.channel_id).map_or_else(|| self.guild_of(self.chan), |c| c.guild_id)
+    }
+
     fn found_menu(&mut self, id: Id) {
         let Some(m) = self.shown(id).cloned() else { return };
         let chan = m.channel_id;
@@ -285,7 +280,7 @@ impl App {
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());
         if m.webhook_id == 0 {
-            items.push(("User actions".into(), Act::PersonMenu(m.author.id)));
+            items.push(("User actions".into(), Act::PersonMenu(m.author.id, self.home_of(&m))));
         }
         if self.may_delete(&m) {
             let path = format!("/channels/{chan}/messages/{id}");

@@ -99,7 +99,8 @@ def check(log, output, conf):
     if events != expected:
         return [f"unexpected verification steps {events}"]
     data = output + json.dumps(log)
-    for f in conf.iterdir():
+    # Each account has a folder of its own.
+    for f in conf.rglob("*"):
         if f.is_file() and not f.name.startswith("session"):
             data += f.read_text(errors="ignore")
     private = ["mock-wrong-try", "mock-slow-down", "mock-lost-link", "mock-accepted", "fake-backup",

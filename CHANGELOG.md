@@ -12,11 +12,12 @@
   button.
 - Right-click menus have icons, and are in the order Fluxer has them. The menu of a message
   begins with your most used reactions, and has new entries to translate it, publish it in an
-  announcement channel and remove its reactions. "Translate" opens a website, which gets the
-  text only when you press it. The settings can hide it.
+  announcement channel and remove its reactions. "Open in Google Translate" opens that
+  website, which gets the text only when you press it. The settings can hide it.
 - A reaction has a menu of its own, and "View reactions" shows who used which.
 - Clicking an emoji or a sticker shows its name and which server it is from.
-- "Delete my messages" for channels, threads, forums, conversations and servers.
+- "Delete my messages" for channels, threads, forums, conversations and servers. It says what
+  it will delete, and Fluxer asks for your password or a code first.
 - Pointing at a server shows its name, how many people are there and online, and who is in
   voice or live.
 - Messages that mention you stand out in a colour of their own.
@@ -105,8 +106,8 @@
   there are behind the name. Click the number to list them. The device you use yourself
   stays on a row of its own.
 - Someone who is both muted and deafened is shown with both signs.
-- Unlocking a channel you locked brings back exactly what was allowed before, not only
-  what wasn't forbidden.
+- Unlocking a channel you locked brings back who could write there before, and keeps what
+  else was changed in the meantime.
 
 ## 0.7.3
 

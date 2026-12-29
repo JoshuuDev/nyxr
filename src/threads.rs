@@ -51,6 +51,8 @@ pub struct Threads {
 
 /// What the list shows of a post's first message.
 struct Post {
+    /// The account that wrote it, or 0.
+    author: Id,
     /// Set when no account wrote it.
     name: Option<String>,
     text: String,
@@ -260,6 +262,9 @@ impl App {
     }
 
     pub fn joined(&mut self, id: Id, m: Option<ThreadMember>) {
+        if m.is_none() {
+            self.shelf.forget_link(id);
+        }
         let Some(c) = self.d.channels.get_mut(&id) else { return };
         c.member = m;
         self.lay.forget(id);
@@ -988,6 +993,25 @@ impl App {
         self.all();
     }
 
+    /// Whether the list has something to show of a post's first message.
+    #[cfg(test)]
+    pub fn shows_post(&self, id: Id) -> bool {
+        let post = self.forum.as_ref().and_then(|f| f.posts.get(&id)?.as_ref());
+        post.is_some_and(|p| !self.d.blocked(p.author))
+    }
+
+    /// The first message of a post has the same ID. Without it there is nothing to show.
+    pub fn post_gone(&mut self, chan: Id, ids: &[Id]) {
+        if ids.contains(&chan) {
+            for f in self.forum.iter_mut().chain(&mut self.forums) {
+                if let Some(p) = f.posts.get_mut(&chan) {
+                    *p = None;
+                }
+                f.again.remove(&chan);
+            }
+        }
+    }
+
     pub fn took_posts(&mut self, v: Vec<Message>) {
         for m in v {
             self.learn(&m);
@@ -1023,7 +1047,8 @@ impl App {
             let name = (m.webhook_id != 0).then(|| m.author.display().to_string());
             let reactions = m.reactions.iter().map(|r| r.count).sum();
             if let Some(f) = &mut self.forum {
-                f.posts.insert(m.channel_id, Some(Post { name, text, pic, reactions }));
+                let author = if m.webhook_id == 0 { m.author.id } else { 0 };
+                f.posts.insert(m.channel_id, Some(Post { author, name, text, pic, reactions }));
             }
         }
     }
@@ -1305,7 +1330,7 @@ impl App {
         if news {
             cv.fill(Rect::new(r.x, r.y, self.px(3.0), r.h), c.accent);
         }
-        let first = f.posts.get(&id).and_then(|p| p.as_ref());
+        let first = f.posts.get(&id).and_then(|p| p.as_ref()).filter(|p| !self.d.blocked(p.author));
         let (x, mut right) = (r.x + self.px(12.0), r.right() - self.px(12.0));
         if f.gallery {
             let preview = Rect::new(x, r.y + self.px(34.), right - x, self.px(114.));

@@ -43,6 +43,8 @@ impl Methods {
 
 pub struct Confirm {
     title: String,
+    /// What it is about, a line each.
+    about: Vec<String>,
     purpose: Purpose,
     waiting: Option<Instant>,
     challenge: Option<Methods>,
@@ -57,6 +59,7 @@ impl Confirm {
     fn new(title: String, purpose: Purpose) -> Self {
         Self {
             title,
+            about: vec![],
             purpose,
             waiting: None,
             challenge: None,
@@ -160,6 +163,31 @@ impl App {
         }
     }
 
+    /// Asks first, and then deletes everything the account ever wrote in a channel or a server.
+    pub fn confirm_erase(&mut self, id: Id, all: bool) {
+        let (place, server, threads) = if all {
+            let Some(g) = self.d.guild(id) else { return };
+            (format!("all of {}", g.name), None, true)
+        } else {
+            let Some(c) = self.d.channels.get(&id) else { return };
+            let name = self.d.chan_name(id);
+            let place = match c.kind {
+                1 => format!("the chat with {name}"),
+                3 => name,
+                _ if c.is_thread() => name,
+                _ => format!("{}{name}", c.mark()),
+            };
+            let threads = !c.is_thread() && !c.is_dm() && (c.is_forum() || self.d.has_threads(c));
+            (place, self.d.guild(c.guild_id).map(|g| g.name.clone()), threads)
+        };
+        let mut f = Confirm::new(format!("Delete my messages in {place}?"), Purpose::Erase { id, all });
+        // A line for each, so that a long name hides nothing else.
+        f.about.extend(server.map(|s| format!("Server: {s}")));
+        f.about.extend(threads.then(|| "Also in all of its threads.".into()));
+        f.about.push("Every message I ever sent there, for good.".into());
+        self.over(Popup::Verify(Box::new(f)));
+    }
+
     pub fn verify_key(&mut self, e: KeyIn) {
         let Some(Popup::Verify(f)) = &mut self.popup else { return };
         match e.k {
@@ -227,7 +255,7 @@ impl App {
         let proof = match action {
             Action::Continue if f.challenge.is_none() => Proof::Start(match f.purpose {
                 Purpose::Devices(_) => self.confirmed.take(),
-                Purpose::LeaveGroup { .. } => None,
+                Purpose::LeaveGroup { .. } | Purpose::Erase { .. } => None,
             }),
             Action::Choose(method) => {
                 if f.challenge.as_ref().is_some_and(|m| m.choices().any(|x| x == method)) {
@@ -265,6 +293,10 @@ impl App {
             Reply::Done(_) if matches!(f.purpose, Purpose::LeaveGroup { .. }) => {
                 self.act(Act::Close);
                 self.say("Left the group. Your messages are queued for deletion.");
+            }
+            Reply::Done(_) if matches!(f.purpose, Purpose::Erase { .. }) => {
+                self.act(Act::Close);
+                self.say("Fluxer is deleting your messages. That can take a while.");
             }
             Reply::Done(pass) => {
                 self.confirmed = pass;
@@ -325,6 +357,7 @@ impl App {
         let label = match f.purpose {
             Purpose::Devices(_) => "Sign out",
             Purpose::LeaveGroup { .. } => "Delete & leave",
+            Purpose::Erase { .. } => "Delete",
         };
         let mut submit = None;
         if f.waiting.is_some() {
@@ -356,6 +389,11 @@ impl App {
                 self.txt(cv, "Finish verification in Fluxer’s security settings.", x, row(4), width, Face::Ui, c.text);
                 submit = Some(("Open Fluxer", Act::Url(self.net.http.web.clone())));
             }
+        } else if let Purpose::Erase { .. } = f.purpose {
+            for (i, s) in f.about.iter().enumerate() {
+                self.txt(cv, s, x, row(3 + i as i32), width, Face::Ui, c.text);
+            }
+            submit = Some((label, action(Action::Continue)));
         } else {
             let (first, second) = match f.purpose {
                 Purpose::Devices(_) => ("You’ll need to sign in again there.", "This device will stay signed in."),
@@ -363,6 +401,7 @@ impl App {
                     "Permanently delete all my messages in this group.",
                     if silent { "Leave without a notice." } else { "Everyone will see that I left." },
                 ),
+                Purpose::Erase { .. } => ("", ""),
             };
             self.txt(cv, first, x, row(3), width, Face::Ui, c.text);
             self.txt(cv, second, x, row(5), width, Face::Ui, c.muted);

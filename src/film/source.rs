@@ -221,7 +221,9 @@ impl Source {
             (k.len, k.ranges) = (len, ranges);
             k.reserve();
         }
-        spawn("film-load", move || l.run());
+        if !spawn("film-load", move || l.run()) {
+            return Err(());
+        }
         Ok(Self { lines: vec![line], now: 0, pos: 0, from: Some((http, url)), shared })
     }
     /// A file that is in memory as a whole.
@@ -281,7 +283,10 @@ impl Source {
         k.reserve();
         let line = Arc::new(Line { kept: Mutex::new(k), wake: Condvar::new() });
         let l = Loader::new(http, url, line.clone());
-        spawn("film-load", move || l.run());
+        // Without a second thread the first one goes back and forth, which is slower.
+        if !spawn("film-load", move || l.run()) {
+            return 0;
+        }
         self.lines.push(line);
         self.lines.len() - 1
     }

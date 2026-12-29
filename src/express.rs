@@ -99,8 +99,10 @@ impl App {
                 let chan = self.shown(msg).map_or(self.chan, |m| m.channel_id);
                 let path =
                     format!("/channels/{chan}/messages/{msg}/reactions/{}?limit={PAGE}", crate::tips::code(&emoji));
-                self.net
-                    .side(move |h| Some(Ev::Reactors { message: msg, emoji, users: h.get::<Vec<User>>(&path).ok() }));
+                self.net.side(move |h| {
+                    let users = h.get::<Vec<User>>(&path).ok();
+                    Some(Ev::Reactors { all: true, message: msg, emoji, users })
+                });
             }
         }
     }
@@ -113,6 +115,20 @@ impl App {
         }
     }
 
+    /// Keeps the list right when someone reacts, or no longer does, while it is open.
+    pub fn who_changed(&mut self, msg: Id, emoji: &Emoji, user: Id, add: bool) {
+        let open = [self.popup.as_mut(), self.under.as_deref_mut()];
+        for p in open.into_iter().flatten() {
+            let Popup::Who(w) = p else { continue };
+            if let Some(Some(v)) = w.users.get_mut(&crate::tips::code(emoji)).filter(|_| w.msg == msg) {
+                v.retain(|u| *u != user);
+                if add {
+                    v.push(user);
+                }
+            }
+        }
+    }
+
     pub fn who_view(&mut self, cv: &mut Canvas, w: &mut Who) {
         let m = self.shown(w.msg).cloned();
         let labels: Vec<(String, Emoji)> = (m.iter())
@@ -122,11 +138,22 @@ impl App {
                 (format!("{name} {}", r.count), r.emoji.clone())
             })
             .collect();
+        let pick = |e: &Emoji| Act::Express(Do::Who(w.msg, e.clone()));
+        // Many long names would leave no room for the people. Then they stand below those.
+        let room = (self.size.0 - self.px(60.0)).max(1);
+        let long: i32 = labels.iter().map(|(s, _)| (self.tw(s, Face::Ui) + self.px(28.0)).min(room)).sum();
+        let below = (long / room + 1) * self.px(34.0) > self.size.1 / 4;
         let tabs = (labels.iter())
-            .map(|(s, e)| (s.as_str(), Act::Express(Do::Who(w.msg, e.clone())), *e == w.emoji))
+            .filter(|(_, e)| !below || *e == w.emoji)
+            .map(|(s, e)| (s.as_str(), pick(e), *e == w.emoji))
             .collect();
         let area = self.shell(cv, "Reactions", tabs);
-        let list = self.who_lines(m.as_ref(), w);
+        let mut list = self.who_lines(m.as_ref(), w);
+        if below {
+            list.2.push(Line { text: "Other reactions".into(), head: true, ..Default::default() });
+            let others = labels.iter().filter(|(_, e)| *e != w.emoji);
+            list.2.extend(others.map(|(s, e)| Line { text: s.clone(), main: Some(pick(e)), ..Default::default() }));
+        }
         w.scroll = self.rows_view(cv, area, list, w.scroll);
     }
 
@@ -138,14 +165,14 @@ impl App {
             Some(None) => return ("Couldn't load who reacted.".into(), vec![], vec![]),
             Some(Some(v)) => v,
         };
-        let guild = self.guild_of(self.chan);
+        let guild = self.guild_of(m.map_or(self.chan, |m| m.channel_id));
         let clear = m.filter(|m| self.clears_reactions(m));
         let line = |u: &Id| Line {
             text: self.d.user_name(*u, guild),
             sub: self.d.users.get(u).map(|u| self.handle_of(u)).unwrap_or_default(),
             friend: Some(*u),
             main: Some(Act::FullProfile(*u)),
-            alt: Some(Act::PersonMenu(*u)),
+            alt: Some(Act::PersonMenu(*u, guild)),
             acts: clear
                 .map(|m| {
                     let at = format!("/channels/{}/messages/{}/reactions", m.channel_id, m.id);

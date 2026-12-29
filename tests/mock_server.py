@@ -873,6 +873,13 @@ class H(BaseHTTPRequestHandler):
             if b != {"mfa_method": "totp", "mfa_code": "153682"}:
                 return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
             b = {}
+        if path.endswith("/messages/bulk-delete-mine"):
+            if not b:
+                LOG.append(["ERASE_CONFIRM", path, {}])
+                return self.out({"code": "SUDO_MODE_REQUIRED", "methods": {"totp": True}}, 403)
+            if b != {"mfa_method": "totp", "mfa_code": "153682"}:
+                return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
+            b = {}
         if method != "GET":
             why = self.headers.get("X-Audit-Log-Reason")
             logged = {} if path.startswith("/auth/handoff/") else b
@@ -1188,13 +1195,12 @@ class H(BaseHTTPRequestHandler):
             LOG.append([method, path, b])
             return self.out(x)
         if m := re.fullmatch(r"/(?:channels|users/@me/guilds)/(\d+)/messages/bulk-delete-mine", path):
-            LOG.append([method, path, b])
             for cid in [m[1]] if m[1] in MSGS else [c["id"] for g in GUILDS if g["id"] == m[1] for c in g["channels"] if c["id"] in MSGS]:
                 gone = [x["id"] for x in MSGS[cid] if x["author"]["id"] == ME["id"]]
                 MSGS[cid][:] = [x for x in MSGS[cid] if x["id"] not in gone]
                 if gone:
                     emit("MESSAGE_DELETE_BULK", {"channel_id": cid, "ids": gone})
-            return self.out({"deleted": 1})
+            return self.out(b"", 202)
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions", path):
             next(y for y in MSGS[m[1]] if y["id"] == m[2])["reactions"].clear()
             LOG.append([method, path, b])

@@ -398,7 +398,8 @@ pub fn run(path: &str) {
             }
             "account" => {
                 let home = a.cfg.accounts.home();
-                let own = home.strip_prefix(a.cfg.accounts.root()).unwrap_or(&home).display().to_string();
+                let own =
+                    home.strip_prefix(a.cfg.accounts.root()).unwrap_or(&home).display().to_string().replace('\\', "/");
                 let names: Vec<String> = (0..a.cfg.accounts.list.len()).map(|i| a.cfg.accounts.label(i)).collect();
                 println!("log account {arg}: {own}, {} of {names:?}", a.d.me.username);
             }

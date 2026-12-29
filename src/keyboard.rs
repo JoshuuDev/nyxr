@@ -45,10 +45,13 @@ impl Hit {
             | Act::FullProfile(i)
             | Act::Message(i)
             | Act::Jump(i)
+            | Act::MarkRead(i)
+            | Act::Levels(i)
             | Act::View(crate::app::Place::Guild(i))
             | Act::Goto(_, i) => Some(*i),
             Act::Volume(i) => Some(*i),
             Act::Mod(d) => Some(d.mark()),
+            Act::Inbox(d) => d.mark(),
             _ => None,
         };
         Mark { r: self.r, kind: discriminant(a), id }

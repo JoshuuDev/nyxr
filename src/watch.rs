@@ -912,7 +912,8 @@ impl App {
             };
             let r = Rect::new(x, room.y + i as i32 / cols * (height + gap), width, height);
             cells[i] = r;
-            let alt = if s.camera { Act::PersonMenu(s.user) } else { Act::WatchMenu };
+            let guild = self.voice.call.as_ref().map_or(0, |c| c.guild);
+            let alt = if s.camera { Act::PersonMenu(s.user, guild) } else { Act::WatchMenu };
             self.hits.push(Hit { r, act: Act::Tile(w.page * 4 + i), alt: Some(alt) });
             if !cv.visible(&r) {
                 continue;

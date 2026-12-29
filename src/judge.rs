@@ -182,10 +182,11 @@ fn shut(now: Everyone) -> Everyone {
     (now.0 & !WRITE, now.1 | WRITE)
 }
 
-/// What to go back to. Where the channel is as it was left when it was closed, that is
-/// what it was before. Otherwise nobody knows, and writing is just no longer forbidden.
+/// What to go back to: what was set for writing before, if that is known. All else stays
+/// as it is now, since someone may have changed it while the channel was closed.
 fn reopened(now: Everyone, before: Option<Everyone>) -> Everyone {
-    before.filter(|b| shut(*b) == now).unwrap_or((now.0, now.1 & !WRITE))
+    let (allow, deny) = before.unwrap_or((now.0, 0));
+    (now.0 & !WRITE | allow & WRITE, now.1 & !WRITE | deny & WRITE)
 }
 
 /// A length of time in words.
@@ -682,10 +683,12 @@ impl App {
         }
         let tw = r.right() - p - tx;
         self.txt(cv, &self.case_name(c), tx, y + self.px(9.0), tw, Face::Name, col.bright);
-        let (mut line, mut before) = (String::new(), String::new());
+        // It need not be the server that is open.
+        let mut line = self.d.guild(c.guild).map_or_else(String::new, |g| format!("In {}. ", g.name));
+        let mut before = String::new();
         match one {
             Some(u) => {
-                line = format!("Account made {}", ago(unix_secs(u)));
+                line += &format!("Account made {}", ago(unix_secs(u)));
                 match c.joined {
                     Some(Some(t)) => line += &format!(", joined {}", ago(t)),
                     Some(None) => line += ", not in this server",
@@ -1174,7 +1177,7 @@ impl App {
             let can = |d: &&(Deed, &str, u8)| d.0 != Deed::Kick && !(boss && d.0 == Deed::Quiet) && self.d.can(g, d.2);
             acts.extend(DEEDS.iter().filter(can).map(|d| (d.1, act(Do::Open(g, vec![u], d.0)))));
         }
-        acts.push(("More", Act::PersonMenu(u)));
+        acts.push(("More", Act::PersonMenu(u, g)));
         Line {
             text: first.cloned().unwrap_or_else(|| u.to_string()),
             sub,
@@ -1272,9 +1275,11 @@ mod tests {
             assert_eq!((closed.0 & WRITE, closed.1 & WRITE), (0, WRITE));
             assert_eq!(reopened(closed, Some(was)), was);
         }
-        // Changed since by someone else, or closed elsewhere.
+        // What someone else changed since stays, and writing is as it was.
         let now = (other, WRITE);
-        assert_eq!(reopened(now, Some((send, 0))), (other, 0));
+        assert_eq!(reopened(now, Some((send, 0))), (other | send, 0));
+        assert_eq!(reopened(now, Some((0, threads | other))), (other, threads));
+        // Closed elsewhere: writing is just no longer forbidden.
         assert_eq!(reopened(now, None), (other, 0));
     }
 

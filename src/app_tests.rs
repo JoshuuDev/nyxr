@@ -956,7 +956,7 @@ fn disabled_dms_offer_neither_new_chats_nor_replies_to_existing_ones() {
         assert!(!d.a.can_reply_from_notice(chan));
     }
     assert!(!d.a.can_write_card(MIRA));
-    assert!(!d.a.person_items(MIRA).iter().any(|(_, a)| matches!(a, Act::Message(_))));
+    assert!(!d.a.person_items(MIRA, 0).iter().any(|(_, a)| matches!(a, Act::Message(_))));
     d.a.act(Act::Group(crate::group::Do::Pick(0)));
     assert!(d.a.popup.is_none());
     assert!(d.a.can_reply_from_notice(GENERAL));
@@ -1027,7 +1027,7 @@ fn streamer_mode_hides_and_pauses_a_profile_draft() {
 fn streamer_mode_still_offers_to_open_a_chat() {
     let mut d = desk();
     d.a.cfg.streamer = true;
-    assert!(d.a.person_items(MIRA).iter().any(|(_, a)| matches!(a, Act::Message(_))));
+    assert!(d.a.person_items(MIRA, 0).iter().any(|(_, a)| matches!(a, Act::Message(_))));
     d.a.act(Act::Profile(MIRA));
     d.paint();
     assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::Message(MIRA))));
@@ -3180,4 +3180,231 @@ fn friends_and_oneself_need_no_question() {
         assert_eq!(standing(&d), words);
     }
     assert!(d.subs().is_empty());
+}
+
+/// Makes this account the owner of a server, who may do everything there.
+fn own(d: &mut Desk, guild: Id) {
+    d.a.d.guilds.iter_mut().find(|g| g.id == guild).unwrap().owner = ME;
+}
+
+fn words(d: &Desk) -> Vec<String> {
+    let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!("no menu is open") };
+    items.iter().map(|i| i.0.clone()).collect()
+}
+
+#[test]
+fn the_menu_of_a_person_is_about_the_server_they_were_seen_in() {
+    let mut d = desk();
+    own(&mut d, ROCKS);
+    d.a.d.guilds.iter_mut().find(|g| g.id == ROCKS).unwrap().members.insert(MIRA, Default::default());
+    d.open(GENERAL, 990..1001);
+    let nick = |d: &Desk, g: Id| d.a.person_items(MIRA, g).into_iter().find(|i| i.0 == "Change nickname");
+    assert!(nick(&d, TEA).is_none(), "nothing is allowed in the open server");
+    let Some((_, Act::Ask(a))) = nick(&d, ROCKS) else { panic!() };
+    assert!(a.title.ends_with("in Rocks"), "{}", a.title);
+    // The mod view only knows the open server.
+    let modview = |d: &Desk| d.a.person_items(MIRA, ROCKS).iter().any(|i| i.0 == "Open in the mod view");
+    assert!(!modview(&d));
+    d.open(QUARTZ, 990..1001);
+    assert!(modview(&d));
+}
+
+#[test]
+fn nothing_is_read_while_only_what_was_kept_shows() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.said(1001, GENERAL, MIRA);
+    d.a.focused = true;
+    d.a.log().old = Some(1000);
+    d.a.ack_at = Some(Instant::now());
+    d.a.tick();
+    assert!(d.a.d.unread(GENERAL), "what may be missing was marked as read");
+    d.a.log().old = None;
+    d.a.ack_at = Some(Instant::now());
+    d.a.tick();
+    assert!(!d.a.d.unread(GENERAL));
+}
+
+#[test]
+fn a_hidden_message_is_not_offered_to_a_translator() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let offered = |d: &mut Desk| {
+        d.a.act(Act::MsgMenu(1000));
+        let v = words(d).iter().any(|s| s == "Open in Google Translate");
+        d.a.act(Act::Close);
+        v
+    };
+    assert!(offered(&mut d));
+    d.on(Ev::Bond(MIRA, Some(from(json!({"id": "2", "type": 2})))));
+    assert!(!offered(&mut d));
+    d.a.revealed.insert(1000);
+    assert!(offered(&mut d));
+}
+
+#[test]
+fn an_emoji_in_a_reaction_only_reacts() {
+    let mut d = desk();
+    d.open(GENERAL, 1000..1001);
+    let emoji = Emoji { id: 77, name: "leaf".into(), animated: false };
+    d.a.log().msgs[0].reactions = vec![Reaction { emoji, count: 2, me: false }];
+    d.a.all();
+    d.paint();
+    let r = d.a.hits.iter().find(|h| matches!(h.act, Act::React(1000, _))).unwrap().r;
+    for x in (r.x + 1..r.right() - 1).step_by(3) {
+        let top = d.a.hits.iter().rev().find(|h| h.r.contains(x, r.y + r.h / 2)).unwrap();
+        assert!(matches!(top.act, Act::React(1000, _)), "at {x}");
+    }
+}
+
+/// The inbox with one mention and one unread message of another server.
+fn inbox_desk() -> Desk {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.act(Act::Inbox(crate::inbox::Do::Open));
+    let i = d.a.inbox().unwrap();
+    i.hits = vec![msg(999, QUARTZ, MIRA)];
+    i.previews.insert(QUARTZ, vec![msg(999, QUARTZ, MIRA), msg(1000, QUARTZ, MIRA)]);
+    d
+}
+
+#[test]
+fn the_inbox_follows_edits_and_deletions() {
+    let mut d = inbox_desk();
+    let ids = |d: &mut Desk| {
+        let i = d.a.inbox().unwrap();
+        let of = |v: &[Message]| v.iter().map(|m| m.id).collect::<Vec<_>>();
+        (of(&i.hits), of(&i.previews[&QUARTZ]))
+    };
+    let edit = json!({"id": "999", "channel_id": "200", "content": "other words"});
+    d.on(Ev::Update(Box::new(from(edit))));
+    assert_eq!(d.a.inbox().unwrap().messages().filter(|m| m.content == "other words").count(), 2);
+    // A mention that is taken off the list is still an unread message.
+    d.on(Ev::MentionGone(999));
+    assert_eq!(ids(&mut d), (vec![], vec![999, 1000]));
+    d.on(Ev::Delete { channel: QUARTZ, ids: vec![999] });
+    assert_eq!(ids(&mut d), (vec![], vec![1000]));
+}
+
+#[test]
+fn reacting_from_the_inbox_goes_back_to_it() {
+    let mut d = inbox_desk();
+    d.a.act(Act::Picker(Tab::Emoji, Some(999)));
+    assert!(matches!(d.a.popup, Some(Popup::Picker { react: Some(999), .. })));
+    assert!(d.a.inbox().is_some(), "nobody knows any more where the message is");
+    d.paint();
+    d.a.act(Act::Close);
+    assert!(matches!(d.a.popup, Some(Popup::Inbox(_))));
+}
+
+#[test]
+fn previews_that_fail_can_be_asked_for_again() {
+    let mut d = inbox_desk();
+    d.a.act(Act::Inbox(crate::inbox::Do::Tab(false)));
+    let length = d.a.inbox().unwrap().length;
+    d.on(Ev::Previews(Err(vec![QUARTZ])));
+    assert!(d.a.inbox().unwrap().lost);
+    d.a.act(Act::Inbox(crate::inbox::Do::More));
+    let i = d.a.inbox().unwrap();
+    assert!(!i.lost && i.length == length);
+}
+
+#[test]
+fn the_list_of_who_reacted_is_whole_and_stays_right() {
+    let mut d = desk();
+    d.open(GENERAL, 1000..1001);
+    let heart = Emoji { name: "♥".into(), ..Default::default() };
+    d.a.log().msgs[0].reactions = vec![Reaction { emoji: heart.clone(), count: 2, me: false }];
+    let user = |id: Id, name: &str| User { id, username: name.into(), ..Default::default() };
+    let came =
+        |all: bool, users: Vec<User>| Ev::Reactors { all, message: 1000, emoji: heart.clone(), users: Some(users) };
+    d.a.act(Act::Express(crate::express::Do::Who(1000, heart.clone())));
+    d.on(came(true, vec![user(MIRA, "mira"), user(7, "seven")]));
+    // The first few, for the tip at the pointer, don't replace everyone.
+    d.on(came(false, vec![user(MIRA, "mira")]));
+    let shows = |d: &mut Desk, s: &str| {
+        d.a.all();
+        d.paint();
+        d.a.hits.iter().any(|h| matches!(h.act, Act::FullProfile(u) if u.to_string() == s))
+    };
+    assert!(shows(&mut d, "2") && shows(&mut d, "7"));
+    let ev = |u: Id| {
+        from(json!({"user_id": u.to_string(), "channel_id": "100", "message_id": "1000", "emoji": {"name": "♥"}}))
+    };
+    d.on(Ev::Reaction { ev: ev(7), add: false });
+    assert!(shows(&mut d, "2") && !shows(&mut d, "7"));
+    d.on(Ev::Reaction { ev: ev(7), add: true });
+    assert!(shows(&mut d, "7"));
+}
+
+#[test]
+fn many_reactions_leave_room_for_who_used_them() {
+    let mut d = desk();
+    d.a.resize(360, 560, 1.0);
+    d.open(GENERAL, 1000..1001);
+    let named = |n: u64| Emoji { id: 500 + n, name: format!("a_rather_long_name_{n}"), animated: false };
+    d.a.log().msgs[0].reactions = (0..20).map(|n| Reaction { emoji: named(n), count: 1, me: false }).collect();
+    d.a.act(Act::Express(crate::express::Do::Who(1000, named(0))));
+    let users = Some(vec![User { id: MIRA, username: "mira".into(), ..Default::default() }]);
+    d.on(Ev::Reactors { all: true, message: 1000, emoji: named(0), users });
+    d.paint();
+    let row = d.a.hits.iter().rev().find(|h| matches!(h.act, Act::FullProfile(MIRA))).unwrap().r;
+    assert!(row.h > 20 && row.bottom() < 560);
+}
+
+#[test]
+fn publishing_and_clearing_are_only_offered_where_they_work() {
+    let mut d = desk();
+    own(&mut d, TEA);
+    d.a.d.channels.get_mut(&GENERAL).unwrap().kind = 5;
+    d.open(GENERAL, 990..1001);
+    let has = |d: &mut Desk, s: &str| {
+        d.a.act(Act::MsgMenu(1000));
+        let v = words(d).iter().any(|w| w == s);
+        d.a.act(Act::Close);
+        v
+    };
+    assert!(has(&mut d, "Publish"));
+    d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().announcements_off = true;
+    assert!(!has(&mut d, "Publish"));
+    let m = d.a.log().msgs[0].clone();
+    assert!(d.a.clears_reactions(&m));
+    let c = d.a.d.channels.get_mut(&GENERAL).unwrap();
+    (c.kind, c.thread_metadata) = (11, Some(from(json!({"archived": true}))));
+    assert!(!d.a.clears_reactions(&m));
+}
+
+#[test]
+fn many_empty_lines_leave_no_hole_above_show_more() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let mut m = msg(1001, GENERAL, ME);
+    m.content = format!("before{}- item", "\n".repeat(120));
+    d.on(Ev::Create(Box::new(m)));
+    d.paint();
+    let more = d.a.hits.iter().find(|h| matches!(h.act, Act::ShowMore(1001))).unwrap().r;
+    let text = d.a.find_text("before").unwrap();
+    assert!(more.y - text.bottom() < 40, "{} below the text", more.y - text.bottom());
+}
+
+#[test]
+fn a_post_shows_nothing_of_a_deleted_or_blocked_first_message() {
+    let mut d = desk();
+    let post = json!({"id": "150", "name": "why", "type": 11, "parent_id": "102", "guild_id": "10",
+        "last_message_id": "150", "thread_metadata": {"archived": false}});
+    d.on(Ev::ChannelUp(Box::new(from(post))));
+    d.a.open(FORUM);
+    let shows = |d: &mut Desk, blocked: bool, gone: bool| {
+        d.on(Ev::Bond(MIRA, blocked.then(|| from(json!({"id": "2", "type": 2})))));
+        d.a.took_posts(vec![Message { id: 150, ..msg(150, 150, MIRA) }]);
+        if gone {
+            d.on(Ev::Delete { channel: 150, ids: vec![150] });
+        }
+        d.a.all();
+        d.paint();
+        d.a.shows_post(150)
+    };
+    assert!(shows(&mut d, false, false));
+    assert!(!shows(&mut d, true, false));
+    assert!(!shows(&mut d, false, true));
 }

@@ -647,12 +647,8 @@ impl App {
         v
     }
 
-    pub fn person_items(&self, u: Id) -> Vec<(String, Act)> {
-        // The settings can belong to a different server than the open chat.
-        let g = match &self.popup {
-            Some(Popup::Admin(a)) => a.guild,
-            _ => self.guild_of(self.chan),
-        };
+    /// What can be done with someone in one server, which need not be that of the open chat.
+    pub fn person_items(&self, u: Id, g: Id) -> Vec<(String, Act)> {
         let me = u == self.d.me.id;
         let here = g == self.guild_of(self.chan);
         let mut v: Vec<(String, Act)> = vec![("View profile".into(), Act::FullProfile(u))];
@@ -665,7 +661,7 @@ impl App {
         let (nick, bond): (Vec<_>, Vec<_>) = self.bond_items(u).into_iter().partition(|(s, _)| s == "Friend nickname");
         v.extend(nick);
         v.push(gap());
-        if here {
+        if here || self.voice.call.as_ref().is_some_and(|c| c.guild == g) {
             v.extend(self.voice_items(u));
         }
         v.push(gap());
@@ -676,16 +672,21 @@ impl App {
         let name = self.d.user_name(u, g);
         let above = g != 0 && self.d.outranks(g, u);
         v.push(gap());
-        if self.d.moderates(g) {
+        // The mod view is about the open server.
+        if here && self.d.moderates(g) {
             v.push(("Open in the mod view".into(), Act::Mod(crate::modview::Do::Show(u, 0))));
             v.extend(self.mod_items(u));
         }
         v.push(gap());
         if above && self.d.can(g, NICKS) {
             let path = format!("/guilds/{g}/members/{u}");
+            let place = self.d.guild(g).map_or("", |g| &g.name);
             let nick = self.d.guild(g).and_then(|x| x.members.get(&u)).map(|m| m.nick.clone()).unwrap_or_default();
             let r = req("PATCH", path, json!({}), "Nickname changed.");
-            v.push(("Change nickname".into(), ask(format!("Nickname of {name}"), &nick, "Empty for none", "nick", r)));
+            v.push((
+                "Change nickname".into(),
+                ask(format!("Nickname of {name} in {place}"), &nick, "Empty for none", "nick", r),
+            ));
         }
         if g != 0 && (above || me) && self.d.can(g, ROLES) {
             v.push(("Roles".into(), Act::Admin(g, Page::Person(u))));
@@ -1264,7 +1265,7 @@ impl App {
     fn opens_menu(act: &Act) -> bool {
         use crate::{judge, maker, me::connections, order};
         match act {
-            Act::More(_) | Act::PersonMenu(_) | Act::ServerAlerts(_) | Act::Silence(..) | Act::StatusTime(_) => true,
+            Act::More(_) | Act::PersonMenu(..) | Act::ServerAlerts(_) | Act::Silence(..) | Act::StatusTime(_) => true,
             Act::Order(d) => matches!(d, order::Do::Channel(_) | order::Do::Role(..) | order::Do::New(_)),
             Act::Judge(d) => matches!(d, judge::Do::Roles | judge::Do::Kinds(..) | judge::Do::Slow(_)),
             Act::Make(d) => matches!(d, maker::Do::ChoosePair(_)),

@@ -71,13 +71,15 @@ pub enum Ev {
         why: String,
     },
     /// Who reacted with an emoji, or None if that could not be read.
+    /// Who reacted: everyone, or just the first few.
     Reactors {
+        all: bool,
         message: Id,
         emoji: Emoji,
         users: Option<Vec<User>>,
     },
     /// The first messages of unread channels.
-    Previews(crate::inbox::Bulk),
+    Previews(Result<crate::inbox::Bulk, Vec<Id>>),
     /// Which server an emoji or a sticker is from.
     PieceHome(Id, Option<Box<crate::express::Home>>),
     ReactionsCleared {
@@ -833,8 +835,9 @@ struct Live {
     now: AtomicBool,
 }
 
-pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().name(name.into()).stack_size(crate::os::STACK).spawn(f);
+/// Says whether the thread could be started.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new().name(name.into()).stack_size(crate::os::STACK).spawn(f).is_ok()
 }
 
 impl Net {

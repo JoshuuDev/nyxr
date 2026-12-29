@@ -130,6 +130,8 @@ pub struct Cache {
     /// Visible draft lines and the counter below them.
     pub(crate) draft: Rect,
     lays: HashMap<Id, (u8, Lay, u64)>,
+    /// The topic above the chat: its text, server and colour.
+    topic: Option<((String, Id, Color), TextBlock)>,
     heights: HashMap<Id, (u8, i32)>,
     width: i32,
     pub expanded: HashSet<Id>,
@@ -147,6 +149,7 @@ pub struct Cache {
 
 impl Cache {
     pub fn clear(&mut self) {
+        self.topic = None;
         self.lays.clear();
         self.changes.clear();
         self.heights.clear();
@@ -1833,17 +1836,28 @@ impl App {
             cv.rrect(Rect::new(tx, (hh - d) / 2, d, d), d / 2, c.faint);
             let step = d + self.px(10.);
             let r = Rect { x: tx + step, w: r.w - step, ..r };
-            let runs = text::one_line(&self.cfg.display, &self.veil(&about));
-            let b = self.rich(&runs, t.fonts.size * 0.86, col, 20_000, ch.guild_id, false);
+            // Laid out once, unless names or times in it can change.
+            let key = (self.veil(&about).into_owned(), ch.guild_id, col);
+            let b = match self.lay.topic.take().filter(|k| k.0 == key) {
+                Some((_, b)) => b,
+                None => {
+                    let runs = text::one_line(&self.cfg.display, &key.0);
+                    self.rich(&runs, t.fonts.size * 0.86, col, 20_000, ch.guild_id, false)
+                }
+            };
             let more = b.w > r.w;
             let dots = if more { self.tw("…", Face::Small) } else { 0 };
             let seen = Rect { w: (r.w - dots).max(0), ..r };
             let old = cv.push_clip(seen);
             let n = self.hits.len();
-            self.block_view(cv, &b, col, Rect::new(r.x, (hh - b.h) / 2, b.w, b.h), 0, seen, &[]);
+            self.block_view(cv, &b, col, Rect::new(r.x, (hh - b.h) / 2, b.w, b.h), (0, ch.guild_id), seen, &[]);
             cv.clip = old;
             if more {
                 self.txt(cv, "…", seen.right(), hh / 2, dots, Face::Small, col);
+            }
+            let same = |s: &Span| matches!(s, Span::Emoji(_) | Span::Link(_) | Span::External(_) | Span::Code);
+            if b.spans.iter().all(same) {
+                self.lay.topic = Some((key, b));
             }
             tool_hits.push(Hit { r, act: Act::Topic, alt: Some(Act::ChanMenu(ch.id)) });
             // Its links and mentions work here too. What is hidden shows in the full text.
@@ -2744,9 +2758,16 @@ impl App {
                         self.texts.push((pr, msg, n));
                         sel = self.selected_boxes(b, msg, n);
                     }
-                    self.block_view(cv, b, *col, pr, msg, area, &sel)
+                    self.block_view(cv, b, *col, pr, (msg, guild), area, &sel)
                 }
-                Pk::Mark(b, col) => self.block_view(cv, b, *col, pr, msg, area, &[]),
+                Pk::Mark(b, col) => {
+                    let own = self.hits.len();
+                    self.block_view(cv, b, *col, pr, (msg, guild), area, &[]);
+                    // An emoji here is part of what it is on: a reaction, or an answer of a poll.
+                    let own = self.hits.split_off(own);
+                    let card = |h: &Hit| matches!(h.act, Act::Express(express::Do::Card(_)));
+                    self.hits.extend(own.into_iter().filter(|h| !card(h)));
+                }
                 Pk::Star(_) => {}
                 Pk::Hover(rad) => {
                     if self.hot(&pr.intersect(&area)) && (msg == 0 || self.popup.is_none()) {
@@ -2780,7 +2801,7 @@ impl App {
                 }
                 Pk::Sign(s, col) => self.drawing(cv, *s, pr, pr.w.min(pr.h), *col),
                 Pk::Count(b, col, size, emoji) => match self.rolled(msg, emoji) {
-                    None => self.block_view(cv, b, *col, pr, msg, area, &[]),
+                    None => self.block_view(cv, b, *col, pr, (msg, guild), area, &[]),
                     Some((was, part, up)) => {
                         // The old number leaves the way the new one comes from.
                         let far = self.px(20.0);
@@ -2811,7 +2832,7 @@ impl App {
             }
             if let Some(a) = &p.act {
                 let alt = match a {
-                    Act::Profile(u) | Act::FullProfile(u) => Some(Act::PersonMenu(*u)),
+                    Act::Profile(u) | Act::FullProfile(u) => Some(Act::PersonMenu(*u, guild)),
                     Act::React(m, e) => Some(Act::Express(express::Do::Reaction(*m, e.clone()))),
                     Act::Express(express::Do::Card(p)) if msg != 0 && self.listed.is_none() => {
                         Some(Act::Express(express::Do::InMessage(msg, p.clone())))
@@ -2833,7 +2854,7 @@ impl App {
         b: &TextBlock,
         col: Color,
         r: Rect,
-        msg: Id,
+        (msg, guild): (Id, Id),
         area: Rect,
         selected: &[Rect],
     ) {
@@ -2877,7 +2898,7 @@ impl App {
             }
             if let Some(a) = act {
                 let alt = match a {
-                    Act::Profile(u) => Some(Act::PersonMenu(u)),
+                    Act::Profile(u) => Some(Act::PersonMenu(u, guild)),
                     Act::Express(express::Do::Card(ref p)) if self.listed.is_none() => {
                         Some(Act::Express(express::Do::InMessage(msg, p.clone())))
                     }
@@ -3032,11 +3053,13 @@ impl App {
         let rem = t.fonts.size * self.cfg.size(Sz::Text);
         let mut last: Option<Kind> = None;
         for b in &blocks {
+            let end = y;
             y += self.px(rem * room_between(last, b.kind)) + i32::from(b.gap) * line;
             last = Some(b.kind);
             let room = limit - (y - start) / line;
             if fold && room <= 0 {
-                return self.more_button(out, id, x, y, w);
+                // Not below the empty lines, of which there can be many.
+                return self.more_button(out, id, x, end, w);
             }
             let base = t.fonts.size;
             let indent = self.px(rem) + self.px(2.0);
@@ -4269,7 +4292,7 @@ impl App {
                     self.hits.push(Hit {
                         r: r.intersect(&area),
                         act: Act::Profile(id),
-                        alt: Some(Act::PersonMenu(id)),
+                        alt: Some(Act::PersonMenu(id, guild)),
                     });
                     if hot && self.can_message(id) {
                         let w = self.sign_w(Sign::Message).min(tw / 2);
@@ -4279,7 +4302,7 @@ impl App {
                         self.hits.push(Hit {
                             r: b.intersect(&area),
                             act: Act::Message(id),
-                            alt: Some(Act::PersonMenu(id)),
+                            alt: Some(Act::PersonMenu(id, guild)),
                         });
                         tw -= w;
                     }
@@ -4914,7 +4937,7 @@ impl App {
             {
                 acts.push(("Private note", Act::EditNote(user)));
             }
-            acts.push(("More", Act::PersonMenu(user)));
+            acts.push(("More", Act::PersonMenu(user, self.guild_of(self.chan))));
         }
         if y > r.h - foot {
             // More is below than fits.
@@ -4931,7 +4954,7 @@ impl App {
             // The person's menu also has their profile, ID and friend actions.
             b.x = r.x + m;
             acts.truncate(1);
-            acts.push(("More", Act::PersonMenu(user)));
+            acts.push(("More", Act::PersonMenu(user, self.guild_of(self.chan))));
             let labels = self.tw(acts[0].0, Face::Ui) + self.tw("More", Face::Ui);
             pad = self.px(20.0).min(((end - b.x - gap - labels) / 2).max(0));
         }

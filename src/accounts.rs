@@ -82,6 +82,12 @@ fn session(path: &Path) -> Option<String> {
     Some(t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
+/// Whose drafts or searches a file has, if it says so.
+fn owner(file: &[u8]) -> Option<Id> {
+    let v: serde_json::Value = serde_json::from_slice(file).ok()?;
+    v.get("user").or_else(|| v.get("account"))?.as_u64()
+}
+
 impl Accounts {
     pub fn load(root: PathBuf) -> Accounts {
         let read = std::fs::read_to_string(root.join("accounts.toml"));
@@ -192,14 +198,18 @@ impl Accounts {
         let key = Key { instance: instance.into(), user: user.id };
         let dir = self.dir(&key);
         let was = (self.active.clone(), self.list.clone(), self.old.clone());
-        if self.left(instance).as_deref() == Some(token) {
-            if instance == HOME {
+        if !self.known(instance) {
+            let same = self.left(instance).as_deref() == Some(token);
+            if same && instance == HOME {
                 self.old = Some(key.clone());
             }
-            // Copies, so that going back to the version before finds everything.
+            // Copies, so that going back to the version before finds everything. After a
+            // session that ended, the files themselves say whose they are. What is here
+            // already is newer, also if the list of accounts was lost.
             let _ = crate::os::own_dir(&dir);
             for f in ["drafts", "searches"] {
-                if let Ok(b) = std::fs::read(self.before(instance, f)) {
+                let Ok(b) = std::fs::read(self.before(instance, f)) else { continue };
+                if owner(&b).map_or(same, |o| o == user.id) && !dir.join(f).exists() {
                     let _ = write(&dir.join(f), &b);
                 }
             }
@@ -257,16 +267,24 @@ impl Accounts {
 
     /// Signing out takes everything along that the account had here.
     pub fn forget(&mut self, instance: &str) {
+        // Someone else may have signed in since, in an earlier version. Theirs stays.
+        let there = instance::saved(&self.before(instance, "session"), instance);
+        let theirs = there.is_some() && there != self.token(instance);
         self.drop_session(instance);
         let old = self.old == self.active;
+        let user = self.active.as_ref().map(|k| k.user);
         if let Some(k) = self.active.take() {
             let _ = std::fs::remove_dir_all(self.dir(&k));
             self.list.retain(|a| a.key != k);
         }
-        if old || !self.known(instance) {
+        if !theirs && (old || !self.known(instance)) {
             // They were copied from there, or belong to a session without an account.
             for f in ["drafts", "searches", "places.toml"] {
-                let _ = std::fs::remove_file(self.before(instance, f));
+                let path = self.before(instance, f);
+                let of = std::fs::read(&path).ok().and_then(|b| owner(&b));
+                if of.is_none() || user.is_none() || of == user {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
         if old {
@@ -540,6 +558,40 @@ mod tests {
             assert_eq!(mode(d.0.join(f)), 0, "{f}");
         }
         assert!(!read(&d, "accounts.toml").unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn drafts_move_to_the_account_they_are_from() {
+        let d = dir("owner");
+        std::fs::write(d.0.join("session"), "ended").unwrap();
+        std::fs::write(d.0.join("drafts"), r#"{"user":5}"#).unwrap();
+        std::fs::write(d.0.join("searches"), r#"{"account":6}"#).unwrap();
+        // The session ended, so there is another one now. The files say whose they are.
+        let mut a = Accounts::load(d.0.clone());
+        a.arrived(HOME, &who(5, "me"), "new").unwrap();
+        assert_eq!(read(&d, "accounts/fluxer.com/5/drafts").as_deref(), Some(r#"{"user":5}"#));
+        assert!(read(&d, "accounts/fluxer.com/5/searches").is_none());
+        // The list of accounts is lost. What was written since isn't replaced.
+        std::fs::write(d.0.join("accounts/fluxer.com/5/drafts"), "newer").unwrap();
+        std::fs::remove_file(d.0.join("accounts.toml")).unwrap();
+        let mut a = Accounts::load(d.0.clone());
+        a.arrived(HOME, &who(5, "me"), "new").unwrap();
+        assert_eq!(read(&d, "accounts/fluxer.com/5/drafts").as_deref(), Some("newer"));
+    }
+
+    #[test]
+    fn signing_out_leaves_what_someone_else_wrote_in_an_earlier_version() {
+        let d = dir("theirs");
+        std::fs::write(d.0.join("session"), "one").unwrap();
+        std::fs::write(d.0.join("drafts"), r#"{"user":5}"#).unwrap();
+        let mut a = Accounts::load(d.0.clone());
+        a.arrived(HOME, &who(5, "me"), "one").unwrap();
+        std::fs::write(d.0.join("session"), "theirs").unwrap();
+        std::fs::write(d.0.join("drafts"), r#"{"user":6}"#).unwrap();
+        a.forget(HOME);
+        assert!(!d.0.join("accounts/fluxer.com/5").exists());
+        assert_eq!(read(&d, "session").as_deref(), Some("theirs"));
+        assert_eq!(read(&d, "drafts").as_deref(), Some(r#"{"user":6}"#));
     }
 
     #[test]

@@ -12,6 +12,7 @@ pub(crate) fn danger(a: &Act) -> bool {
             | Act::AskDelete(_)
             | Act::Group(crate::group::Do::Leave(..))
             | Act::Sure(..)
+            | Act::Erase(..)
             | Act::Judge(crate::judge::Do::Open(..))
     )
 }
@@ -43,7 +44,7 @@ pub(super) fn glyph(label: &str, a: &Act) -> Option<Sign> {
     use Glyph::*;
     let menu = |g| Some(Sign::Menu(g));
     match a {
-        Act::More(_) | Act::PersonMenu(_) => return menu(Right),
+        Act::More(_) | Act::PersonMenu(..) => return menu(Right),
         Act::Picker(..) | Act::Express(Express::Who(..)) => return Some(Sign::React),
         Act::Reply(_) => return Some(Sign::Reply),
         Act::Forward(_) => return Some(Sign::Forward),
@@ -86,7 +87,7 @@ pub(super) fn glyph(label: &str, a: &Act) -> Option<Sign> {
         (&["Pin ", "Unpin "], Sign::Pins),
         (&["Favourite ", "Remove this sticker"], Sign::Favourites),
         (&["Publish", "Follow announcements"], Sign::Announcement),
-        (&["Translate"], Sign::Menu(Translate)),
+        (&["Open in Google"], Sign::Menu(Translate)),
         (&["Reverse image"], Sign::Search),
         (&["Open link", "Open emoji", "Open sticker", "Open in another"], Sign::Menu(Outside)),
         (&["Hide link previews", "Show link previews"], Sign::Menu(Unlink)),

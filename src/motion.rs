@@ -394,6 +394,13 @@ impl App {
         }
         if !m.rolls.is_empty() {
             self.dirty = self.dirty.union(&self.area_msgs);
+            // The message can also be among those that were found, or in the inbox.
+            if self.search.is_some() || self.modview.is_some() {
+                self.dirty = self.dirty.union(&self.area_right);
+            }
+            if self.popup.is_some() {
+                self.dirty = self.dirty.union(&m.panel);
+            }
             m.rolls.retain(|r| r.4.elapsed().as_secs_f32() < ROLL);
             busy |= !m.rolls.is_empty();
         }

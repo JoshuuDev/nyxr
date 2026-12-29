@@ -101,7 +101,7 @@ impl App {
             if !i.hits.is_empty() {
                 menu.extend([line(), ("Mark all as read".into(), Act::Inbox(Inside::ReadMentions))]);
             }
-        } else if !self.d.inbox_unread().is_empty() {
+        } else if self.d.any_unread() {
             menu.push(("Mark all as read".into(), Act::Inbox(Inside::AskReadAll)));
         }
         menu
@@ -220,7 +220,11 @@ impl App {
                 }
             })
             .collect();
-        let foot = (all.len() > i.length).then(|| ("Show more".into(), true));
+        let foot = if i.lost {
+            Some(("Couldn't load some messages. Try again".into(), true))
+        } else {
+            (all.len() > i.length).then(|| ("Show more".into(), true))
+        };
         i.scroll = self.blocks_view(cv, view, blocks, foot, i.scroll, Act::Inbox(Inside::More));
     }
 

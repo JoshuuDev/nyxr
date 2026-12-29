@@ -53,11 +53,18 @@ shot menus-cleared.png
 right 130 125
 wait 200
 shot menus-channel.png
-press Sure(*bulk-delete-mine
+press Erase(
 wait 200
 shot menus-erase.png
-press Do(*bulk-delete-mine
-wait 500
+press EndDevice(Continue)
+hover EndDevice(Submit)
+type 111111
+press EndDevice(Submit)
+wait 400
+type 153682
+press EndDevice(Submit)
+wait 600
+shot menus-erased.png
 press-right View(Guild(
 wait 200
 shot menus-server.png

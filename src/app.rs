@@ -315,6 +315,8 @@ pub enum Act {
     ShowBadge(usize),
     LinkAccount(me::connections::Action),
     EndDevice(crate::devices::Action),
+    /// Deletes what the account wrote in a channel, or in all of a server.
+    Erase(Id, bool),
     Zone(me::zone::Action),
     GuildDms {
         guild: Id,
@@ -330,7 +332,8 @@ pub enum Act {
     Mod(crate::modview::Do),
     Report(crate::report::Do),
     Admin(Id, Page),
-    PersonMenu(Id),
+    /// Someone, and the server that is meant: what is listed can be from another than the open one.
+    PersonMenu(Id, Id),
     Invite(Id),
     Invitation(crate::admin::invite::Do),
     PickEmoji,
@@ -2575,7 +2578,8 @@ impl App {
             s.again = known.is_some();
             // What was found the last time, until the answer is here.
             if let Some((hits, total)) = known {
-                s.hits.extend(hits.into_iter().filter(|m| self.d.gate(m.channel_id).is_none()));
+                let seen = |c: Id| self.d.sees(c) && self.d.gate(c).is_none();
+                s.hits.extend(hits.into_iter().filter(|m| seen(m.channel_id)));
                 s.total = total;
             }
         }
@@ -2871,6 +2875,14 @@ impl App {
                     }
                 }
                 self.shelf.copies(p.id).for_each(|m| amend(m, (*p).clone()));
+                let mut listed = false;
+                for m in self.inbox().into_iter().flat_map(|i| i.messages_mut()).filter(|m| m.id == p.id) {
+                    amend(m, (*p).clone());
+                    listed = true;
+                }
+                if listed {
+                    self.all();
+                }
                 for m in self.modview.iter_mut().flat_map(|v| v.said_mut()).filter(|m| m.id == p.id) {
                     amend(m, (*p).clone());
                     self.dirty = self.dirty.union(&self.area_right);
@@ -2889,7 +2901,8 @@ impl App {
             Ev::Previews(b) => self.previews_came(b),
             Ev::Delete { channel, ids } => {
                 self.mod_gone(channel, &ids);
-                ids.iter().for_each(|id| self.unmention(*id));
+                self.inbox_deleted(&ids);
+                self.post_gone(channel, &ids);
                 self.bookmark_deleted(&ids);
                 self.shelf.deleted(&ids);
                 self.unpick(&ids);
@@ -2919,13 +2932,16 @@ impl App {
                     self.all();
                 }
             }
-            Ev::Reactors { message, emoji, users } => {
-                self.who_known(message, &emoji, users.as_deref());
+            Ev::Reactors { all, message, emoji, users } => {
+                if all {
+                    self.who_known(message, &emoji, users.as_deref());
+                }
                 self.tip_known(message, emoji, users);
             }
             Ev::PieceHome(id, home) => self.piece_known(id, home),
             Ev::Reaction { ev, add } => {
                 self.tip_changed(ev.message_id, &ev.emoji, ev.user_id, add);
+                self.who_changed(ev.message_id, &ev.emoji, ev.user_id, add);
                 let mine = ev.user_id == self.d.me.id;
                 let count = |a: &App| {
                     let m = a.shown(ev.message_id)?;
@@ -3056,6 +3072,7 @@ impl App {
                 let had_tabs = self.cfg.tabs.is_some();
                 self.check_tabs();
                 self.logs.remove(&id);
+                self.shelf.forget_link(id);
                 self.lay.forget(id);
                 if self.chan != 0 && !self.d.channels.contains_key(&self.chan) {
                     // A closed chat can be reopened with its draft intact.
@@ -3859,6 +3876,7 @@ impl App {
             Err(_) => log.error = Some(at),
         }
         self.ask_members(channel);
+        self.spare_logs();
         self.want_ack();
         self.tidy_at = Some(Instant::now() + Duration::from_secs(4));
         self.all();
@@ -3981,6 +3999,7 @@ impl App {
                 log.msgs.insert(i, m);
             }
         }
+        self.spare_logs();
         if back {
             self.act(Act::Bottom);
         }
@@ -4343,7 +4362,13 @@ impl App {
                 if same && react.is_none() {
                     self.close();
                 } else {
-                    self.popup = Some(Popup::Picker { tab, q: String::new(), react, scroll: 0.0 });
+                    let picker = Popup::Picker { tab, q: String::new(), react, scroll: 0.0 };
+                    if react.is_some() {
+                        // What the message is in stays below, or nobody knows where it is.
+                        self.over(picker);
+                    } else {
+                        self.popup = Some(picker);
+                    }
                     self.fetch_grid(false);
                 }
             }
@@ -4462,6 +4487,7 @@ impl App {
             Act::Do(r) => self.request(*r),
             Act::GuildDms { guild, bots, allow } => self.guild_dms(guild, bots, allow),
             Act::EndDevice(action) => self.end_device(action),
+            Act::Erase(id, all) => self.confirm_erase(id, all),
             Act::Zone(action) => self.edit_zone(action),
             Act::LinkAccount(action) => self.link_account(action),
             Act::ShowBadge(i) => self.profile_badges(Some(i)),
@@ -4480,8 +4506,8 @@ impl App {
             Act::Judge(d) => self.judge(d),
             Act::Mod(d) => self.moderate(d),
             Act::Report(d) => self.report(d),
-            Act::PersonMenu(u) => {
-                let items = self.person_items(u);
+            Act::PersonMenu(u, guild) => {
+                let items = self.person_items(u, guild);
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
             Act::Invite(c) => self.create_invite(c),
@@ -5929,7 +5955,8 @@ impl App {
         if self.ack_at.is_some_and(|t| t <= now) {
             self.ack_at = None;
             let c = self.chan;
-            let at_end = self.logs.get(&c).is_some_and(|l| l.loaded && !l.newer && l.scroll < 40.0);
+            // What is kept from before doesn't show what is new until the answer comes.
+            let at_end = self.logs.get(&c).is_some_and(|l| l.loaded && l.old.is_none() && !l.newer && l.scroll < 40.0);
             if self.focused && (at_end || self.in_forum()) && (self.d.fresh(c) || self.d.mentions(c) > 0) {
                 self.ack(c);
             }

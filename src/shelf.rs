@@ -38,11 +38,12 @@ struct Search {
 }
 
 impl Shelf {
-    /// A new session began. Names may stay, or everybody's messages would blink.
+    /// A new session began. Names may stay, or everybody's messages would blink. But a
+    /// private thread may have been left in the meantime.
     pub fn renew(&mut self) {
         self.searches.clear();
         self.profiles.clear();
-        self.links.retain(|_, l| l.1.is_some());
+        self.links.retain(|_, l| l.1.as_ref().is_some_and(|c| c.kind != 12));
     }
 
     pub fn found(&self, key: &str) -> Option<(Vec<Message>, u32)> {
@@ -104,8 +105,15 @@ impl Shelf {
         Err(true)
     }
 
+    /// Without the membership: whoever is in a thread has it in the lists.
     pub fn keep_link(&mut self, c: &Channel) {
-        self.links.insert(c.id, (Instant::now(), Some(Box::new(c.clone()))));
+        let c = Channel { member: None, ..c.clone() };
+        self.links.insert(c.id, (Instant::now(), Some(Box::new(c))));
+    }
+
+    /// It was left or deleted.
+    pub fn forget_link(&mut self, id: Id) {
+        self.links.remove(&id);
     }
 }
 

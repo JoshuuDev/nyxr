@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 /// How much memory the pictures decoded ahead may take, and how many there are at least and at most.
 const ROOM: usize = 24 << 20;
-const FEW: usize = 3;
+const FEW: usize = 2;
 const MANY: usize = 16;
 /// Pieces of sound that wait for the player.
 const PIECES: usize = 200;
@@ -162,7 +162,8 @@ fn play(ports: &Ports, shared: &Shared, tx: &Tx) -> Result<(), ()> {
             shared.wake.notify_all();
         }
         let next = a.pictures.front().map(|p| p.0);
-        let ready = a.ended || a.full();
+        let ended = a.ended;
+        let ready = ended || a.full();
         if let Some(ms) = next.filter(|ms| preview || *ms < clock.ms) {
             let now = Instant::now();
             let at = due.filter(|_| !preview).map_or(now, |d| d - Duration::from_millis((clock.ms - ms) as u64));
@@ -192,12 +193,22 @@ fn play(ports: &Ports, shared: &Shared, tx: &Tx) -> Result<(), ()> {
         if next.is_some_and(|ms| ms > clock.ms + 10_000) {
             return Err(());
         }
-        let over = a.ended && next.is_none() && clock.samples.is_empty();
+        let over = ended && next.is_none() && clock.samples.is_empty();
         if over && !shown {
             return Err(());
         }
+        if s.paused {
+            // Only a picture was to come. Where there is none, nothing is waited for, and
+            // nothing is heard before it goes on.
+            if ready {
+                preview = false;
+            } else {
+                s = shared.wake.wait(s).unwrap();
+            }
+            continue;
+        }
         // Nothing to show yet, or no sound although some may still come.
-        let starved = next.is_none() && !a.ended && clock.samples.len() < HOLD;
+        let starved = next.is_none() && !ended && clock.samples.len() < HOLD;
         if starved || !ready && (filling || heard && clock.samples.len() < 960) {
             filling |= starved;
             due = None;
@@ -292,6 +303,41 @@ mod tests {
             // On a busy machine some may come and go before we look.
             assert!(seen.len() > 75, "{} of 90 with sound {early} ms early", seen.len());
         }
+    }
+
+    #[test]
+    fn a_jump_while_paused_to_where_only_sound_is_left_stays_silent() {
+        let shared = Shared::default();
+        {
+            let mut s = shared.state.lock().unwrap();
+            s.paused = true;
+            s.ahead.jump(500);
+            s.ahead.sounds.extend((0..10).map(|i| (500 + 20 * i, vec![0.1; 1920])));
+            s.ahead.ended = true;
+        }
+        std::thread::scope(|scope| {
+            let (send, got) = std::sync::mpsc::channel();
+            let tx: Tx = Arc::new(move |_| _ = send.send(()));
+            let to = &shared;
+            let film = scope.spawn(move || play(&Ports::test(), to, &tx));
+            // Playing all of that would take 200 ms.
+            std::thread::sleep(Duration::from_millis(900));
+            assert!(!film.is_finished());
+            shared.state.lock().unwrap().paused = false;
+            shared.wake.notify_all();
+            // Now it plays to the end, which never had a picture.
+            assert_eq!(film.join().unwrap(), Err(()));
+            assert!(got.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn large_pictures_stay_within_their_room() {
+        let mut a = Ahead::default();
+        while !a.full() {
+            a.pictures.push_back((0, 1., Picture { w: 3840, h: 2160, ..Picture::default() }));
+        }
+        assert!(a.pictures.len() * 3840 * 2160 * 3 / 2 <= ROOM);
     }
 
     #[test]

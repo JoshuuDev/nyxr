@@ -1350,7 +1350,7 @@ impl App {
             let name = self.d.user_name(id, guild);
             let nx = row.x + s + self.px(14.0);
             self.txt(cv, &name, nx, row.y + rh / 2, row.right() - nx, Face::Ui, c.text);
-            self.hits.push(crate::app::Hit { r: row, act: Act::Profile(id), alt: Some(Act::PersonMenu(id)) });
+            self.hits.push(crate::app::Hit { r: row, act: Act::Profile(id), alt: Some(Act::PersonMenu(id, guild)) });
         }
         let last = Rect::new(view.x, ry, view.w, rh);
         if v.busy {

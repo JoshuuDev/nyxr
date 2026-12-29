@@ -126,7 +126,7 @@ impl App {
         let gap = self.px(6.0);
         let cw = if count.is_empty() { 0 } else { self.tw(&count, Face::Small) + gap };
         let used = self.txt(cv, &name, x, cy, (right - x - cw).max(0), if flux { Face::Small } else { Face::Ui }, col);
-        let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
+        let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id, v.guild_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt: alt.clone() });
         if cw > 0 {
             // Easier to hit than the number alone.
@@ -156,7 +156,7 @@ impl App {
         let (right, watch) = self.voice_marks(cv, r, &v, false);
         let x = icon.right() + self.px(8.0);
         self.txt(cv, conn, x, r.y + r.h / 2, (right - x).max(0), if flux { Face::Small } else { Face::Ui }, c.muted);
-        let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
+        let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id, v.guild_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });
         if let Some(at) = watch {
             self.on(at.intersect(&list), Act::Watch(v.connection_id));

@@ -1,7 +1,7 @@
 //! What a right click offers, in the order that Fluxer has it. What only nyxr
 //! has stands together, above the entries that take something away.
 
-use crate::admin::{gap, req, sure, Ask, MESSAGES, SEND};
+use crate::admin::{gap, req, sure, Ask, MESSAGES};
 use crate::app::{Act, App, Popup, Tab};
 use crate::express::{self, Piece};
 use crate::model::{Channel, Emoji, Id, Message};
@@ -37,40 +37,28 @@ impl App {
         self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items: arranged(items) });
     }
 
-    /// Asks first, and then deletes everything the account ever wrote there.
-    fn erase_mine(&self, path: String, place: String) -> Item {
-        let r = req("POST", path, json!({}), "Deleted your messages.");
-        ("Delete my messages".into(), sure(format!("Delete every message you ever sent in {place}, for good"), r))
-    }
-
     pub(crate) fn erase_in(&self, id: Id) -> Option<Item> {
         let c = self.d.channels.get(&id)?;
         if c.kind == 4 || !c.has_text() && !c.is_forum() || self.system_dm(id) {
             return None;
         }
-        let name = self.d.chan_name(id);
-        let place = match c.kind {
-            1 => format!("the chat with {name}"),
-            3 => name,
-            _ if c.is_forum() || self.d.has_threads(c) => format!("{}{name} and its threads", c.mark()),
-            _ if c.is_thread() => name,
-            _ => format!("{}{name}", c.mark()),
-        };
-        Some(self.erase_mine(format!("/channels/{id}/messages/bulk-delete-mine"), place))
+        Some(("Delete my messages".into(), Act::Erase(id, false)))
     }
 
     fn publish_item(&self, m: &Message) -> Option<Item> {
-        let news = self.d.channels.get(&m.channel_id).is_some_and(|c| c.kind == 5);
+        let on = |g: Id| !self.d.guild(g).is_some_and(|g| g.announcements_off);
+        let news = self.d.channels.get(&m.channel_id).is_some_and(|c| c.kind == 5 && on(c.guild_id));
         let plain = m.kind == 0 && m.poll.is_none() && m.message_snapshots.is_empty();
         let may = m.author.id == self.d.me.id || self.d.can_in(m.channel_id, MESSAGES);
         let r = req("POST", format!("/channels/{}/messages/{}/crosspost", m.channel_id, m.id), json!({}), "Published.");
-        (news && plain && m.flags & (PUBLISHED | COPY) == 0 && may && self.d.can_in(m.channel_id, SEND))
+        (news && plain && m.flags & (PUBLISHED | COPY) == 0 && may && self.d.silenced(m.channel_id).is_none())
             .then(|| ("Publish".into(), Act::Do(Box::new(r))))
     }
 
     /// Opens a page that translates a message, as Fluxer does.
     fn translate_item(&self, m: &Message) -> Option<Item> {
-        if !self.cfg.display.translate || crate::system::is(m.kind) {
+        let hidden = m.webhook_id == 0 && self.d.blocked(m.author.id) && !self.revealed.contains(&m.id);
+        if !self.cfg.display.translate || crate::system::is(m.kind) || hidden {
             return None;
         }
         // What is hidden stays so: only what can be read here is sent.
@@ -78,12 +66,14 @@ impl App {
             Act::CopyText(t) if s == "Copy text" => Some(t),
             _ => None,
         })?;
-        Some(("Translate".into(), Act::Url(translator(&words))))
+        Some(("Open in Google Translate".into(), Act::Url(translator(&words))))
     }
 
     /// Whether the reactions of others can be taken away.
     pub(crate) fn clears_reactions(&self, m: &Message) -> bool {
-        self.guild_of(m.channel_id) != 0 && self.d.can_in(m.channel_id, MESSAGES)
+        // Nothing changes in a closed thread.
+        let open = self.d.channels.get(&m.channel_id).is_some_and(|c| c.guild_id != 0 && !c.archived());
+        open && self.d.can_in(m.channel_id, MESSAGES)
     }
 
     fn clear_items(&self, m: &Message) -> Vec<Item> {
@@ -155,7 +145,7 @@ impl App {
         // Only nyxr has these.
         let (tools, deeds) = split(self.judge_message_items(&m));
         if m.webhook_id == 0 {
-            v.push(("User actions".into(), Act::PersonMenu(m.author.id)));
+            v.push(("User actions".into(), Act::PersonMenu(m.author.id, self.guild_of(chan))));
             v.push(copy("user ID", m.author.id));
         }
         v.extend(markdown);
@@ -376,8 +366,7 @@ impl App {
         v.push(("Unread badges".into(), Act::BadgeMenu(g, 0)));
         v.extend(self.move_items(crate::folders::What::Server(g)));
         v.push(gap());
-        let name = self.d.guild(g).map(|g| g.name.clone()).unwrap_or_default();
-        v.push(self.erase_mine(format!("/users/@me/guilds/{g}/messages/bulk-delete-mine"), format!("all of {name}")));
+        v.push(("Delete my messages".into(), Act::Erase(g, true)));
         // Reporting comes before leaving.
         last.sort_by_key(|i| !matches!(i.1, Act::Report(_)));
         v.extend(last.into_iter().filter(|i| !i.0.is_empty()));

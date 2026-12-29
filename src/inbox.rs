@@ -42,7 +42,6 @@ pub const PREVIEW: usize = 5;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Do {
-    /// Opens the inbox, or closes it.
     /// Opens it at the right, or closes it.
     Open,
     /// The same at the left, beside the button there.
@@ -60,6 +59,18 @@ pub enum Do {
     AskReadAll,
     ReadAll,
 }
+impl Do {
+    /// What the keyboard finds a button by when the list moves.
+    pub fn mark(&self) -> Option<Id> {
+        match self {
+            Do::Visit(chan, 0) => Some(*chan),
+            Do::Visit(_, msg) => Some(*msg),
+            Do::Remove(i) => Some(i ^ 1),
+            Do::Fold(i) => Some(i ^ 2),
+            _ => None,
+        }
+    }
+}
 
 /// Held only while the inbox is open.
 #[derive(Default)]
@@ -73,6 +84,8 @@ pub struct Inbox {
     pub previews: HashMap<Id, Vec<Message>>,
     pub shut: HashSet<Id>,
     asked: HashSet<Id>,
+    /// Whether some of them couldn't be loaded.
+    pub lost: bool,
     pub length: usize,
     pub hits: Vec<Message>,
     /// The question whose answer is awaited.
@@ -119,6 +132,10 @@ impl Data {
             .collect();
         v.sort_unstable_by(|a, b| b.cmp(a));
         v.into_iter().map(|c| c.1).collect()
+    }
+
+    pub fn any_unread(&self) -> bool {
+        self.channels.values().any(|c| c.has_text() && self.in_inbox(c))
     }
 
     /// Mentions pass through a mute, but never through a disabled badge.
@@ -223,7 +240,9 @@ impl App {
                 if i.mentions {
                     return self.fetch_mentions(true);
                 }
-                i.length += CHANNELS;
+                if !i.lost {
+                    i.length += CHANNELS;
+                }
                 self.fetch_previews();
             }
             Do::Fold(id) => {
@@ -323,6 +342,7 @@ impl App {
         let Some(i) = self.inbox() else { return };
         let mut wanted: Vec<Id> = all.into_iter().take(i.length).filter(|id| !i.asked.contains(id)).collect();
         i.asked.extend(&wanted);
+        i.lost = false;
         wanted.retain(|id| self.d.gate(*id).is_none());
         for part in wanted.chunks(CHANNELS) {
             let asks: Vec<Value> = (part.iter())
@@ -335,14 +355,26 @@ impl App {
                     v
                 })
                 .collect();
+            let part = part.to_vec();
             self.net.side(move |h| {
-                let answer = h.call("POST", "/channels/messages/bulk", Some(json!({"requests": asks}))).ok()?;
-                Some(Ev::Previews(serde_json::from_slice(&answer).ok()?))
+                let answer = h.call("POST", "/channels/messages/bulk", Some(json!({"requests": asks})));
+                Some(Ev::Previews(answer.ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or(part)))
             });
         }
     }
 
-    pub fn previews_came(&mut self, b: Bulk) {
+    /// The messages came, or nothing for these channels.
+    pub fn previews_came(&mut self, res: Result<Bulk, Vec<Id>>) {
+        let b = match res {
+            Ok(b) => b,
+            Err(ids) => {
+                if let Some(i) = self.inbox() {
+                    i.asked.retain(|id| !ids.contains(id));
+                    i.lost = true;
+                }
+                return self.all();
+            }
+        };
         for mut c in b.channels {
             c.messages.sort_unstable_by_key(|m| m.id);
             for m in &mut c.messages {
@@ -417,11 +449,19 @@ impl App {
         }
     }
 
-    /// Takes one mention off the list: removed here or elsewhere, or deleted.
+    /// Takes one mention off the list, here or elsewhere. Its channel may still be unread.
     pub fn unmention(&mut self, id: Id) {
         if let Some(i) = self.inbox() {
             i.hits.retain(|m| m.id != id);
-            i.previews.values_mut().for_each(|v| v.retain(|m| m.id != id));
+            self.all();
+        }
+    }
+
+    /// Messages were deleted.
+    pub fn inbox_deleted(&mut self, ids: &[Id]) {
+        if let Some(i) = self.inbox() {
+            i.hits.retain(|m| !ids.contains(&m.id));
+            i.previews.values_mut().for_each(|v| v.retain(|m| !ids.contains(&m.id)));
             self.all();
         }
     }
