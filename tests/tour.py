@@ -314,6 +314,8 @@ EXPECT = {
                  r'PATCH /webhooks/\d+ .*"avatar": "data:image/png', r'PATCH /webhooks/\d+ .*"avatar": null', r'PATCH /webhooks/\d+ .*"channel_id": "\d+"',
                  r'DELETE /webhooks/\d+ ', r'copied "http://127.0.0.1:\d+/api/webhooks/\d+/\*\*\*"'],
     "notes": [r'PUT /users/@me/notes/1001 .*"Met at the relay meet-up\.\\nLikes soldering\.\\nThird line"', r'PUT /users/@me/notes/1001 .*"Likes soldering and tea"', r'PUT /users/@me/notes/1001 \{"note": null\}', r'PUT /users/@me/notes/1003 .*"Owes me a coffee"'],
+    "trouble": [r'opened folder 20\d\d-\d\d-\d\d \d\d-\d\d-\d\d', r'copied "### What happened\?\\n\\nThe list went blank\\n', r'opened https://github.com/Lumice/nyxr/issues/new\?template=bug.yml',
+                r'log toast posted: Report copied', r'log toast erased: Report deleted', r'log toast menu: Report saved\. Close', r'log toast closed: Report saved'],
     "keys": [r'log composer .*: "gen"', r'log where by new keys: off-topic', r'log where by old keys: general'],
     "here": [r'PATCH /guilds/\d+/members/@me .*"nick": "Nyx on watch"', r'PATCH /guilds/\d+/members/@me .*"bio": "Keeps the night log.', r'PATCH /guilds/\d+/members/@me .*"avatar": "data:image/png',
              r'PATCH /guilds/\d+/members/@me .*"banner": "data:image/png', r'PATCH /guilds/\d+/members/@me \{"banner": null\}'],
@@ -456,6 +458,38 @@ def movie_libraries():
     return False
 
 
+def trouble_kept(where, session):
+    """What is wrong with the reports of the tour about them."""
+    bad = []
+    reports = sorted((where / "trouble").glob("*"))
+    if len(reports) != 4:
+        return [f"expected 4 reports: {reports}"]
+    if any(not (r / "screen.png").read_bytes().startswith(b"\x89PNG") for r in reports):
+        bad.append("a report has no picture")
+    said = [(r / "report.md").read_text() for r in reports]
+    for i, words in ((0, "### What did you expect?\n\nMessages\n"), (0, "again?\n\nOpen general\nWait\n"), (0, "NOT an official release"),
+                     (0, "channel: channel-A\n"), (0, "POST /channels/channel-A/messages 403 "), (1, "What happened?\n\nKept when closed\n"),
+                     (1, "open on top: a menu"), (3, "open on top: nothing"), (3, "button was off")):
+        if words not in said[i]:
+            bad.append(f"no {words!r} in report {i}: {said[i]!r}")
+    events = (reports[0] / "events.txt").read_text()
+    for line in (r"POST /channels/\d+/messages 200 ", r"POST /channels/\d+/messages 403 ", r"gateway: connection lost after", r"gateway: (resumed|ready)",
+                 r"voice: /users/1005 came back to /channels/\d+, dropped connection …-one", r"voice: /users/1005 left /channels/\d+, connection …-one, 0 of theirs there now"):
+        if not re.search(line, events):
+            bad.append(f"no line like {line} in the events: {events[-400:]!r}")
+    if (reports[3] / "events.txt").exists():
+        bad.append("events were kept without the button")
+    for i, text in enumerate(said):
+        if re.search(r"/(channels|guilds|users|messages)/\d|\d{15}", text):
+            bad.append(f"an ID is in report {i}")
+    for p in where.glob("trouble/*/*.*"):
+        if p.suffix != ".png" and (session in p.read_text() or "hush" in p.read_text()):
+            bad.append(f"something private is in {p.name}")
+    if os.name == "posix":
+        bad += [f"others can read {p.name}" for p in where.glob("trouble/**/*") if p.stat().st_mode & 0o77]
+    return bad
+
+
 def run(tour, binary, out, verbose=False, server_args=()):
     t0 = time.monotonic()
     port, bad = free_port(), []
@@ -539,6 +573,12 @@ def run(tour, binary, out, verbose=False, server_args=()):
             server.wait()
             if server.stdout:
                 server.stdout.close()
+        # Nothing about what went on is kept unless someone asks.
+        kept = pathlib.Path(d, "cache/nyxr")
+        if tour.stem == "trouble":
+            bad += trouble_kept(kept, session(base).read_text().strip())
+        elif (kept / "trouble").exists():
+            bad.append("a report was made without being asked for")
         if tour.stem == "devices":
             import mock_devices
             bad += mock_devices.check(log, p.stdout + p.stderr, conf)

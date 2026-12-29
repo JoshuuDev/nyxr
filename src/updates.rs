@@ -20,10 +20,21 @@ mod mac_update;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const RELEASE: bool = option_env!("NYXR_RELEASE").is_some();
+/// Says which one a build that isn't an official release is. Whoever builds it may set it.
+const BUILD: Option<&str> = option_env!("NYXR_BUILD");
 const INTERVAL: Duration = Duration::from_secs(12 * 3600);
 const NOTES: usize = 16 << 10;
 const DOWNLOAD: u64 = 32 << 20;
 const PROGRAM: u64 = 96 << 20;
+
+/// The version, and whether it is an official one.
+pub fn build() -> String {
+    match BUILD.filter(|b| !b.is_empty()) {
+        _ if RELEASE => format!("{VERSION}, official release"),
+        Some(b) => format!("{VERSION}, NOT an official release ({b})"),
+        None => format!("{VERSION}, NOT an official release"),
+    }
+}
 
 fn number(s: &str) -> Option<[u32; 3]> {
     let mut parts = s.split('.');

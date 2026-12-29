@@ -7,6 +7,7 @@ use crate::keep::{Keep, Kept};
 use crate::model::*;
 use crate::os::{poll, watch, Wake};
 use crate::stage::StageEv;
+use crate::trace;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue, Value};
 use std::net::TcpStream;
@@ -490,6 +491,9 @@ impl Http {
                 return Err("The session ended.".into());
             }
             let (know, what) = KNOW;
+            let began = Instant::now();
+            let what_for =
+                |how: &str| format!("{method} {} {how} after {} ms", trace::path(path), began.elapsed().as_millis());
             let mut b = ureq::http::Request::builder().method(method).uri(&url).header(know, what);
             if !token.is_empty() {
                 b = b.header("Authorization", token.as_str());
@@ -530,14 +534,21 @@ impl Http {
                     rq.send(ureq::SendBody::from_reader(&mut counted))
                 }
             };
-            let mut r = sent.map_err(|_| "Check your connection.".to_string())?;
+            let mut r = sent.map_err(|e| {
+                trace::note(|| what_for(&format!("failed ({})", trace::why(&e.to_string()))));
+                "Check your connection.".to_string()
+            })?;
             let status = r.status().as_u16();
-            let data = r
-                .body_mut()
-                .with_config()
-                .limit(32 << 20)
-                .read_to_vec()
-                .map_err(|_| "Incomplete reply. Check your connection.".to_string())?;
+            let data = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| {
+                trace::note(|| what_for(&format!("{status}, then failed ({})", trace::why(&e.to_string()))));
+                "Incomplete reply. Check your connection.".to_string()
+            })?;
+            trace::note(|| {
+                // Fluxer's own name for what went wrong says the most.
+                let v: Value =
+                    if status < 400 { Value::Null } else { serde_json::from_slice(&data).unwrap_or_default() };
+                what_for(&format!("{status} {}", trace::name(v["code"].as_str().unwrap_or_default())))
+            });
             if status == 429 && attempt < 2 {
                 let header = r.headers().get("retry-after").and_then(|v| v.to_str().ok());
                 if let Some(wait) = retry_in(header, &data) {
@@ -1091,6 +1102,18 @@ enum End {
     Left,
 }
 
+impl End {
+    fn says(&self) -> &str {
+        match self {
+            End::Retry(why) => why,
+            End::Fatal => "signed out",
+            End::Incompatible => "this version is too old",
+            End::Limited => "rate limited",
+            End::Left => "left",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Session {
     lost: Option<SystemTime>,
@@ -1110,6 +1133,7 @@ fn gateway(url: String, token: String, rx: mpsc::Receiver<Value>, wake: Wake, tx
         if wake.drain() {
             return;
         }
+        trace::note(|| format!("gateway: {} after {} s", end.says(), began.elapsed().as_secs()));
         match end {
             End::Left => return,
             End::Fatal => {
@@ -1202,7 +1226,10 @@ fn run_gateway(
     };
     let mut ws = match dial(&format!("{url}{sep}v=1&encoding=json")) {
         Ok(w) => w,
-        Err(_) => return End::Retry("connection failed".into()),
+        Err(e) => {
+            trace::note(|| format!("gateway: can't connect ({})", trace::why(&e)));
+            return End::Retry("connection failed".into());
+        }
     };
     if wake.drain() {
         return End::Left;
@@ -1279,11 +1306,15 @@ fn run_gateway(
                 }
                 Ok(Ws::Close(c)) => {
                     let code = c.as_ref().map_or(0, |c| u16::from(c.code));
+                    trace::note(|| format!("gateway: closed with {code}"));
                     return ses.close(code);
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => return End::Retry("connection lost".into()),
+                Err(e) => {
+                    trace::note(|| format!("gateway: can't read ({})", trace::why(&e.to_string())));
+                    return End::Retry("connection lost".into());
+                }
             }
         }
         let mut more = None;
@@ -1385,6 +1416,12 @@ pub fn skipped(name: &str, e: &serde_json::Error) -> String {
     format!("nyxr: skipped an event: {name}, line {} column {}", e.line(), e.column())
 }
 
+/// Says so, also in a report about a problem.
+pub fn skip(name: &str, e: &serde_json::Error) {
+    eprintln!("{}", skipped(name, e));
+    trace::note(|| format!("skipped an event: {}, line {} column {}", trace::name(name), e.line(), e.column()));
+}
+
 fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
     if matches!(name, "FAVORITE_ITEM_CREATE" | "FAVORITE_ITEM_UPDATE" | "FAVORITE_ITEM_DELETE") {
         if let Some(ev) = crate::bookmarks::event(name, d) {
@@ -1397,7 +1434,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         match serde_json::from_str(d) {
             Ok(v) => Some(v),
             Err(e) => {
-                eprintln!("{}", skipped(name, &e));
+                skip(name, &e);
                 None
             }
         }
@@ -1453,17 +1490,21 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         n if WATCHED.contains(&n) => match if ses.watched() { crate::modview::News::event(n, d.1) } else { Ok(None) } {
             Ok(news) => news.map(Ev::Watched),
             Err(e) => {
-                eprintln!("{}", skipped(n, &e));
+                skip(n, &e);
                 None
             }
         },
         "READY" => p::<Ready>(d).filter(|r| r.user.id != 0 && !r.session_id.is_empty()).map(|mut r| {
+            trace::note(|| "gateway: ready".into());
             r.traits = own_traits(d.1);
             ses.id = r.session_id.clone();
             ses.me = r.user.id;
             Ev::Ready(Box::new(r))
         }),
-        "RESUMED" => Some(Ev::Resumed),
+        "RESUMED" => {
+            trace::note(|| "gateway: resumed".into());
+            Some(Ev::Resumed)
+        }
         "MESSAGE_CREATE" => p(d).map(|m| Ev::Create(Box::new(m))),
         "MESSAGE_UPDATE" => p(d).map(|m| Ev::Update(Box::new(m))),
         "MESSAGE_REACTION_ADD" => p(d).map(|ev| Ev::Reaction { ev, add: true }),
@@ -1656,7 +1697,10 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                 }
             }
         }
-        _ => None,
+        _ => {
+            trace::note(|| format!("unknown event {}", trace::name(name)));
+            None
+        }
     };
     if let Some(e) = ev {
         tx(e);

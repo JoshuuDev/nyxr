@@ -29,6 +29,11 @@ use std::process::Command;
 
 pub const NAME: &str = "macOS";
 
+/// The system, for a report about a problem.
+pub fn system() -> String {
+    NAME.into()
+}
+
 /// Called first, before any other thread exists.
 pub fn start() {}
 /// The system takes freed memory back by itself.

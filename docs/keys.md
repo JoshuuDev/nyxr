@@ -57,7 +57,8 @@ In a [separate video window](calls.md#on-a-second-monitor), **F** and **F11** sw
 full screen on or off. **Esc** leaves full screen. The shortcuts to mute yourself,
 deafen and quit also work there.
 
-Streamer mode has no key until you give it one.
+Streamer mode has no key until you give it one. Neither has
+reporting a problem.
 
 Changed keys are kept in `~/.config/nyxr/config.toml`, where they can also be
 written by hand. An empty value takes a key away:

@@ -46,7 +46,7 @@ pub(crate) fn keywords(page: Page) -> &'static str {
         Page::Account => "devices sessions sign out logout switch server instance",
         Page::Apps => "authorized apps access",
         Page::Connections => "connections linked accounts",
-        Page::About => "version updates",
+        Page::About => "version updates something's wrong report problem bug",
     }
 }
 

@@ -90,6 +90,8 @@ mod theme;
 mod threads;
 mod tint;
 mod tips;
+mod trace;
+mod trouble;
 mod updates;
 mod upload;
 mod view;

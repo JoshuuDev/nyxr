@@ -86,6 +86,7 @@ pub enum Flip {
     CallSounds,
     MessageSounds,
     AutoUpdate,
+    Trouble,
 }
 
 const STATUS: [(&str, &str); 4] =
@@ -471,6 +472,11 @@ impl App {
             Flip::Push => self.set_push(),
             Flip::CallSounds => self.cfg.call_sounds = !self.cfg.call_sounds,
             Flip::MessageSounds => self.cfg.message_sounds = !self.cfg.message_sounds,
+            Flip::Trouble => {
+                self.cfg.trouble = !self.cfg.trouble;
+                crate::trace::set(self.cfg.trouble);
+                self.all();
+            }
         }
         self.cfg.save();
     }
@@ -772,6 +778,25 @@ impl App {
                     }
                     v.push(line);
                 }
+                use crate::trouble::Do;
+                v.push(heading("Report a problem"));
+                v.push(Line {
+                    text: "Something isn't working?".into(),
+                    hint: "Saves what nyxr was doing and asks about it. Nothing is sent.".into(),
+                    acts: vec![("Report a problem", Act::Trouble(Do::Behind))],
+                    ..Default::default()
+                });
+                let text = "Show the \"Something's wrong\" button";
+                v.push(Line {
+                    hint: "While it is on, reports also have the last five minutes of requests, errors and who joined or left voice.".into(),
+                    ..switch(text, self.cfg.trouble, Act::Flip(Flip::Trouble))
+                });
+                v.push(Line {
+                    text: "Saved reports".into(),
+                    hint: "Only on this computer. The ten newest are kept.".into(),
+                    acts: vec![("Open folder", Act::Trouble(Do::Folder))],
+                    ..Default::default()
+                });
             }
             Page::Apps => return self.apps_listing(),
             Page::ProfileBadges => return self.badge_listing(),

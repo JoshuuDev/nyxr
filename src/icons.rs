@@ -37,6 +37,7 @@ pub enum Sign {
     Find,
     Look,
     Settings,
+    Trouble,
     Search,
     Threads,
     Pins,
@@ -447,6 +448,12 @@ const BIN: &[S] = &[
     Line(&[(10.0, 10.5), (10.3, 16.5)]),
     Line(&[(14.0, 10.5), (13.7, 16.5)]),
 ];
+/// A triangle with an exclamation mark.
+const WARNING: &[S] = &[
+    Line(&[(12.0, 4.0), (21.0, 19.5), (3.0, 19.5), (12.0, 4.0)]),
+    Line(&[(12.0, 10.0), (12.0, 14.2)]),
+    Bold((12.0, 16.9), (12.0, 16.9), 2.0),
+];
 const DOTS: &[S] = &[
     Bold((5.0, 12.0), (5.0, 12.0), 3.4),
     Bold((12.0, 12.0), (12.0, 12.0), 3.4),
@@ -593,6 +600,7 @@ impl Sign {
             Sign::Find => ("find", "Find a channel or person", Some(Cmd::Find), FIND),
             Sign::Look => ("look", "Themes and layout", Some(Cmd::Themes), PALETTE),
             Sign::Settings => ("settings", "Settings", Some(Cmd::Settings), GEAR),
+            Sign::Trouble => ("report", "Something's wrong", Some(Cmd::Trouble), WARNING),
             Sign::Search => ("search", "Search messages", Some(Cmd::Search), LENS),
             Sign::Threads => ("threads", "Threads", None, TREE),
             Sign::Pins => ("pins", "Pinned messages", None, PIN),
@@ -999,7 +1007,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 98] = [
+    const ALL: [Sign; 99] = [
         Sign::InboxUnread,
         Sign::InboxSaved,
         Sign::InboxMentions,
@@ -1027,6 +1035,7 @@ mod tests {
         Sign::Find,
         Sign::Look,
         Sign::Settings,
+        Sign::Trouble,
         Sign::Search,
         Sign::Threads,
         Sign::Pins,

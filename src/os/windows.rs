@@ -28,6 +28,11 @@ use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 pub const NAME: &str = "Windows";
+
+/// The system, for a report about a problem.
+pub fn system() -> String {
+    NAME.into()
+}
 /// The stack of our threads. Only what is used of it takes memory, and the system's
 /// dialogs, which run on them, need more than we do.
 pub const STACK: usize = 2 << 20;

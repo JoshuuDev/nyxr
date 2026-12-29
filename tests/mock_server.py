@@ -296,7 +296,7 @@ def in_voice(u, chan, gid=None, conn=None, **kw):
     old = VOICE.get(conn, {"version": 0, "mute": False, "deaf": False, "self_mute": False, "self_deaf": False})
     away = old.get("channel_id") != chan
     kw = {"suppress": is_stage(chan) if away else old["suppress"], "request_to_speak_timestamp": None if away else old["request_to_speak_timestamp"], **kw}
-    v = {**old, "guild_id": gid, "channel_id": chan, "user_id": u["id"], "connection_id": conn, "session_id": "s", "self_video": False, "self_stream": False,
+    v = {**old, "guild_id": gid, "channel_id": chan, "user_id": u["id"], "connection_id": conn, "session_id": f"s-{conn}", "self_video": False, "self_stream": False,
          "is_mobile": False, "viewer_stream_keys": [], "member": None, **kw}
     v["version"] += 1
     if gid:
@@ -1049,6 +1049,10 @@ class H(BaseHTTPRequestHandler):
                 for u, conn, kw in [(USERS[1], "bison-rudd-9pm0", {"is_mobile": True, "self_mute": True, "self_deaf": True}),
                                     (USERS[3], "panga-census-3tse", {"self_mute": True}), (ME, "heron-attic-7kq2", {}), (ME, "tulip-ferry-1xzd", {"is_mobile": True})]:
                     emit("VOICE_STATE_UPDATE", in_voice(u, LOUNGE["id"], G0["id"], conn, **kw))
+            if text == "!return":
+                # Someone loses their connection, comes back with the same app and leaves. Nobody says that the old one is gone.
+                for conn, chan in [("lost-one", LOUNGE["id"]), ("back-one", LOUNGE["id"]), ("back-one", None)]:
+                    emit("VOICE_STATE_UPDATE", in_voice(USERS[5], chan, G0["id"], conn, session_id="s-returns"))
             if text == "!bustle":
                 # Two people come to the Lounge at once, and leave again.
                 for i, (u, chan) in enumerate([(4, LOUNGE["id"]), (5, LOUNGE["id"]), (4, None), (5, None)]):

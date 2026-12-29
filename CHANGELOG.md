@@ -24,6 +24,23 @@
 - The buttons in the message box lead straight from one menu to the next.
 - Favourite films saved from a link show a preview.
 
+**Voice**
+
+- Someone who lost their connection and came back to a voice channel no longer stays listed
+  there after they leave.
+
+**Reporting a problem**
+
+- Settings, About has "Report a problem". It saves a picture of the window and what nyxr
+  was doing in a folder, and asks what happened, what you expected and how to make it
+  happen again. The ten newest reports are kept.
+- "Report on GitHub" copies the report as text and opens nyxr's bug page to paste it into.
+  Servers, channels and people have letters in it instead of their IDs, and the picture is
+  left out, as it shows your messages. nyxr sends nothing by itself.
+- A switch there puts a "Something's wrong" button beside the settings button. While it is
+  on, reports also have the requests, errors and who joined or left voice in the last five
+  minutes, without your session or what anyone wrote. Reporting a problem can have a key in Settings, Keys.
+
 ## 0.8.1
 
 - nyxr starts from the menu of desktops that don't look for programs in `~/.local/bin`,

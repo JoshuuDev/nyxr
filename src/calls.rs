@@ -16,6 +16,7 @@ use crate::icons::Sign;
 use crate::model::*;
 use crate::net::Ev;
 use crate::talk::{MIC, NOISE, OUTPUT, SOUNDS};
+use crate::trace;
 use crate::view::display::{Change, SATURATION};
 use crate::view::Face;
 use crate::voice::{self, Choice, Cue, Grant, News, Ports};
@@ -252,11 +253,53 @@ impl Data {
             Some(old) if old.version > v.version => false,
             Some(old) if *old == v => false,
             _ => {
+                self.came_back(&v);
                 self.voices.insert(v.connection_id.clone(), v);
                 true
             }
         }
     }
+
+    /// An app that lost its connection comes back to the channel with a new one, and Fluxer
+    /// may not say that the old one is gone. Our own calls look after themselves.
+    fn came_back(&mut self, v: &VoiceState) {
+        if v.session_id.is_empty() || v.user_id == self.me.id {
+            return;
+        }
+        self.voices.retain(|conn, o| {
+            let old = *conn != v.connection_id
+                && (o.user_id, o.channel_id) == (v.user_id, v.channel_id)
+                && o.session_id == v.session_id;
+            if old {
+                let (user, chan) = (o.user_id, o.channel_id);
+                trace::note(|| {
+                    format!("voice: /users/{user} came back to /channels/{chan}, dropped connection {}", tail(conn))
+                });
+            }
+            !old
+        });
+    }
+
+    /// What a report says of someone who came, left or moved. `was` is where this connection
+    /// was before. Nothing else about them is noted.
+    fn went(&self, was: Id, user: Id, chan: Id, conn: &str) -> Option<String> {
+        let what = match (was, chan) {
+            (0, 0) => "left, but wasn't known to be there".into(),
+            (0, _) => format!("came to /channels/{chan}"),
+            (_, 0) => format!("left /channels/{was}"),
+            _ if was == chan => return None,
+            _ => format!("moved from /channels/{was} to /channels/{chan}"),
+        };
+        let at = if chan == 0 { was } else { chan };
+        let there = self.voices.values().filter(|v| v.user_id == user && v.channel_id == at && at != 0).count();
+        Some(format!("voice: /users/{user} {what}, connection {}, {there} of theirs there now", tail(conn)))
+    }
+}
+
+/// Enough of a connection's name to tell it from the others.
+fn tail(conn: &str) -> String {
+    let from = conn.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+    format!("…{}", &conn[from..])
 }
 
 /// What to say when joining is refused, or None for what is no refusal.
@@ -778,6 +821,7 @@ impl App {
         let ours = self.voice.call.as_ref().is_some_and(|c| !c.conn.is_empty() && c.conn == v.connection_id);
         let (chan, muted) = (v.channel_id, v.mute);
         let old = self.d.voices.get(&v.connection_id);
+        let was_in = old.map_or(0, |o| o.channel_id);
         if chan != 0 && old.is_some_and(|o| o.version > v.version) {
             return;
         }
@@ -785,7 +829,14 @@ impl App {
         let was = old.is_some_and(|o| o.mute);
         let before = self.company().filter(|_| !ours);
         let part = self.my_part().filter(|_| ours && chan != 0);
+        // Only of the server that is open or has our call. Others would crowd out the rest.
+        let near =
+            v.guild_id == self.guild_of(self.chan) || self.voice.call.as_ref().is_some_and(|c| c.guild == v.guild_id);
+        let (user, conn) = (v.user_id, v.connection_id.clone());
         let changed = self.d.heard_of(v);
+        if let Some(line) = near.then(|| self.d.went(was_in, user, chan, &conn)).flatten() {
+            trace::note(|| line);
+        }
         if changed && ours && chan != 0 {
             if self.d.gate(chan).is_some() {
                 self.leave();
@@ -1793,6 +1844,57 @@ mod tests {
         assert_eq!(d.in_voice(2).len(), 1);
         assert!(d.heard_of(state("a", 0, 4)));
         assert!(d.voices.is_empty());
+    }
+
+    #[test]
+    fn who_comes_back_leaves_no_old_connection_behind() {
+        let of = |conn: &str, session: &str, chan| VoiceState { session_id: session.into(), ..state(conn, chan, 1) };
+        let mut d = Data::default();
+        d.heard_of(of("old", "app", 1));
+        d.heard_of(of("phone", "other", 1));
+        d.heard_of(of("elsewhere", "app", 2));
+        d.heard_of(VoiceState { user_id: 6, ..of("someone", "app", 1) });
+        d.heard_of(of("new", "app", 1));
+        let there = |d: &Data| {
+            let mut all: Vec<_> = d.voices.keys().cloned().collect();
+            all.sort();
+            all.join(" ")
+        };
+        assert_eq!(there(&d), "elsewhere new phone someone", "only the same app in the same channel");
+        // A late word about the old connection changes nothing.
+        assert!(!d.heard_of(of("old", "app", 0)));
+        d.heard_of(of("new", "app", 0));
+        assert_eq!(there(&d), "elsewhere phone someone");
+        d.heard_of(of("phone", "other", 0));
+        assert_eq!(d.in_voice(1).iter().map(|v| v.user_id).collect::<Vec<_>>(), [6]);
+        // Without a session nobody knows whether it is the same app.
+        d.heard_of(state("a", 3, 1));
+        d.heard_of(state("b", 3, 1));
+        assert_eq!(d.in_voice(3).len(), 2);
+        // Our own call must not lose its connection to an older one.
+        d.me.id = 5;
+        d.heard_of(of("mine", "app", 4));
+        d.heard_of(of("before", "app", 4));
+        assert_eq!(d.in_voice(4).len(), 2);
+    }
+
+    #[test]
+    fn a_report_says_who_came_and_left() {
+        let mut d = Data::default();
+        d.heard_of(state("connection-a", 1, 1));
+        d.heard_of(state("connection-b", 1, 1));
+        let said = |was, chan, conn: &str| d.went(was, 5, chan, conn);
+        assert_eq!(
+            said(0, 1, "connection-b").unwrap(),
+            "voice: /users/5 came to /channels/1, connection …on-b, 2 of theirs there now"
+        );
+        assert_eq!(
+            said(1, 0, "é1").unwrap(),
+            "voice: /users/5 left /channels/1, connection …é1, 2 of theirs there now"
+        );
+        assert!(said(2, 1, "x").unwrap().contains("moved from /channels/2 to /channels/1"));
+        assert!(said(0, 0, "").unwrap().contains("wasn't known to be there, connection …, 0 of"));
+        assert_eq!(said(1, 1, "x"), None, "muting is nobody's business");
     }
 
     #[test]

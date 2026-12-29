@@ -1592,6 +1592,11 @@ impl App {
         let sw = self.sign_w(Sign::Settings);
         let sr = Rect::new(right - sw, cy - self.px(m.button / 2.), sw, h);
         right = sr.x;
+        let trouble = self.cfg.trouble.then(|| {
+            let w = self.sign_w(Sign::Trouble);
+            right -= w;
+            Rect { x: right, w, ..sr }
+        });
         if self.net.http.voice {
             let (mute, deaf) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
             let mut tools = Vec::new();
@@ -1611,6 +1616,9 @@ impl App {
         }
         let r = Rect { w: right - user.x, ..user };
         self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
+        if let Some(r) = trouble {
+            self.sign_button(cv, r, Sign::Trouble, Act::Trouble(crate::trouble::Do::Report));
+        }
         // With words instead of icons, a narrow list has no room for a name.
         let w = (right - x - self.px(4.0)).max(0);
         let doing = self.my_status();
@@ -4598,6 +4606,7 @@ impl App {
             Popup::File(w) => self.whole_view(cv, w),
             Popup::Languages(l) => self.languages_view(cv, l),
             Popup::Note(f) => self.note_view(cv, f),
+            Popup::Bug(f) => self.trouble_view(cv, f),
             Popup::Way(w) => self.way_view(cv, w),
             Popup::Picker { tab, q, react, scroll } => *scroll = self.picker_view(cv, *tab, q, *react, *scroll),
             Popup::Profile(s) => s.scroll = self.profile_view(cv, s),

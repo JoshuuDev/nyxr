@@ -363,6 +363,7 @@ impl App {
                             | Popup::Polls(crate::polls::Panel::Form(_))
                             | Popup::Case(_)
                             | Popup::Forward(_)
+                            | Popup::Bug(_)
                     )
                 ) || self.form().is_some())
             {

@@ -780,6 +780,9 @@ pub struct VoiceState {
     pub user_id: Id,
     #[serde(deserialize_with = "nul")]
     pub connection_id: String,
+    /// The app that is there with this connection. It gets another one when it comes back.
+    #[serde(deserialize_with = "nul")]
+    pub session_id: String,
     /// By a moderator, and by themselves.
     pub mute: bool,
     pub deaf: bool,

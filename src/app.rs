@@ -334,6 +334,7 @@ pub enum Act {
     EditNote(Id),
     NoteClick,
     SaveNote,
+    Trouble(crate::trouble::Do),
     Judge(crate::judge::Do),
     Mod(crate::modview::Do),
     Report(crate::report::Do),
@@ -491,6 +492,8 @@ pub enum Popup {
     File(Box<crate::snippet::Whole>),
     Languages(crate::snippet::Languages),
     Note(Box<crate::notes::Form>),
+    /// Asks about a problem that was just saved.
+    Bug(Box<crate::trouble::Form>),
     Way(crate::links::Way),
     Admin(Admin),
     Case(Box<crate::judge::Case>),
@@ -982,6 +985,8 @@ pub struct Config {
     pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
+    /// Whether there is a button to report a problem, and the last minutes are remembered for it.
+    pub trouble: bool,
     pub accounts: crate::accounts::Accounts,
 }
 
@@ -1090,6 +1095,7 @@ impl Config {
                     Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
                 })
                 .collect(),
+            trouble: t.get("trouble_button").and_then(|v| v.as_bool()).unwrap_or(false),
             accounts: Default::default(),
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
@@ -1168,6 +1174,7 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        t.insert("trouble_button".into(), self.trouble.into());
         let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
         t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
@@ -1293,6 +1300,8 @@ pub struct App {
     pub popup: Option<Popup>,
     /// The window that a menu or question lies over.
     pub under: Option<Box<Popup>>,
+    /// A report that asks what went wrong once nothing else is open.
+    pub bug: Option<Box<crate::trouble::Form>>,
     /// Invites looked up this run, by code.
     pub invites: HashMap<String, crate::join::Info>,
     pub gifts: HashMap<String, crate::gift::State>,
@@ -1527,6 +1536,7 @@ impl People {
 impl App {
     pub fn new(net: Net, cfg: Config, scale: f32) -> App {
         net.want_live(cfg.mod_view);
+        crate::trace::set(cfg.trouble);
         let (theme, err) = match theme::load(&cfg.theme) {
             Ok(t) => (t, None),
             Err(e) => (theme::load("dusk").expect("built-in theme"), Some(format!("Theme problem: {e}"))),
@@ -1658,6 +1668,7 @@ impl App {
             sel: None,
             texts: Vec::new(),
             under: None,
+            bug: None,
             invites: HashMap::new(),
             gifts: HashMap::new(),
             arriving: None,
@@ -3617,6 +3628,7 @@ impl App {
         let mut who = g.members;
         if let Some(v) = g.voice_states {
             self.d.voices.retain(|_, v| v.guild_id != g.id);
+            crate::trace::note(|| format!("voice: everyone in /guilds/{} again, {} connections", g.id, v.len()));
             for mut v in v {
                 v.guild_id = g.id;
                 if let Some(mut m) = v.member.take() {
@@ -4566,6 +4578,7 @@ impl App {
             Act::EditNote(user) => self.edit_note(user),
             Act::NoteClick => self.note_click(),
             Act::SaveNote => self.save_note(),
+            Act::Trouble(d) => self.trouble(d),
             Act::Admin(g, p) => self.admin(g, p),
             Act::Judge(d) => self.judge(d),
             Act::Mod(d) => self.moderate(d),
@@ -4847,6 +4860,7 @@ impl App {
         if self.leave_maker() {
             return;
         }
+        self.keep_trouble();
         if matches!(self.popup, Some(Popup::Settings { page: me::Page::Apps | me::Page::Connections, .. })) {
             self.grants = None;
             self.connections = None;
@@ -5671,6 +5685,7 @@ impl App {
         match &mut self.popup {
             Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),
             Some(Popup::Note(f)) => f.paste(&t),
+            Some(Popup::Bug(f)) => f.paste(&t),
             Some(Popup::Profile(_)) if self.cfg.streamer => return,
             Some(Popup::Profile(Sheet { quick: Some(q), .. })) => q.paste(&t),
             Some(Popup::Case(_)) => return self.case_paste(&line),
@@ -5774,6 +5789,9 @@ impl App {
         }
         if matches!(self.popup, Some(Popup::Note(_))) {
             return self.note_key(&e);
+        }
+        if matches!(self.popup, Some(Popup::Bug(_))) {
+            return self.trouble_key(&e);
         }
         if matches!(self.popup, Some(Popup::Profile(_))) {
             return self.card_key(&e);
@@ -6029,6 +6047,7 @@ impl App {
             self.motion_step(now);
         }
         self.poll_tick(now);
+        self.ask_trouble();
         self.status_tick(now);
         if self.updates.at.is_some_and(|t| t <= now) {
             self.check_updates(false);
