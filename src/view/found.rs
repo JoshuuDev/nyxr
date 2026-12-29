@@ -140,7 +140,7 @@ impl App {
         };
         self.hits.push(Hit { r: seen, act: open, alt: Some(menu.clone()) });
         let body = Rect { h: card.cut.unwrap_or(r.h), ..r }.intersect(&view);
-        let guild = self.home_of(m);
+        let guild = self.home_of(m, style.inbox);
         let old = cv.push_clip(body);
         (self.listed, self.lively) = (Some(menu), hot);
         self.parts_view(cv, &card.lay.parts, (r.x, r.y), body, m.id, guild);
@@ -161,7 +161,7 @@ impl App {
     fn lay_card(&mut self, m: &Message, w: i32, style: Style) -> Card {
         let t = self.theme.clone();
         let c = &t.colors;
-        let guild = self.home_of(m);
+        let guild = self.home_of(m, style.inbox);
         let (x, gap) = (self.px(SIDE), self.px(GAP));
         let inner = w - 2 * x;
         let mut out = Vec::new();
@@ -260,10 +260,15 @@ impl App {
         }
     }
 
-    /// The server a listed message is from. A thread that was found may be unknown, but then
-    /// it is from the open server, where the search was.
-    fn home_of(&self, m: &Message) -> Id {
-        self.d.channels.get(&m.channel_id).map_or_else(|| self.guild_of(self.chan), |c| c.guild_id)
+    /// The server a listed message is from, or 0. Its channel may be unknown, such as an old
+    /// thread. One that was found is then from the open server, where the search was. One in
+    /// the inbox can be from anywhere, so only the message itself can tell.
+    fn home_of(&self, m: &Message, inbox: bool) -> Id {
+        match self.d.channels.get(&m.channel_id) {
+            Some(c) => c.guild_id,
+            None if inbox => m.guild_id,
+            None => self.guild_of(self.chan),
+        }
     }
 
     fn found_menu(&mut self, id: Id) {
@@ -280,7 +285,8 @@ impl App {
         items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
         items.push(gap());
         if m.webhook_id == 0 {
-            items.push(("User actions".into(), Act::PersonMenu(m.author.id, self.home_of(&m))));
+            let inbox = self.inbox().is_some_and(|i| i.messages().any(|x| x.id == id));
+            items.push(("User actions".into(), Act::PersonMenu(m.author.id, self.home_of(&m, inbox))));
         }
         if self.may_delete(&m) {
             let path = format!("/channels/{chan}/messages/{id}");

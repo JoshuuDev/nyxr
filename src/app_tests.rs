@@ -3321,6 +3321,44 @@ fn the_inbox_follows_edits_and_deletions() {
 }
 
 #[test]
+fn a_listed_message_of_an_unknown_channel_is_not_put_in_the_wrong_server() {
+    let mut d = desk();
+    own(&mut d, TEA);
+    d.open(GENERAL, 990..1001);
+    // Threads nobody told about: one says its server, the other doesn't.
+    let (told, untold) = (8, 9);
+    let lost = |id: Id, guild: Id, author: Id| Message { guild_id: guild, ..msg(id, 900 + id, author) };
+    let both = || vec![lost(1, ROCKS, told), lost(2, 0, untold)];
+    // The server in the menu of the name, and in the one of the message.
+    let homes = |d: &mut Desk, id: Id, who: Id| {
+        d.a.all();
+        d.paint();
+        let name = d.a.hits.iter().find_map(|h| match h.alt {
+            Some(Act::PersonMenu(u, g)) if u == who => Some(g),
+            _ => None,
+        });
+        d.a.act(Act::Found(crate::view::found::Do::Menu(id)));
+        let Some(Popup::Menu { items, .. }) = &d.a.popup else { panic!("no menu is open") };
+        let entry = items.iter().find_map(|i| match i.1 {
+            Act::PersonMenu(_, g) => Some(g),
+            _ => None,
+        });
+        d.a.act(Act::Close);
+        (name, entry)
+    };
+    d.a.act(Act::Inbox(crate::inbox::Do::Open));
+    d.a.act(Act::Inbox(crate::inbox::Do::Tab(true)));
+    d.a.inbox().unwrap().hits = both();
+    assert_eq!(homes(&mut d, 1, told), (Some(ROCKS), Some(ROCKS)));
+    assert_eq!(homes(&mut d, 2, untold), (Some(0), Some(0)));
+    assert!(d.a.deed_items(0, untold).is_empty());
+    // What was searched for is from the open server.
+    d.a.act(Act::Close);
+    d.a.search = Some(Search { hits: both(), ..Default::default() });
+    assert_eq!(homes(&mut d, 2, untold), (Some(TEA), Some(TEA)));
+}
+
+#[test]
 fn reacting_from_the_inbox_goes_back_to_it() {
     let mut d = inbox_desk();
     d.a.act(Act::Picker(Tab::Emoji, Some(999)));
