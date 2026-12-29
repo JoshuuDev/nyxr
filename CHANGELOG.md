@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.2
+
+- Watching a stream over a bad connection stops far less. nyxr gave up on what got lost
+  after about a third of a second, even if the server was still sending it again, and then
+  skipped pictures until a whole new one came.
+
 ## 0.8.1
 
 - nyxr starts from the menu of desktops that don't look for programs in `~/.local/bin`,

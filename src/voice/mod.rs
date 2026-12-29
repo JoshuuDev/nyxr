@@ -1473,6 +1473,88 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
     }
 
+    /// Twenty seconds of a shared screen, on a clock of its own. One in `rare` packets is lost, and
+    /// up to `run` in a row with it. Says how many pictures were sent, how many came, how many of
+    /// those came after a hole, and the longest wait for one.
+    fn lossy(way_ms: u64, rare: u32, run: u32, seed: u32) -> (u64, u64, u64, Duration) {
+        let start = Instant::now();
+        let end = |n| {
+            let rtc = Rtc::builder().set_crypto_provider(Arc::new(crypto::provider())).clear_codecs().enable_h264(true);
+            let mut rtc = rtc.set_reordering_size_video(500).build(start);
+            let at = SocketAddr::from(([10, 0, 0, n], 1000));
+            rtc.add_local_candidate(Candidate::host(at, "udp").unwrap());
+            rtc
+        };
+        let mut ends = [end(1), end(2)];
+        let mut change = ends[0].sdp_api();
+        let mid = change.add_media(MediaKind::Video, Direction::SendOnly, None, None, None);
+        let (offer, pending) = change.apply().unwrap();
+        let answer = ends[1].sdp_api().accept_offer(offer).unwrap();
+        ends[0].sdp_api().accept_answer(pending, answer).unwrap();
+
+        let mut way = std::collections::VecDeque::<(Instant, usize, str0m::net::Transmit)>::new();
+        let (mut noise, mut dropping, mut lost) = (seed, 0, 0);
+        let (mut pictures, mut came, mut holes, mut last, mut longest) = (0, 0, 0, None, Duration::ZERO);
+        for ms in 0..25_000u64 {
+            let now = start + Duration::from_millis(ms);
+            if (3000..23_000).contains(&ms) && ms % 33 == 0 {
+                // A whole picture takes about 100 packets, and what changes until the next about 9.
+                let whole = pictures % 30 == 0;
+                let mut data = vec![0xab; if whole { 115_000 } else { 9_500 }];
+                data[..5].copy_from_slice(&[0, 0, 0, 1, if whole { 0x65 } else { 0x41 }]);
+                let writer = ends[0].writer(mid).expect("connected by now");
+                let pt = writer.payload_params().next().unwrap().pt();
+                writer.write(pt, now, MediaTime::from_90khz(pictures * 3000), data).unwrap();
+                pictures += 1;
+            }
+            while way.front().is_some_and(|(at, ..)| *at <= now) {
+                let (_, to, t) = way.pop_front().unwrap();
+                let contents = t.contents[..].try_into().unwrap();
+                let packet = Receive { proto: t.proto, source: t.source, destination: t.destination, contents };
+                ends[to].handle_input(Input::Receive(now, packet)).unwrap();
+            }
+            for (i, end) in ends.iter_mut().enumerate() {
+                end.handle_input(Input::Timeout(now)).unwrap();
+                loop {
+                    match end.poll_output().unwrap() {
+                        Output::Timeout(at) if at > now => break,
+                        Output::Timeout(_) => end.handle_input(Input::Timeout(now)).unwrap(),
+                        Output::Transmit(t) => {
+                            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                            // The first picture shows where the count starts, and the last has no next.
+                            if (4000..22_000).contains(&ms) && dropping == 0 && (noise >> 16) % rare == 0 {
+                                dropping = 1 + (noise >> 8) % run;
+                            }
+                            if dropping > 0 {
+                                dropping -= 1;
+                                lost += 1;
+                                continue;
+                            }
+                            way.push_back((now + Duration::from_millis(way_ms), 1 - i, t));
+                        }
+                        Output::Event(Event::MediaData(d)) => {
+                            came += 1;
+                            holes += !d.contiguous as u64;
+                            longest = longest.max(last.map_or(Duration::ZERO, |l| now - l));
+                            last = Some(now);
+                        }
+                        Output::Event(_) => {}
+                    }
+                }
+            }
+        }
+        assert!(lost > 50, "nothing was lost");
+        (pictures, came, holes, longest)
+    }
+
+    #[test]
+    fn what_a_stream_loses_is_sent_again_in_time() {
+        for seed in 1..=8 {
+            let (sent, came, holes, wait) = lossy(75, 50, 1, seed);
+            assert_eq!((came, holes), (sent, 0), "with {seed}, the longest wait was {wait:?}");
+        }
+    }
+
     #[test]
     fn a_microphone_that_hangs_can_be_replaced() {
         // Nobody answers there, so the test says that we may speak.
