@@ -96,6 +96,24 @@ EOF
 fi
 
 install -Dm755 "$bin" "$prefix/bin/nyxr"
-install -Dm644 nyxr.desktop "$prefix/share/applications/nyxr.desktop"
-install -Dm644 "$icon" "$prefix/share/icons/hicolor/scalable/apps/nyxr.svg"
+picture=$prefix/share/icons/hicolor/scalable/apps/nyxr.svg
+install -Dm644 "$icon" "$picture"
+entry=$prefix/share/applications/nyxr.desktop
+install -Dm644 nyxr.desktop "$entry"
+# Many desktops don't look for programs in ~/.local/bin, even if the terminal does, and KDE
+# may not see a new icon before the next login. So the menu gets both with their whole path.
+# Under /usr the names are enough, also for packages that are put together elsewhere.
+case $prefix in
+    */usr | */usr/local | *[\"\$\`\\]*) ;;
+    *)
+        exe=$(printf %s "$prefix/bin/nyxr" | sed 's/%/%%/g')
+        while IFS= read -r line; do
+            case $line in
+                Exec=*) printf 'Exec="%s" %%u\n' "$exe" ;;
+                Icon=*) printf 'Icon=%s\n' "$picture" ;;
+                *) printf '%s\n' "$line" ;;
+            esac
+        done < nyxr.desktop > "$entry"
+        ;;
+esac
 echo "Installed to $prefix"

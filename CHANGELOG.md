@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.1
+
+- nyxr starts from the menu of desktops that don't look for programs in `~/.local/bin`,
+  such as KDE on CachyOS, and its icon shows there. If yours is affected, install nyxr
+  again: an update from inside nyxr doesn't change the entry in the menu.
+
 ## 0.8.0
 
 **Pop-out streams and moving GIFs**
