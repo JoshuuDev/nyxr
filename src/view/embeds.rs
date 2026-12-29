@@ -6,6 +6,23 @@ pub(super) fn usable(m: &Media) -> bool {
     !m.proxy_url.is_empty() && m.width > 0 && m.height > 0
 }
 
+/// Whether a preview is a picture, GIF or video that can be shown, and says nothing else.
+/// The site of a GIF doesn't count, because it isn't shown.
+pub(super) fn only_media(e: &Embed) -> bool {
+    let silent = e.title.is_empty() && e.description.is_empty() && e.fields.is_empty();
+    let unnamed = e.author.is_none() && e.footer.is_none() && (e.provider.is_none() || e.kind == "gifv");
+    silent && unnamed && [&e.image, &e.thumbnail, &e.video].into_iter().flatten().any(usable)
+}
+
+/// Whether a message is one plain link. A link with a name stays, for the name's sake.
+pub(super) fn only_link(content: &str) -> bool {
+    let content = content.trim();
+    content.starts_with("http")
+        && !content.contains(char::is_whitespace)
+        && matches!(&text::parse(content)[..], [b] if b.kind == Kind::Para
+            && b.runs.iter().all(|r| matches!(r.span, Some(Span::Link(_)))))
+}
+
 /// Pictures from the same page share one card. Keep their original indices
 /// so saving the second picture doesn't save the first.
 pub(super) struct Gallery<'a> {
@@ -96,6 +113,35 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_gives_way_only_to_media_that_says_nothing_else() {
+        let media = r#"{"proxy_url":"p","width":300,"height":200}"#;
+        let only = |s: &str| only_media(&serde_json::from_str(&s.replace("MEDIA", media)).unwrap());
+        for yes in [
+            r#"{"type":"video","url":"https://a.b/c.mp4","video":MEDIA}"#,
+            r#"{"type":"image","title":null,"thumbnail":MEDIA}"#,
+            r#"{"type":"gifv","provider":{"name":"Tenor"},"thumbnail":MEDIA,"video":MEDIA}"#,
+        ] {
+            assert!(only(yes), "{yes}");
+        }
+        for no in [
+            r#"{"type":"video","title":"A film","video":MEDIA}"#,
+            r#"{"type":"video","provider":{"name":"A site"},"video":MEDIA}"#,
+            r#"{"type":"image","footer":{"text":"By A"},"image":MEDIA}"#,
+            r#"{"type":"image","fields":[{"name":"a","value":"b"}],"image":MEDIA}"#,
+            // There would be nothing at all.
+            r#"{"type":"video","video":{"proxy_url":"p"}}"#,
+            r#"{"type":"link","url":"https://a.b"}"#,
+        ] {
+            assert!(!only(no), "{no}");
+        }
+        let signed = "https://cdn.a.b/1/2_3/c_d.mp4?ex=6b334618&is=6b31f498&hm=2028&";
+        assert!(only_link(signed) && only_link(&format!(" {signed}\n")));
+        for no in ["", "look", "https://a.b https://c.d", "see https://a.b", "[clip](https://a.b)", "||https://a.b||"] {
+            assert!(!only_link(no), "{no}");
+        }
+    }
 
     #[test]
     fn pictures_share_a_card_but_keep_their_own_numbers() {

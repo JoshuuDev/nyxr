@@ -145,6 +145,10 @@ pub enum Act {
     Open(Id),
     Travel(isize),
     Collapse(Id),
+    /// Every category of a server.
+    CollapseAll(Id, bool),
+    /// Lists the devices someone is in a voice channel with, or no longer.
+    Devices(Id, Id),
     Tab(crate::tabs::Action),
     /// Scroll the server or channel list to an unread row.
     Reveal(bool, i32),
@@ -178,6 +182,9 @@ pub enum Act {
     Keep(Box<Keep>),
     Star(Box<Keep>),
     MsgMenu(Id),
+    Express(crate::express::Do),
+    /// A row of emoji to react with, in the menu of a message.
+    Quicks(Id),
     Found(crate::view::found::Do),
     ChanMenu(Id),
     More(Vec<(String, Act)>),
@@ -268,6 +275,7 @@ pub enum Act {
     RetryHistory,
     CancelCtx,
     Login,
+    Accounts(crate::accounts::Do),
     ChangeServer,
     CheckServer,
     AllowHttp,
@@ -307,6 +315,8 @@ pub enum Act {
     ShowBadge(usize),
     LinkAccount(me::connections::Action),
     EndDevice(crate::devices::Action),
+    /// Deletes what the account wrote in a channel, or in all of a server.
+    Erase(Id, bool),
     Zone(me::zone::Action),
     GuildDms {
         guild: Id,
@@ -322,7 +332,8 @@ pub enum Act {
     Mod(crate::modview::Do),
     Report(crate::report::Do),
     Admin(Id, Page),
-    PersonMenu(Id),
+    /// Someone, and the server that is meant: what is listed can be from another than the open one.
+    PersonMenu(Id, Id),
     Invite(Id),
     Invitation(crate::admin::invite::Do),
     PickEmoji,
@@ -447,11 +458,24 @@ pub struct Hit {
 pub const TOAST: Duration = Duration::from_secs(6);
 
 pub enum Popup {
-    Picker { tab: Tab, q: String, react: Option<Id>, scroll: f32 },
-    Switcher { q: String, sel: usize, items: Vec<crate::switcher::Choice> },
+    Picker {
+        tab: Tab,
+        q: String,
+        react: Option<Id>,
+        scroll: f32,
+    },
+    Switcher {
+        q: String,
+        sel: usize,
+        items: Vec<crate::switcher::Choice>,
+    },
     Forward(Box<crate::forward::Forward>),
-    Audience { scroll: f32 },
-    Topic { scroll: f32 },
+    Audience {
+        scroll: f32,
+    },
+    Topic {
+        scroll: f32,
+    },
     Gate(Id, crate::age::Gate, Box<Act>),
     Ask(Ask),
     Verify(Box<crate::devices::Confirm>),
@@ -463,20 +487,39 @@ pub enum Popup {
     Case(Box<crate::judge::Case>),
     Report(Box<crate::report::Report>),
     Threads(Threads),
-    Friends { circle: Circle, q: String, scroll: f32 },
-    Menu { x: i32, y: i32, items: Vec<(String, Act)> },
+    Friends {
+        circle: Circle,
+        q: String,
+        scroll: f32,
+    },
+    Menu {
+        x: i32,
+        y: i32,
+        items: Vec<(String, Act)>,
+    },
     Zoom(Zoom),
     Movie,
     Profile(Sheet),
-    Settings { page: me::Page, scroll: f32, q: String },
+    Settings {
+        page: me::Page,
+        scroll: f32,
+        q: String,
+    },
     Maker(Box<Maker>),
     Inbox(crate::inbox::Inbox),
-    News { all: bool, scroll: f32 },
+    News {
+        all: bool,
+        scroll: f32,
+    },
     Places(crate::join::Panel),
     Group(crate::group::Pick),
     Invite(crate::admin::invite::Form),
     Polls(crate::polls::Panel),
     Pins(Search),
+    /// Who reacted to a message.
+    Who(crate::express::Who),
+    /// What an emoji or a sticker is.
+    Piece(Box<crate::express::Card>),
 }
 impl Popup {
     pub(crate) fn private_form(&self) -> bool {
@@ -498,6 +541,7 @@ impl Popup {
                 | Popup::Places(_)
                 | Popup::Group(crate::group::Pick { links: None, .. })
                 | Popup::Pins(_)
+                | Popup::Who(_)
                 | Popup::Profile(Sheet { full: true, .. })
         )
     }
@@ -543,6 +587,15 @@ pub struct Log {
     /// The "new" line has been on screen, so nothing has to point at it.
     pub told: bool,
     pub used: u64,
+    /// Set while something may be missing: the newest message when that began.
+    pub old: Option<Id>,
+}
+
+impl Log {
+    /// Drops the answer that is on its way.
+    pub fn halt(&mut self) {
+        (self.loading, self.want, self.error, self.missed) = (false, None, None, 0);
+    }
 }
 
 /// The member list of the open channel, as far as it has been scrolled.
@@ -556,6 +609,8 @@ pub struct People {
     pub scroll: f32,
     /// The first rows of the blocks of 100 the server keeps up to date.
     asked: Vec<usize>,
+    /// Everyone in a thread, which the server doesn't sort into groups.
+    all: Vec<(Id, Mark, String)>,
 }
 
 #[derive(Default)]
@@ -567,6 +622,9 @@ pub struct Search {
     pub busy: bool,
     /// What the shown results answer.
     pub done: Option<String>,
+    /// All that was asked for, and whether the results shown are from an earlier time.
+    pub key: String,
+    pub again: bool,
     pub hits: Vec<Message>,
     pub total: u32,
     pub before: Option<String>,
@@ -859,19 +917,31 @@ pub struct Config {
     pub local_mutes: HashSet<Id>,
     /// The kinds of mention the inbox leaves out, as bits.
     pub inbox_off: u8,
+    /// The tab of the inbox that was open last.
+    pub inbox_tab: crate::inbox::Tab,
+    /// Whether the button at the bottom left and the one at the top right are there.
+    pub inbox_buttons: [bool; 2],
+    /// Reactions given here, and when. Fluxer only counts those of its own app.
+    pub reacted: Vec<(String, i64)>,
     /// The reasons a moderator gave last.
     pub reasons: Vec<String>,
+    /// What everyone may and may not do in channels that were closed for writing here,
+    /// from before that.
+    pub closed: HashMap<Id, (u64, u64)>,
     /// Server folders that are open, by ID.
     pub folders: HashSet<i64>,
     /// How wide the channel list and the member list are.
     pub lists: [i32; 2],
     pub resized: [bool; 2],
+    /// How wide the mod view is.
+    pub mod_width: i32,
     pub layout: crate::view::Layout,
     pub keys: crate::keys::Keys,
     pub tabs: Option<Box<crate::tabs::Tabs>>,
     pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
+    pub accounts: crate::accounts::Accounts,
 }
 
 impl Config {
@@ -951,12 +1021,21 @@ impl Config {
             volumes: (t.get("volumes").and_then(|v| v.as_table()).into_iter().flatten())
                 .filter_map(|(u, v)| Some((u.parse().ok()?, v.as_integer()?.clamp(0, 200) as i32)))
                 .collect(),
+            inbox_tab: crate::inbox::Tab::named(&s("inbox_tab").unwrap_or_default()),
+            inbox_buttons: ["hide_inbox_left", "hide_inbox_right"]
+                .map(|k| t.get(k).and_then(|v| v.as_bool()) != Some(true)),
+            reacted: (t.get("reacted").and_then(|v| v.as_array()).into_iter().flatten())
+                .filter_map(|v| Some((v.get(0)?.as_str()?.to_owned(), v.get(1)?.as_integer()?)))
+                .collect(),
             inbox_off: t.get("inbox_off").and_then(|v| v.as_integer()).unwrap_or(0) as u8,
             folders: (t.get("folders").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_integer())
                 .collect(),
             layout,
             lists,
+            mod_width: t.get("mod_width").and_then(|v| v.as_integer()).map_or(crate::modview::WIDE, |v| {
+                v.clamp(crate::modview::WIDTHS.0.into(), crate::modview::WIDTHS.1.into()) as i32
+            }),
             resized: [0, 1].map(|i| {
                 t.get("resized").and_then(|v| v.get(i)).and_then(|v| v.as_bool()).unwrap_or(lists[i] != defaults[i])
             }),
@@ -964,6 +1043,13 @@ impl Config {
                 .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
             keys: crate::keys::Keys::load(t.get("keys").and_then(|v| v.as_table())),
+            closed: (t.get("closed").and_then(|v| v.as_table()).into_iter().flatten())
+                .filter_map(|(c, v)| {
+                    let bits = |i: usize| v.get(i)?.as_str()?.parse().ok();
+                    Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
+                })
+                .collect(),
+            accounts: Default::default(),
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
             streamer: t.get("streamer").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1018,11 +1104,18 @@ impl Config {
             t.insert(k.into(), v.clone().into());
         }
         t.insert("inbox_off".into(), i64::from(self.inbox_off).into());
+        t.insert("inbox_tab".into(), self.inbox_tab.name().into());
+        for (k, on) in ["hide_inbox_left", "hide_inbox_right"].into_iter().zip(self.inbox_buttons) {
+            t.insert(k.into(), (!on).into());
+        }
+        let reacted = self.reacted.iter().map(|(k, at)| toml::Value::Array(vec![k.clone().into(), (*at).into()]));
+        t.insert("reacted".into(), reacted.collect::<Vec<_>>().into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
         if self.layout == crate::view::Layout::Fluxer {
             t.insert("layout".into(), "fluxer".into());
         }
         t.insert("resized".into(), self.resized.to_vec().into());
+        t.insert("mod_width".into(), self.mod_width.into());
         t.insert("lists".into(), self.lists.iter().map(|w| i64::from(*w)).collect::<Vec<i64>>().into());
         t.insert("reasons".into(), self.reasons.clone().into());
         t.insert("mod_view".into(), self.mod_view.into());
@@ -1034,6 +1127,8 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
+        t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
         t.insert("tray".into(), self.tray.into());
         t.insert("close_to_tray".into(), self.close_to_tray.into());
@@ -1178,6 +1273,8 @@ pub struct App {
     pub mod_keyed: bool,
     /// The open forum, kept while one of its posts is open.
     pub forum: Option<Forum>,
+    /// Those that were open before it, the latest last.
+    pub forums: Vec<Forum>,
     pub posting: HashMap<Id, threads::Sending>,
     pub file_text: crate::snippet::Files,
     /// Selected message text, from where the drag began to where it is.
@@ -1254,6 +1351,12 @@ pub struct App {
     pub picks: Option<crate::judge::Picks>,
     /// Whether Shift is down.
     pub shift: bool,
+    /// The account to go back to while another is added.
+    pub back: Option<crate::accounts::Key>,
+    /// Whether the server that is chosen is for another account, even if one is signed in there.
+    pub adding: bool,
+    /// The account to change to as soon as nothing else is going on.
+    pub next: Option<crate::accounts::Next>,
     pub offline: Option<String>,
     pub typing: Vec<(Id, Id, Instant)>,
     /// The moving dots on screen, which one is lit, and when the next one is.
@@ -1268,6 +1371,8 @@ pub struct App {
     pub midnight: Option<Instant>,
     /// When a clock on the screen shows the next minute.
     pub minute: Option<Instant>,
+    /// What Fluxer said about who is here, for profiles.
+    pub told: crate::mark::Told,
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
     /// Where icons are, their drawings by size, and the one whose name shows.
@@ -1296,8 +1401,11 @@ pub struct App {
     asked: HashSet<(Id, Id)>,
     /// The server whose people were last counted, and when.
     pub counted: Option<(Id, Instant)>,
-    /// Linked threads that were asked for.
-    pub linked: HashSet<Id>,
+    /// The server under the pointer, and when each was last counted for that.
+    pub peek: Option<crate::view::server::Peek>,
+    pub peeked: HashMap<Id, Instant>,
+    /// What was found, looked at and linked to lately.
+    pub shelf: crate::shelf::Shelf,
     pub ask: Asker,
     pub revealed: HashSet<Id>,
     pub size: (i32, i32),
@@ -1421,6 +1529,9 @@ impl App {
             undo: Vec::new(),
             picks: None,
             shift: false,
+            back: None,
+            adding: false,
+            next: None,
             offline: None,
             typing: Vec::new(),
             dots: Vec::new(),
@@ -1431,6 +1542,7 @@ impl App {
             tidy_at: None,
             midnight: None,
             minute: None,
+            told: Default::default(),
             search_at: None,
             tip: None,
             signs: vec![],
@@ -1448,7 +1560,9 @@ impl App {
             grid_busy: false,
             asked: HashSet::new(),
             counted: None,
-            linked: HashSet::new(),
+            peek: None,
+            peeked: HashMap::new(),
+            shelf: Default::default(),
             ask: Asker::default(),
             revealed: HashSet::new(),
             size: (1000, 700),
@@ -1474,6 +1588,7 @@ impl App {
             modview: None,
             mod_keyed: false,
             forum: None,
+            forums: Vec::new(),
             posting: HashMap::new(),
             file_text: Default::default(),
             sel: None,
@@ -1536,17 +1651,35 @@ impl App {
         a
     }
 
+    /// Starts over with another connection. Only what belongs to the window and the
+    /// program goes on, so that nothing of one account can reach another.
+    pub fn succeed(&mut self, net: Net, cfg: Config) {
+        let mut a = App::new(net, cfg, self.base);
+        a.updates = std::mem::take(&mut self.updates);
+        a.motion = self.motion.like();
+        a.save_to = self.save_to.take();
+        a.voice.hidden = self.voice.hidden;
+        (a.headless, a.focused, a.mouse, a.shift) = (self.headless, self.focused, self.mouse, self.shift);
+        a.system_dark = self.system_dark;
+        a.first_look = self.first_look.take();
+        a.resize(self.size.0, self.size.1, self.base);
+        *self = a;
+    }
+
     pub(crate) fn sign_in(&mut self) {
         self.offline = None;
         self.screen = Screen::Connecting;
-        match self.net.http.saved(&self.net.http.session_path()) {
+        match self.cfg.accounts.token(&self.cfg.instance) {
             Some(t) => self.net.connect(t),
-            _ => {
+            None => {
                 if self.first_look.is_some() {
                     // Leaving sign-in unanswered keeps the defaults on the next launch.
                     self.cfg.save();
                 }
-                self.screen = Screen::Login { code: None, error: None, busy: false };
+                let a = &self.cfg.accounts;
+                let ended = a.list.iter().find(|k| k.ended && Some(&k.key) == a.active.as_ref());
+                let error = ended.map(|k| format!("The session of {} ended. Sign in again.", k.name));
+                self.screen = Screen::Login { code: None, error, busy: false };
             }
         }
     }
@@ -1713,6 +1846,7 @@ impl App {
         self.ed.with_buffer_mut(|b| b.set_text(s, &a, Shaping::Advanced, None));
         self.ed.set_selection(Selection::None);
         self.ed.action(&mut self.fonts.fs, Action::Motion(Motion::BufferEnd));
+        text::color_emoji(&mut self.ed);
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = s.into();
@@ -1729,6 +1863,7 @@ impl App {
     }
 
     pub(crate) fn edited(&mut self) {
+        text::color_emoji(&mut self.ed);
         self.ed.shape_as_needed(&mut self.fonts.fs, false);
         self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = self.ed_string();
@@ -2071,7 +2206,7 @@ impl App {
         self.group_scroll = 0.0;
         self.typed_at = None;
         self.leave_media();
-        self.file_text = Default::default();
+        self.file_text.left();
         self.chan = id;
         self.reveal_channel = true;
         if self.search.as_ref().is_some_and(|s| s.focus) {
@@ -2087,14 +2222,18 @@ impl App {
         self.save_drafts();
 
         let left = self.guild_of(old);
+        // After a lost connection nothing is open, and what was beside it stays.
+        if left != guild && old != 0 {
+            self.leave_panels();
+        }
         if left != guild {
             let mut subs = serde_json::Map::new();
             self.people = None;
             if left != 0 {
                 // Large guilds go quiet for us now, so what we hold of them
-                // would silently fall behind.
+                // silently falls behind. It is asked for again on the way back.
                 let d = &self.d;
-                self.logs.retain(|c, _| d.channels.get(c).is_none_or(|c| c.guild_id != left));
+                self.logs.retain(|c, l| d.channels.get(c).is_none_or(|c| c.guild_id != left) || l.doubt());
                 // Only followed threads are kept up to date from now on.
                 self.d.channels.retain(|_, c| !c.is_thread() || c.guild_id != left || c.member.is_some());
                 // People keep their colours until they are asked for again.
@@ -2104,7 +2243,6 @@ impl App {
                 }
                 self.ask.forget(left);
                 self.asked.retain(|a| a.0 != left);
-                self.linked.clear();
                 subs.insert(left.to_string(), json!({"active": false, "typing": false, "member_list_channels": {}}));
             }
             if guild != 0 {
@@ -2120,14 +2258,21 @@ impl App {
         if forum {
             self.enter_forum(id, mark);
         } else {
-            self.forum = self.forum.take().filter(|f| f.id == parent);
+            self.leave_forum(parent);
+            if let Some(l) = self.logs.get_mut(&old) {
+                l.shorten();
+            }
             let log = self.log();
             log.used = frame;
             log.mark = mark;
             log.told = false;
             if let Some((msg, offset)) = reading {
                 if log.msgs.iter().any(|m| m.id == msg) {
+                    let old = log.old.is_some();
                     self.lay.jump = Some((msg, Some(offset)));
+                    if old {
+                        self.load(At::Return(msg, offset));
+                    }
                 } else {
                     self.load(At::Return(msg, offset));
                 }
@@ -2135,20 +2280,28 @@ impl App {
                 self.act(Act::Bottom);
             } else if !log.loaded {
                 self.load(At::Newest);
+            } else if log.old.is_some() {
+                self.open_again();
             } else {
                 log.error = None;
             }
         }
-        if self.logs.len() > 4 {
-            if let Some(k) = self.logs.iter().filter(|(k, _)| **k != id).min_by_key(|(_, l)| l.used).map(|(k, _)| *k) {
-                self.logs.remove(&k);
-            }
-        }
+        self.spare_logs();
         self.lay.clear();
         self.revealed.clear();
         self.lay.expanded.clear();
         self.want_ack();
         self.all();
+    }
+
+    /// What stands beside the conversation is about the server that is left.
+    fn leave_panels(&mut self) {
+        if self.search.take().is_some() {
+            self.lay.forget_found();
+        }
+        if self.cfg.mod_view {
+            self.mod_close();
+        }
     }
 
     /// What to hear of the open server.
@@ -2178,6 +2331,7 @@ impl App {
         if !subs.is_empty() {
             self.net.gateway(14, json!({"subscriptions": subs}));
         }
+        self.ask_standing_again();
     }
 
     /// A large server says nothing until it is opened, so something may have
@@ -2250,7 +2404,16 @@ impl App {
             if let Some(p) = self.people.take().filter(|p| p.guild == guild) {
                 self.unfollow_people(&p);
             }
-            let new = People { guild, chan, thread: true, rows: HashMap::new(), total: 0, scroll: 0.0, asked: vec![] };
+            let new = People {
+                guild,
+                chan,
+                thread: true,
+                rows: HashMap::new(),
+                total: 0,
+                scroll: 0.0,
+                asked: vec![],
+                all: vec![],
+            };
             self.people = Some(new);
             return self.subscribe_people(guild, "thread_member_lists", json!([chan.to_string()]));
         }
@@ -2269,7 +2432,16 @@ impl App {
                 let left = old.take().filter(|p| p.guild == guild);
                 want = vec![0];
                 let rows = HashMap::new();
-                *old = Some(People { guild, chan, thread: false, rows, total: 0, scroll: 0.0, asked: want.clone() });
+                *old = Some(People {
+                    guild,
+                    chan,
+                    thread: false,
+                    rows,
+                    total: 0,
+                    scroll: 0.0,
+                    asked: want.clone(),
+                    all: vec![],
+                });
                 match left {
                     Some(p) if p.thread => self.unfollow_people(&p),
                     Some(p) => drop(lists.insert(p.chan.to_string(), json!([]))),
@@ -2291,41 +2463,55 @@ impl App {
         self.subscribe_people(p.guild, "member_list_channels", lists.into());
     }
 
-    /// Everyone in the open thread, those who are here first.
+    /// Everyone in the open thread.
     fn thread_people(&mut self, t: ThreadPeople) {
-        let Some(p) = self.people.as_mut().filter(|p| p.chan == t.thread_id) else { return };
+        let Some(p) = self.people.as_mut().filter(|p| p.thread && p.chan == t.thread_id) else { return };
         let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == p.guild) else { return };
-        let (mut here, mut away) = (Vec::new(), Vec::new());
         let mut met = false;
+        p.all.clear();
         for m in t.members {
             let pr = m.presence.unwrap_or_default();
             if let Some(x) = m.member.filter(|x| x.user.id != 0) {
                 self.d.users.insert(m.user_id, x.user.clone());
                 met |= g.meet(m.user_id, x);
             }
-            let mark = Mark::from(&pr);
-            let on = mark != Mark::Away;
-            let row = (m.user_id, mark, pr.custom_status.map(|c| c.text).unwrap_or_default());
-            if on { &mut here } else { &mut away }.push(row);
+            p.all.push((m.user_id, Mark::from(&pr), pr.custom_status.map(|c| c.text).unwrap_or_default()));
         }
-        let guild = p.guild;
-        let mut rows = Vec::new();
-        for (name, mut v) in [("Online", here), ("Offline", away)] {
-            if v.is_empty() {
-                continue;
-            }
-            v.sort_by_key(|r| self.d.user_name(r.0, guild).to_lowercase());
-            rows.push(MemberRow::Group(name.into(), v.len() as u32, 0));
-            rows.extend(v.into_iter().map(|(u, m, s)| MemberRow::Person(u, Some(m), s)));
-        }
-        if let Some(p) = &mut self.people {
-            p.total = rows.len();
-            p.rows = rows.into_iter().enumerate().collect();
-        }
+        self.group_thread();
         if met {
             self.lay.clear();
             self.all();
         }
+    }
+
+    /// Sorts the people of the open thread like the server does those of a channel: by
+    /// their highest role that is shown apart, then others who are here, then who isn't.
+    fn group_thread(&mut self) {
+        let Some(p) = self.people.as_mut().filter(|p| p.thread) else { return };
+        let Some(g) = self.d.guild(p.guild) else { return };
+        let group = |u: Id, m: Mark| {
+            if m == Mark::Away {
+                return (2, 0, 0);
+            }
+            let roles = g.members.get(&u).into_iter().flat_map(|m| &m.roles);
+            let shown = roles.filter_map(|r| g.roles.get(r)).filter(|r| r.hoist && r.id != g.id);
+            shown.map(|r| (0, -i64::from(r.position), r.id)).min().unwrap_or((1, 0, 0))
+        };
+        let mut all: Vec<_> = p.all.iter().map(|x| (group(x.0, x.1), x)).collect();
+        all.sort_by_cached_key(|(at, x)| (*at, self.d.user_name(x.0, g.id).to_lowercase(), x.0));
+        let mut rows = Vec::new();
+        for v in all.chunk_by(|a, b| a.0 == b.0) {
+            let name = match v[0].0 {
+                (0, _, role) => g.roles.get(&role).map(|r| r.name.clone()).unwrap_or_default(),
+                (1, ..) => "Online".into(),
+                _ => "Offline".into(),
+            };
+            let role = if v[0].0 .0 == 0 { v[0].0 .2 } else { 0 };
+            rows.push(MemberRow::Group(name, v.len() as u32, role));
+            rows.extend(v.iter().map(|(_, (u, m, s))| MemberRow::Person(*u, Some(*m), s.clone())));
+        }
+        p.total = rows.len();
+        p.rows = rows.into_iter().enumerate().collect();
         self.dirty = self.dirty.union(&self.area_right);
     }
 
@@ -2393,6 +2579,8 @@ impl App {
         }
         let page = if more { s.page + 1 } else { 1 };
         let body = crate::find::body(&self.d, &q, guild, chan);
+        let key = body.as_ref().map(Value::to_string).unwrap_or_default();
+        let known = self.shelf.found(&key).filter(|_| !more);
         if !more && body.is_ok() {
             self.remember_search(&q);
         }
@@ -2401,8 +2589,16 @@ impl App {
             s.hits.clear();
             s.scroll = 0.0;
             s.total = 0;
+            s.again = known.is_some();
+            // What was found the last time, until the answer is here.
+            if let Some((hits, total)) = known {
+                let seen = |c: Id| self.d.sees(c) && self.d.gate(c).is_none();
+                s.hits.extend(hits.into_iter().filter(|m| seen(m.channel_id)));
+                s.total = total;
+            }
         }
-        s.done = Some(q.clone());
+        s.done = Some(q);
+        s.key.clone_from(&key);
         s.busy = false;
         s.offers.clear();
         s.error = None;
@@ -2418,7 +2614,7 @@ impl App {
                 self.net.side(move |h| {
                     let r = h.call("POST", "/search/messages", Some(b));
                     let res = r.and_then(|b| serde_json::from_slice(&b).map(Box::new).map_err(|e| e.to_string()));
-                    Some(Ev::Found { q, page, res })
+                    Some(Ev::Found { key, page, res })
                 });
             }
             Err(e) => s.error = Some(e),
@@ -2487,7 +2683,7 @@ impl App {
 
     /// Asks for the nicknames and roles of everyone in a conversation, also of
     /// those known from an earlier visit, who may have changed since.
-    fn ask_members(&mut self, channel: Id) {
+    pub fn ask_members(&mut self, channel: Id) {
         let guild = self.guild_of(channel);
         for m in self.logs.get(&channel).iter().flat_map(|l| &l.msgs) {
             people_in(m).for_each(|u| self.ask.want(guild, u));
@@ -2534,6 +2730,7 @@ impl App {
         }
         if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
             if g.meet(m.user.id, m) {
+                self.group_thread();
                 self.lay.clear();
                 self.all();
             }
@@ -2551,8 +2748,11 @@ impl App {
         if let (Some(mb), 0) = (&m.member, m.webhook_id) {
             if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == m.guild_id) {
                 let known = g.members.contains_key(&m.author.id);
-                if g.meet(m.author.id, mb.clone()) && known {
-                    self.lay.clear();
+                if g.meet(m.author.id, mb.clone()) {
+                    self.group_thread();
+                    if known {
+                        self.lay.clear();
+                    }
                 }
             }
         }
@@ -2601,6 +2801,7 @@ impl App {
             Ev::Zone(saved) => self.zone_saved(saved),
             Ev::Verified(at, result) => self.verified(at, result),
             Ev::LoggedOut => {
+                self.save_drafts();
                 self.confirmed = None;
                 self.zone_pending = None;
                 self.devices = None;
@@ -2621,12 +2822,12 @@ impl App {
                 self.listening = Default::default();
                 self.stop_camera();
                 self.stop_sharing();
-                let _ = std::fs::remove_file(self.net.http.session_path());
+                self.cfg.accounts.ended(&self.cfg.instance);
                 self.screen =
                     Screen::Login { code: None, error: Some("The session ended. Sign in again.".into()), busy: false };
                 self.all();
             }
-            Ev::SignedOut(Ok(())) => self.quit = true,
+            Ev::SignedOut(Ok(())) => self.after_sign_out(),
             Ev::SignedOut(Err(e)) => {
                 let e = format!("Signed out here, but not at Fluxer ({e}). End this session in Fluxer's settings.");
                 self.screen = Screen::Login { code: None, error: Some(e), busy: false };
@@ -2641,7 +2842,7 @@ impl App {
                 self.all();
             }
             Ev::LoggedIn(t) => {
-                if let Err(e) = self.net.http.save_session(&self.net.http.session_path(), &t) {
+                if let Err(e) = self.cfg.accounts.signed_in(&self.cfg.instance, &t) {
                     self.say(format!("Couldn't save the session: {e}"));
                 }
                 self.screen = Screen::Connecting;
@@ -2687,6 +2888,15 @@ impl App {
                         self.dirty = Rect::new(0, 0, self.size.0, self.size.1);
                     }
                 }
+                self.shelf.copies(p.id).for_each(|m| amend(m, (*p).clone()));
+                let mut listed = false;
+                for m in self.inbox().into_iter().flat_map(|i| i.messages_mut()).filter(|m| m.id == p.id) {
+                    amend(m, (*p).clone());
+                    listed = true;
+                }
+                if listed {
+                    self.all();
+                }
                 for m in self.modview.iter_mut().flat_map(|v| v.said_mut()).filter(|m| m.id == p.id) {
                     amend(m, (*p).clone());
                     self.dirty = self.dirty.union(&self.area_right);
@@ -2702,10 +2912,13 @@ impl App {
             Ev::Bookmarks(n) => self.bookmark_news(n),
             Ev::Mentions { path, res } => self.mentions_came(path, res),
             Ev::MentionGone(id) => self.unmention(id),
+            Ev::Previews(b) => self.previews_came(b),
             Ev::Delete { channel, ids } => {
                 self.mod_gone(channel, &ids);
-                ids.iter().for_each(|id| self.unmention(*id));
+                self.inbox_deleted(&ids);
+                self.post_gone(channel, &ids);
                 self.bookmark_deleted(&ids);
+                self.shelf.deleted(&ids);
                 self.unpick(&ids);
                 if let Some(c) = self.d.channels.get_mut(&channel).filter(|c| c.is_thread()) {
                     c.message_count = c.message_count.saturating_sub(ids.len() as u32);
@@ -2733,11 +2946,26 @@ impl App {
                     self.all();
                 }
             }
-            Ev::Reactors { message, emoji, users } => self.tip_known(message, emoji, users),
+            Ev::Reactors { all, message, emoji, users } => {
+                if all {
+                    self.who_known(message, &emoji, users.as_deref());
+                }
+                self.tip_known(message, emoji, users);
+            }
+            Ev::PieceHome(id, home) => self.piece_known(id, home),
             Ev::Reaction { ev, add } => {
                 self.tip_changed(ev.message_id, &ev.emoji, ev.user_id, add);
+                self.who_changed(ev.message_id, &ev.emoji, ev.user_id, add);
                 let mine = ev.user_id == self.d.me.id;
+                let count = |a: &App| {
+                    let m = a.shown(ev.message_id)?;
+                    Some(m.reactions.iter().find(|r| r.emoji == ev.emoji).map_or(0, |r| r.count))
+                };
+                let was = count(self);
                 self.revise(ev.channel_id, ev.message_id, |m| react(m, &ev.emoji, mine, add));
+                if let (Some(was), Some(now)) = (was, count(self)) {
+                    self.roll(ev.message_id, &ev.emoji, was, now);
+                }
             }
             Ev::NotReacted { ev, add, why } => {
                 self.on_ev(Ev::Reaction { ev, add });
@@ -2793,7 +3021,9 @@ impl App {
                 for u in &c.recipients {
                     self.d.users.entry(u.id).or_insert_with(|| u.clone());
                 }
+                let id = c.id;
                 self.put_channel(*c);
+                self.unshut(id);
                 self.check_entry();
                 self.arrived();
                 self.all();
@@ -2804,6 +3034,10 @@ impl App {
                 self.all();
             }
             Ev::Here(h) => {
+                let mark = Mark::from(&h.presence);
+                if self.told.marks.insert(h.user.id, mark) != Some(mark) && self.popup.is_some() {
+                    self.all();
+                }
                 if self.d.friends.contains_key(&h.user.id) {
                     self.d.here.insert(h.user.id, h.presence);
                     let in_header =
@@ -2826,6 +3060,7 @@ impl App {
             Ev::ThreadPeople(t) => self.thread_people(*t),
             Ev::Fetched(c, msg, from) => self.fetched(*c, msg, from),
             Ev::Linked(c) => {
+                self.shelf.keep_link(&c);
                 self.put_channel(*c);
                 self.lay.clear();
                 self.all();
@@ -2846,10 +3081,12 @@ impl App {
                 self.d.pinned_dms.remove(&id);
                 let gone = self.d.channels.remove(&id);
                 self.d.channels.retain(|_, c| !c.is_thread() || c.parent_id != id);
+                self.unshut(id);
                 self.dismiss_missing_targets();
                 let had_tabs = self.cfg.tabs.is_some();
                 self.check_tabs();
                 self.logs.remove(&id);
+                self.shelf.forget_link(id);
                 self.lay.forget(id);
                 if self.chan != 0 && !self.d.channels.contains_key(&self.chan) {
                     // A closed chat can be reopened with its draft intact.
@@ -2916,6 +3153,8 @@ impl App {
             Ev::GuildDel(id) => {
                 self.d.guilds.retain(|g| g.id != id);
                 self.d.channels.retain(|_, c| c.guild_id != id);
+                let d = &self.d;
+                self.logs.retain(|c, _| d.channels.contains_key(c));
                 self.dismiss_missing_targets();
                 let had_tabs = self.cfg.tabs.is_some();
                 self.check_tabs();
@@ -2939,6 +3178,7 @@ impl App {
             Ev::RoleUp { guild, role } => {
                 if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
                     g.roles.insert(role.id, role);
+                    self.group_thread();
                     self.lay.clear();
                     self.all();
                 }
@@ -2953,6 +3193,7 @@ impl App {
                         c.permission_overwrites.retain(|o| o.id != role);
                     }
                     self.role_gone(guild, role);
+                    self.group_thread();
                     self.lay.clear();
                     self.all();
                 }
@@ -2984,6 +3225,7 @@ impl App {
                     if !new {
                         return;
                     }
+                    self.group_thread();
                     if guild == self.guild_of(self.chan) || self.popup.is_some() {
                         self.lay.clear();
                         // Not when a line was chosen: it would move away.
@@ -3113,7 +3355,7 @@ impl App {
             Ev::UserUp(u) => self.user_up(*u),
             Ev::Note(n) => self.note_came(n),
             Ev::Pins(now, res) => self.pins_came(now, res),
-            Ev::Found { q, page, res } => {
+            Ev::Found { key, page, res } => {
                 if let Ok(f) = &res {
                     for m in &f.messages {
                         self.learn(m);
@@ -3122,10 +3364,14 @@ impl App {
                     }
                 }
                 let mut threads = vec![];
-                let Some(s) = self.search.as_mut().filter(|s| s.done.as_ref() == Some(&q) && s.page == page) else {
+                let Some(s) = self.search.as_mut().filter(|s| s.key == key && s.page == page) else {
                     return;
                 };
                 s.busy = false;
+                if std::mem::take(&mut s.again) {
+                    s.hits.clear();
+                    self.lay.found_changed();
+                }
                 match res {
                     Ok(f) if f.indexing => {
                         s.error = Some("Fluxer is still indexing older messages. Try again in a minute.".into())
@@ -3140,6 +3386,9 @@ impl App {
                         );
                         s.hits.iter_mut().for_each(|m| m.thread = None);
                         threads = f.threads;
+                        if page == 1 {
+                            self.shelf.keep_found(key, s.hits.clone(), s.total);
+                        }
                     }
                     Err(e) => s.error = Some(e),
                 }
@@ -3179,6 +3428,7 @@ impl App {
             Ev::CardReply(r) => self.card_reply(r),
             Ev::Profile { user, guild, res } => {
                 if let Ok(p) = &res {
+                    self.shelf.keep_profile(user, guild, p.clone());
                     self.d.users.insert(user, p.user.clone());
                     let g = self.d.guilds.iter_mut().find(|g| g.id == guild);
                     if let (Some(g), Some(m)) = (g, &p.guild_member) {
@@ -3189,10 +3439,15 @@ impl App {
                 let top = self.popup.as_mut().filter(|p| matches!(p, Popup::Profile(_)));
                 if let Some(Popup::Profile(s)) = top.or(self.under.as_deref_mut()) {
                     if s.user == user {
+                        // What was on show already is only brought up to date.
+                        let new = s.data.is_none();
                         s.data = Some(res);
-                        self.card_fills();
+                        if new {
+                            self.card_fills();
+                        }
                     }
                 }
+                self.ask_standing();
                 self.all();
             }
             Ev::CommandDm(from, c, text) => {
@@ -3317,7 +3572,9 @@ impl App {
         }
         for mut c in channels {
             c.guild_id = g.id;
-            self.d.channels.insert(c.id, c);
+            let id = c.id;
+            self.d.channels.insert(id, c);
+            self.unshut(id);
         }
         let current = self.voice.call.as_ref().is_some_and(|c| c.guild == g.id);
         let old = self.d.guilds.iter().position(|o| o.id == g.id);
@@ -3369,6 +3626,7 @@ impl App {
             // Once saved, a later revocation from another client must take effect.
             self.d.accepted.retain(|g| !p.agreed.contains(g));
             self.d.prefs = p;
+            self.rank_reactions();
         }
         self.d.prefs_raw = std::mem::take(&mut s.synced_preferences);
         self.d.set = s;
@@ -3377,6 +3635,7 @@ impl App {
     }
 
     fn ready(&mut self, r: Ready) {
+        self.account_came(&r.user);
         self.typing.clear();
         self.offline = None;
         self.stars = Kept::default();
@@ -3395,6 +3654,9 @@ impl App {
         );
         self.d.streamer = self.cfg.streamer;
         if old.me.id != self.d.me.id {
+            self.logs.clear();
+            self.forums.clear();
+            self.shelf = Default::default();
             if old.me.id != 0 {
                 // A different account signed in after the session ended.
                 self.leave();
@@ -3428,6 +3690,7 @@ impl App {
                 (self.kept, self.ack_at, self.hush, self.status_at, self.counted) = (0, None, None, None, None);
                 (self.place, self.chan, self.cfg.last) = (Place::Dms, 0, 0);
                 self.cfg.been.clear();
+                self.cfg.reacted.clear();
                 self.trail.clear();
                 self.at = 0;
             }
@@ -3462,6 +3725,8 @@ impl App {
             self.d.channels.insert(c.id, c);
         }
         self.d.friends = r.relationships.into_iter().map(|r| (r.id, r)).collect();
+        self.told = Default::default();
+        self.told.marks = r.presences.iter().map(|h| (h.user.id, Mark::from(&h.presence))).collect();
         let near = r.presences.into_iter().filter(|h| self.d.friends.contains_key(&h.user.id));
         self.d.here = near.map(|h| (h.user.id, h.presence)).collect();
         self.d.notes = r.notes;
@@ -3472,13 +3737,14 @@ impl App {
         self.screen = Screen::Main;
         self.sync_zone();
         // Messages may have been missed, so history is fetched again.
-        self.logs.clear();
+        let d = &self.d;
+        self.logs.retain(|c, l| d.channels.contains_key(c) && l.doubt());
+        self.shelf.renew();
         self.refresh_bookmarks();
         self.people = None;
         self.mod_stale();
         self.forum_anew();
         self.asked.clear();
-        self.linked.clear();
         self.ask = Asker::default();
         self.lay.clear();
         self.check_tabs();
@@ -3501,6 +3767,7 @@ impl App {
         }
         self.check_entry();
         self.rejoin();
+        self.ask_standing();
         self.all();
         crate::give_back_memory();
     }
@@ -3526,6 +3793,11 @@ impl App {
                     }
                 }
                 let mut log = std::mem::take(log);
+                // The newest message of before, which may be gone by now.
+                let old = if matches!(at, At::Before(_) | At::After(_)) { None } else { log.old.take() };
+                if old.is_some() && channel == self.chan {
+                    self.lay.clear();
+                }
                 self.take_threads(channel, v.iter_mut());
                 let full = v.len() >= PAGE;
                 log.loaded = true;
@@ -3538,7 +3810,7 @@ impl App {
                 match at {
                     At::Newest => {
                         // Messages that arrived while this was on its way.
-                        let last = v.last().map_or(0, |m| m.id);
+                        let last = v.last().map_or(0, |m| m.id).max(old.unwrap_or(0));
                         v.extend(std::mem::take(&mut log.msgs).into_iter().filter(|m| m.id > last));
                         log.msgs = v;
                         log.more = full;
@@ -3618,6 +3890,7 @@ impl App {
             Err(_) => log.error = Some(at),
         }
         self.ask_members(channel);
+        self.spare_logs();
         self.want_ack();
         self.tidy_at = Some(Instant::now() + Duration::from_secs(4));
         self.all();
@@ -3652,6 +3925,9 @@ impl App {
         let ping = !mine && !blocked && self.d.pings_me(&m);
         if ping {
             self.mention_came(&m);
+        }
+        if !mine && !blocked {
+            self.unread_came(&m);
         }
         let Some(c) = self.d.channels.get_mut(&chan) else { return };
         let before = c.last_message_id;
@@ -3737,6 +4013,7 @@ impl App {
                 log.msgs.insert(i, m);
             }
         }
+        self.spare_logs();
         if back {
             self.act(Act::Bottom);
         }
@@ -3779,7 +4056,7 @@ impl App {
         }
         let title = text::line(&title).into_owned();
         let body: String = text::line(body).chars().take(200).collect();
-        let tx: Tx = self.net.tx.clone();
+        let tx: Tx = self.net.desktop.clone();
         // While it waits for a click it takes a process and a thread. With many, the
         // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
@@ -3916,6 +4193,9 @@ impl App {
                     if let Some(c) = been.or_else(first) {
                         self.open(c);
                         self.place = p;
+                    } else {
+                        // Nothing can be opened there, but this server was left as well.
+                        self.leave_panels();
                     }
                 }
             }
@@ -3928,6 +4208,17 @@ impl App {
             Act::Reveal(rail, dy) => {
                 let scroll = if rail { &mut self.rail_scroll } else { &mut self.side_scroll };
                 *scroll = (*scroll + dy as f32).max(0.0);
+            }
+            Act::Devices(chan, user) => self.open_devices(chan, user),
+            Act::CollapseAll(guild, shut) => {
+                for c in self.d.channels.values().filter(|c| c.kind == 4 && c.guild_id == guild) {
+                    if shut {
+                        self.cfg.collapsed.insert(c.id);
+                    } else {
+                        self.cfg.collapsed.remove(&c.id);
+                    }
+                }
+                self.cfg.save();
             }
             Act::Collapse(c) => {
                 if !self.cfg.collapsed.remove(&c) {
@@ -3958,6 +4249,9 @@ impl App {
                 let mine = |m: &Message| m.reactions.iter().any(|r| r.me && r.emoji == e);
                 let (chan, on) = self.shown(id).map_or((self.chan, false), |m| (m.channel_id, mine(m)));
                 let path = format!("/channels/{chan}/messages/{id}/reactions/{}/@me", crate::tips::code(&e));
+                if !on {
+                    self.reacted_with(&e);
+                }
                 let ev = ReactionEv { user_id: me, channel_id: chan, message_id: id, emoji: e };
                 let back = ev.clone();
                 self.on_ev(Ev::Reaction { ev, add: !on });
@@ -4030,79 +4324,12 @@ impl App {
                 let items = vec![("Remove from favourites".into(), Act::UnFav(id)), ("Keep it".into(), Act::Close)];
                 self.over(Popup::Menu { x, y, items });
             }
-            Act::MsgMenu(id) => self.msg_menu(id),
+            Act::MsgMenu(id) => self.msg_menu(id, None),
+            Act::Express(d) => self.express(d),
+            Act::Quicks(_) => {}
             Act::Found(d) => self.found_do(d),
             Act::More(items) => self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items }),
-            Act::ChanMenu(id) => {
-                let fav = self.d.prefs.channels.iter().any(|c| c.channel == id);
-                let mut items = Vec::new();
-                if self.chan != 0
-                    && id != self.chan
-                    && self.d.sees(id)
-                    && self.d.channels.get(&id).is_some_and(|c| c.has_text() || c.is_forum())
-                {
-                    items.push(("Open in new tab".into(), Act::Tab(crate::tabs::Action::Add(id))));
-                }
-                if self.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
-                    items.push(("Mark category as read".into(), Act::MarkCategory(id)));
-                } else if self.d.channels.get(&id).is_some_and(|c| c.is_thread() || c.is_forum()) {
-                    items.push(("Mark as read".into(), Act::MarkRead(id)));
-                } else if self.d.channels.get(&id).is_some_and(|c| c.has_text()) {
-                    let l = if fav { "Remove from favourites" } else { "Add to favourites" };
-                    items.push((l.into(), Act::FavChan(id)));
-                    items.push(("Mark as read".into(), Act::MarkRead(id)));
-                }
-                if let Some(u) = self.d.channels.get(&id).filter(|c| c.kind == 1).and_then(|c| c.recipients.first()) {
-                    items.insert(0, ("View profile".into(), Act::FullProfile(u.id)));
-                    items.extend(self.bond_items(u.id).into_iter().filter(|(s, _)| s == "Friend nickname"));
-                    items.push(("Copy user ID".into(), Act::CopyText(u.id.to_string())));
-                }
-                if self.net.http.voice && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
-                    let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == id);
-                    let voice = if ours { ("Leave", Act::Leave) } else { ("Join", Act::Join(id)) };
-                    items.insert(0, (voice.0.into(), voice.1));
-                    items.insert(1, ("Open the chat".into(), Act::Open(id)));
-                }
-                if let Some(c) = self.voice.call.as_ref().filter(|c| c.chan == id) {
-                    if self.may_share() {
-                        items.insert(0, c.share_item());
-                        if c.sharing() {
-                            items.insert(0, ("Stream quality".into(), Act::ShareScreen));
-                        }
-                    }
-                    if c.screen_sound {
-                        items.insert(0, ("Stop sharing sound".into(), Act::StopScreenSound));
-                    }
-                    if self.may_share() {
-                        items.insert(0, c.camera_item());
-                    }
-                    if c.live {
-                        items.insert(0, ("Show everyone".into(), Act::CallGrid));
-                    }
-                    if self.has_cameras() {
-                        items.insert(0, ("Watch cameras".into(), Act::Cameras));
-                    }
-                }
-                if id == self.chan && self.d.channels.get(&id).is_some_and(Channel::has_text) {
-                    items.push(Ask::jump_to_date());
-                }
-                items.extend(self.d.follow_item(id));
-                items.extend(self.stage_menu(id));
-                items.extend(self.thread_items(id));
-                items.extend(self.invite_items(id));
-                items.extend(self.quiet_items(id));
-                items.push(crate::admin::gap());
-                items.extend(self.d.direct_items(id));
-                items.extend(self.group_items(id));
-                items.extend(self.hook_items(id));
-                items.extend(self.channel_items(id));
-                items.push(crate::admin::gap());
-                if self.d.channels.get(&id).is_some_and(|c| (c.has_text() || c.is_forum()) && !c.is_thread()) {
-                    items.push(("Copy channel link".into(), Act::CopyText(self.channel_link(id))));
-                }
-                items.push(("Copy channel ID".into(), Act::CopyText(id.to_string())));
-                self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
-            }
+            Act::ChanMenu(id) => self.chan_menu(id),
             Act::FavChan(id) => {
                 let guild = self.guild_of(id);
                 self.change_prefs(move |p| prefs::toggle_channel(p, id, guild));
@@ -4152,7 +4379,13 @@ impl App {
                 if same && react.is_none() {
                     self.close();
                 } else {
-                    self.popup = Some(Popup::Picker { tab, q: String::new(), react, scroll: 0.0 });
+                    let picker = Popup::Picker { tab, q: String::new(), react, scroll: 0.0 };
+                    if react.is_some() {
+                        // What the message is in stays below, or nobody knows where it is.
+                        self.over(picker);
+                    } else {
+                        self.popup = Some(picker);
+                    }
                     self.fetch_grid(false);
                 }
             }
@@ -4271,6 +4504,7 @@ impl App {
             Act::Do(r) => self.request(*r),
             Act::GuildDms { guild, bots, allow } => self.guild_dms(guild, bots, allow),
             Act::EndDevice(action) => self.end_device(action),
+            Act::Erase(id, all) => self.confirm_erase(id, all),
             Act::Zone(action) => self.edit_zone(action),
             Act::LinkAccount(action) => self.link_account(action),
             Act::ShowBadge(i) => self.profile_badges(Some(i)),
@@ -4289,8 +4523,8 @@ impl App {
             Act::Judge(d) => self.judge(d),
             Act::Mod(d) => self.moderate(d),
             Act::Report(d) => self.report(d),
-            Act::PersonMenu(u) => {
-                let items = self.person_items(u);
+            Act::PersonMenu(u, guild) => {
+                let items = self.person_items(u, guild);
                 self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
             }
             Act::Invite(c) => self.create_invite(c),
@@ -4335,7 +4569,7 @@ impl App {
             Act::CheckServer => self.check_server(false),
             Act::AllowHttp => self.check_server(true),
             Act::HomeServer => self.try_server(crate::instance::HOME.into(), false),
-            Act::BackServer => self.try_server(self.cfg.instance.clone(), self.cfg.allow_http),
+            Act::BackServer => self.leave_server(),
             Act::Login => {
                 if !matches!(self.screen, Screen::Login { busy: false, .. }) {
                     return;
@@ -4344,6 +4578,7 @@ impl App {
                 self.screen = Screen::Login { code: None, error: None, busy: true };
                 self.net.login();
             }
+            Act::Accounts(d) => self.accounts_act(d),
             Act::Logout => {
                 self.confirmed = None;
                 self.zone_pending = None;
@@ -4351,12 +4586,9 @@ impl App {
                 self.grants = None;
                 self.profile_badges = None;
                 self.connections = None;
-                let _ = std::fs::remove_file(self.net.http.session_path());
-                crate::compose::forget_saved(&self.net.http.origin);
-                crate::recent::forget(&self.net.http.origin);
-                if self.cfg.tabs.take().is_some() {
-                    self.cfg.save();
-                }
+                self.cfg.accounts.forget(&self.cfg.instance);
+                self.cfg.settle(Default::default());
+                self.cfg.save();
                 self.search = None;
                 self.drafts_read = false;
                 self.drafts_written.clear();
@@ -4433,31 +4665,7 @@ impl App {
             Act::MoreFound => self.find(true),
             Act::Pins => self.pins(false),
             Act::Complete(i) => self.accept(i),
-            Act::GuildMenu(g) => {
-                let level = self.d.gset.get(&g).map_or(3, |s| s.message_notifications);
-                let mut items = vec![("Mark all as read".into(), Act::MarkGuild(g))];
-                items.extend(self.mute_items(g, 0, "server"));
-                for (n, name) in [(0, "all messages"), (1, "only mentions"), (2, "nothing")] {
-                    if n != level {
-                        let a = Act::Notify(g, 0, crate::notify::Change::Level(n));
-                        items.push((format!("Notify for {name}"), a));
-                    }
-                }
-                if level != 3 {
-                    let reset = Act::Notify(g, 0, crate::notify::Change::Level(3));
-                    items.push(("Use server default".into(), reset));
-                }
-                items.push(("Unread badges".into(), Act::BadgeMenu(g, 0)));
-                items.push(("Mentions and mobile alerts".into(), Act::ServerAlerts(g)));
-                items.push(self.d.hide_muted_item(g));
-                items.push(crate::admin::gap());
-                items.extend(self.move_items(crate::folders::What::Server(g)));
-                items.push(("Copy server ID".into(), Act::CopyText(g.to_string())));
-                items.push(crate::admin::gap());
-                items.extend(self.invite_channel(g).into_iter().flat_map(|c| self.invite_items(c)));
-                items.extend(self.guild_items(g));
-                self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
-            }
+            Act::GuildMenu(g) => self.guild_menu(g),
             Act::Notify(g, c, change) => {
                 // A menu is done with once its choice is made; a settings window stays.
                 if !self.popup.as_ref().is_some_and(Popup::stays) {
@@ -4501,9 +4709,14 @@ impl App {
                     _ => (None, None),
                 };
                 let known = old.is_some();
+                let kept = self.shelf.profile(user, guild).filter(|_| !known);
+                // Your own changes where you change it.
+                let recent = kept.as_ref().is_some_and(|k| k.1) && user != self.d.me.id;
+                let old = old.or(kept.map(|k| Ok(k.0)));
                 self.popup =
                     Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old, quick }));
-                if known {
+                self.ask_standing();
+                if known || recent {
                     return self.all();
                 }
                 let mut path = format!("/users/{user}/profile?with_mutual_friends=true&with_mutual_guilds=true");
@@ -4622,14 +4835,17 @@ impl App {
         });
     }
 
+    /// What the account's preferences call an emoji.
+    pub(crate) fn emoji_key(&self, e: &Emoji) -> Option<String> {
+        if e.id != 0 {
+            let g = self.d.guilds.iter().find(|g| g.emojis.iter().any(|o| o.id == e.id))?;
+            return Some(format!("custom:{}:{}", g.id, e.id));
+        }
+        Some(format!("unicode:{}", text::emoji_name(&e.name)?))
+    }
+
     fn fav_emoji(&mut self, e: Emoji) {
-        let key = if e.id != 0 {
-            let Some(g) = self.d.guilds.iter().find(|g| g.emojis.iter().any(|o| o.id == e.id)) else { return };
-            format!("custom:{}:{}", g.id, e.id)
-        } else {
-            let Some(n) = text::emoji_name(&e.name) else { return };
-            format!("unicode:{n}")
-        };
+        let Some(key) = self.emoji_key(&e) else { return };
         self.change_prefs(move |p| prefs::toggle_pick(p, prefs::EMOJI_PICKER, &key, |k| e.is_key(k)));
     }
 
@@ -4649,7 +4865,12 @@ impl App {
             _ => None,
         });
         let theirs = self.modview.iter().flat_map(|v| v.said());
-        log.chain(self.search.iter().chain(pins).flat_map(|s| &s.hits)).chain(theirs).find(|m| m.id == id)
+        let inbox = self.popup.as_ref().into_iter().chain(self.under.as_deref()).filter_map(|p| match p {
+            Popup::Inbox(i) => Some(i.messages()),
+            _ => None,
+        });
+        let found = self.search.iter().chain(pins).flat_map(|s| &s.hits);
+        log.chain(found).chain(theirs).chain(inbox.flatten()).find(|m| m.id == id)
     }
 
     /// Changes a message wherever it is on show.
@@ -4659,6 +4880,10 @@ impl App {
         let mut any = false;
         let theirs = self.modview.iter_mut().flat_map(|v| v.said_mut());
         for m in log.chain(found).chain(theirs).filter(|m| m.id == id) {
+            change(m);
+            any = true;
+        }
+        for m in self.inbox().into_iter().flat_map(|i| i.messages_mut()).filter(|m| m.id == id) {
             change(m);
             any = true;
         }
@@ -4724,79 +4949,6 @@ impl App {
             }
         }
         items
-    }
-
-    fn msg_menu(&mut self, id: Id) {
-        let chan = self.chan;
-        let me = self.d.me.id;
-        let Some(m) = self.log().msgs.iter().find(|m| m.id == id).cloned() else { return };
-        let mut items = Vec::new();
-        let open = !self.system_dm(chan) && self.d.silenced(chan).is_none();
-        if open && !matches!(m.kind, 18 | 21 | 99) {
-            items.push(("Reply".into(), Act::Reply(id)));
-        }
-        if matches!(m.kind, 0 | 19) && !self.system_dm(chan) && m.poll.is_none() && !m.source_deleted() {
-            items.push(("Forward".into(), Act::Forward(id)));
-        }
-        items.extend(self.start_items(&m));
-        if self.may_react(&m) {
-            items.push(("Add reaction".into(), Act::Picker(Tab::Emoji, Some(id))));
-        }
-        items.push(crate::admin::gap());
-        if m.webhook_id == 0 {
-            items.push(("More about this person".into(), Act::PersonMenu(m.author.id)));
-            items.push(("Copy user ID".into(), Act::CopyText(m.author.id.to_string())));
-        }
-        if self.sel.is_some() {
-            items.insert(0, ("Copy selection".into(), Act::CopyText(self.selected())));
-        }
-        items.push(crate::admin::gap());
-        items.push(self.bookmark_entry(&m));
-        self.kept_ask();
-        let known = |s: &&Emoji| self.d.guilds.iter().any(|g| g.stickers.iter().any(|o| o.image.id == s.id));
-        for s in m.stickers.iter().filter(known) {
-            let on = self.d.prefs.stickers.contains(&s.id);
-            let what = if on { "Remove this sticker from favourites" } else { "Favourite this sticker" };
-            items.push((what.into(), Act::FavSticker(s.id)));
-        }
-        let mut fav = |what: &str, k: Keep| {
-            let s = match self.stars.find(&k) {
-                Some(_) => format!("Remove {what} from favourites"),
-                None => format!("Favourite {what}"),
-            };
-            items.push((s, Act::Keep(Box::new(k))));
-        };
-        for a in &m.attachments {
-            if ["image/", "video/", "audio/"].iter().any(|k| a.media.content_type.starts_with(k)) {
-                fav(&a.filename, Keep::file(chan, id, a.id, &a.media.url));
-            }
-        }
-        for (n, e) in m.embeds.iter().enumerate().filter(|_| !m.previews_hidden() && !m.source_deleted()) {
-            if e.image.is_some() || e.video.is_some() || e.thumbnail.is_some() {
-                fav(if e.kind == "gifv" { "this GIF" } else { "this preview" }, Keep::embed(chan, id, n, e));
-            }
-        }
-        items.extend(self.file_items(&m));
-        items.extend(self.text_items(&m));
-        items.push(("Mark as unread".into(), Act::MarkUnread(id)));
-        items.push(Ask::jump_to_date());
-        items.push(("Copy message link".into(), Act::CopyText(self.link_to(&m))));
-        items.push(("Copy message ID".into(), Act::CopyText(id.to_string())));
-        items.push(crate::admin::gap());
-        items.extend(self.message_items(&m));
-        items.extend(self.poll_items(&m));
-        if m.author.id == me {
-            if open && m.editable() {
-                items.push(("Edit".into(), Act::Edit(id)));
-            }
-            if self.may_delete(&m) {
-                items.push(("Delete".into(), Act::AskDelete(id)));
-            }
-        } else if matches!(m.kind, 0 | 19) && !m.source_deleted() && !self.system_dm(chan) {
-            let person = if m.webhook_id == 0 { m.author.id } else { 0 };
-            items.push(crate::report::Target::Message(chan, id, person).item());
-        }
-        self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
 
     // ---- picker ----
@@ -4877,6 +5029,7 @@ impl App {
             self.dirty = self.dirty.union(&self.area_msgs);
         }
         self.tip_follow();
+        self.peek_follow();
         self.hint_follow();
         self.steer_on();
         click
@@ -4940,8 +5093,7 @@ impl App {
                     items.splice(0..0, [("Play with sound".to_string(), film), crate::admin::gap()]);
                 }
                 if let (Some(url), Some(Popup::Menu { items, .. })) = (url, &mut self.popup) {
-                    let own = [("Copy link".to_string(), Act::CopyText(url)), ("Open link".to_string(), a)];
-                    items.splice(0..0, own.into_iter().chain([crate::admin::gap()]));
+                    crate::view::menu::add_link(items, url, a);
                 }
             }
             Some((Act::Editor(..), _)) if !right => {
@@ -5167,6 +5319,7 @@ impl App {
                 | Popup::Friends { scroll, .. }
                 | Popup::Inbox(crate::inbox::Inbox { scroll, .. })
                 | Popup::Pins(Search { scroll, .. })
+                | Popup::Who(crate::express::Who { scroll, .. })
                 | Popup::News { scroll, .. }
                 | Popup::Audience { scroll }
                 | Popup::Topic { scroll }
@@ -5393,7 +5546,7 @@ impl App {
                 } else if !self.mod_escape() {
                     self.kept = 0;
                     self.act(Act::Bottom);
-                    self.want_ack();
+                    self.read_here();
                 }
             }
             (K::PgUp, _) => {
@@ -5541,6 +5694,18 @@ impl App {
             return (self.net.tx)(to("picked.png".into(), png.into_inner()));
         }
         crate::pick_files(self.net.tx.clone(), many, Some(Box::new(to)));
+    }
+
+    /// Marks the open channel as read at once, and takes away what points at new messages.
+    fn read_here(&mut self) {
+        let chan = self.chan;
+        if self.d.fresh(chan) || self.d.mentions(chan) > 0 {
+            self.ack(chan);
+        }
+        self.ack_at = None;
+        let log = self.log();
+        (log.mark, log.told) = (0, true);
+        self.all();
     }
 
     pub fn typed(&mut self, s: &str) {
@@ -5725,6 +5890,7 @@ impl App {
             self.forum.as_ref().and_then(|f| f.at),
             self.tip.as_ref().and_then(|t| t.at),
             self.hint.as_ref().and_then(|h| h.at),
+            self.peek.as_ref().and_then(|p| p.at),
             self.motion.at.filter(|_| !self.motion.paced),
             self.toast_wake(),
             self.voice_wake(),
@@ -5806,7 +5972,8 @@ impl App {
         if self.ack_at.is_some_and(|t| t <= now) {
             self.ack_at = None;
             let c = self.chan;
-            let at_end = self.logs.get(&c).is_some_and(|l| l.loaded && !l.newer && l.scroll < 40.0);
+            // What is kept from before doesn't show what is new until the answer comes.
+            let at_end = self.logs.get(&c).is_some_and(|l| l.loaded && l.old.is_none() && !l.newer && l.scroll < 40.0);
             if self.focused && (at_end || self.in_forum()) && (self.d.fresh(c) || self.d.mentions(c) > 0) {
                 self.ack(c);
             }
@@ -5817,6 +5984,7 @@ impl App {
         if self.hint.as_ref().and_then(|h| h.at).is_some_and(|t| t <= now) {
             self.hint_show();
         }
+        self.peek_show(now);
         if self.tip.as_ref().and_then(|t| t.at).is_some_and(|t| t <= now) {
             self.tip_ask();
         }

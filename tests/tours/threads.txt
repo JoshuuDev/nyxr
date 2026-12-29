@@ -34,7 +34,7 @@ key enter
 wait 900
 press-right Row
 wait 100
-press Ask(*Start a thread
+press Ask(*Create thread
 type Weather log
 key enter
 wait 1200
@@ -92,7 +92,7 @@ wait 400
 check locked
 press-right Open($chan
 wait 100
-press Sure("Delete
+press Sure("Delete *for everyone
 wait 100
 press Do(
 wait 700

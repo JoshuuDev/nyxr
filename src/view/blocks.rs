@@ -15,10 +15,11 @@ impl App {
         let t = self.theme.clone();
         let size = t.fonts.size;
         let c = &t.colors;
-        let x = at.x + (self.px(size * 1.4 * depth as f32)).min(at.w / 3);
+        let step = self.px(size * 1.25 * self.cfg.size(Sz::Text));
+        let x = at.x + (step * depth as i32).min(at.w / 3);
         let width = at.right() - x;
         let mark = self.rich(&runs[..1], size, c.muted, width / 3, guild, false);
-        let dx = mark.w.max(self.px(size));
+        let dx = mark.w.max(step);
         let mut body = self.rich(&runs[1..], size, c.text, width - dx, guild, false);
         let cut = left.is_some_and(|room| self.fold_text(&mut body, room, false));
         let end = at.y + body.h.max(mark.h);
@@ -57,7 +58,7 @@ impl App {
             out.push(Part { r, k: Pk::Text(tb, col), act: None });
             return (r.bottom(), cut);
         }
-        let pad = self.px(6.0);
+        let pad = self.px(8.0);
         let border = self.px(1.0);
         let start = out.len();
         let mut height = self.px(20.0);

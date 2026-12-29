@@ -3,6 +3,7 @@
 // Without this, Windows opens a console next to the window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod admin;
 mod age;
 mod app;
@@ -21,6 +22,7 @@ mod direct;
 #[cfg(target_os = "linux")]
 mod dnd;
 mod echo;
+mod express;
 mod film;
 mod find;
 mod folders;
@@ -48,6 +50,7 @@ mod maker;
 mod mark;
 mod me;
 mod mention;
+mod menus;
 mod model;
 mod modview;
 mod motion;
@@ -67,6 +70,7 @@ mod report;
 mod save;
 mod script;
 mod server;
+mod shelf;
 mod shorthand;
 mod slash;
 mod snippet;

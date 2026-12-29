@@ -19,7 +19,7 @@ pub(super) fn item(display: &Display, line: &str) -> Option<Block> {
     let indent = ((line.len() - s.len()) / 2).min(8) as u8;
     let (mark, body) = s.split_once(' ')?;
     let mark = match mark {
-        "-" | "*" => "•",
+        "-" | "*" => ["•", "◦", "▪"][(indent as usize).min(2)],
         _ => {
             let digits = mark.strip_suffix('.')?;
             if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
@@ -32,7 +32,7 @@ pub(super) fn item(display: &Display, line: &str) -> Option<Block> {
     let mut words = Vec::new();
     inline(display, body, 0, None, 0, &mut words);
     runs.extend(words);
-    Some(Block { kind: Kind::Item(indent), runs })
+    Some(Block { kind: Kind::Item(indent), gap: 0, runs })
 }
 
 /// The first line of a quoted alert gives its name. Unknown labels stay as written.
@@ -45,7 +45,7 @@ pub(super) fn alert(display: &Display, body: &str) -> Option<Block> {
         runs.push(Run { text: "\n".into(), st: 0, span: None });
         inline(display, text.trim_start(), 0, None, 0, &mut runs);
     }
-    Some(Block { kind: Kind::Alert(matches!(name, "Warning" | "Caution")), runs })
+    Some(Block { kind: Kind::Alert(matches!(name, "Warning" | "Caution")), gap: 0, runs })
 }
 
 fn cells(line: &str, limit: usize) -> Vec<&str> {
@@ -108,7 +108,7 @@ pub(super) fn table(display: &Display, src: &str) -> Option<(Vec<Block>, usize)>
                 inline(display, value, if header { BOLD } else { 0 }, None, 0, &mut runs);
             }
         }
-        Block { kind: Kind::Table(header), runs }
+        Block { kind: Kind::Table(header), gap: 0, runs }
     };
     let mut used = head.len() + rule.len();
     let mut rows = vec![row(titles, true)];

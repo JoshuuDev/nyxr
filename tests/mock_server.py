@@ -8,7 +8,8 @@ Messages with special text trigger things: "!drop" closes the gateway,
 "!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
 "!film" brings a film from another site, and a page with one, "!stir" has people
-come, leave and be banned, "!crowd" has strangers come and leave.
+come, leave and be banned, "!expire" ends the session, "!crowd" has strangers come and leave, "!everyone" lets
+everyone write in a channel.
 """
 import argparse, base64, colorsys, functools, gzip, hashlib, hmac, io, json, math, random, re, socketserver, struct, sys, threading, time
 from http.server import BaseHTTPRequestHandler
@@ -28,12 +29,16 @@ ap.add_argument("--faults", action="store_true", help="drop connections and inte
 ap.add_argument("--speed", action="store_true", help="large server for tests/speed.py")
 ap.add_argument("--lose", action="store_true", help="drop the first question about members, as Fluxer does under load")
 ap.add_argument("--voice", metavar="URL KEY SECRET", nargs=3, help="a real LiveKit server for calls")
+ap.add_argument("--token", help="the session this server gives and takes")
+ap.add_argument("--name", help="what you are called here")
 opt = ap.parse_args()
 BASE = f"http://127.0.0.1:{opt.port}"
-SESSION = "other-token" if opt.instance == "second" else "mock-token"
+opt.token = opt.token or ("other-token" if opt.instance == "second" else "mock-token")
 rnd = random.Random(4)
 lock = threading.RLock()
 EPOCH = 1420070400000
+# Sessions that this server gave and that are over.
+ENDED = []
 _n = 0
 
 
@@ -62,6 +67,8 @@ USERS[4]["bot"] = True
 USERS[3]["avatar"] = "a_3"
 ME = USERS[0]
 ME["nsfw_allowed"] = True
+if opt.name:
+    ME.update(username=opt.name.lower(), global_name=opt.name)
 MINE = {"hidden_profile_badges": ["custom:99", "partner"], "bio": "Night shift at the relay.", "pronouns": None, "accent_color": 0x9cbfae, "banner": None, "traits": ["premium"]}
 # The own profile in single servers.
 THERE = {}
@@ -104,6 +111,24 @@ def system_lines(server, cid):
     for kind, more in lines:
         server.post(message(cid, who, more.pop("content", ""), 0, type=kind, **more))
     server.post(message(cid, who, "A note from **Fluxer** itself.", 0, type=99))
+
+
+def looks(server, cid):
+    """What Fluxer lays out in its own way: every sort of block, replies to pictures, forwards and mentions."""
+    who, other = USERS[1], USERS[2]
+    server.post(message(cid, who, "# Settings page\n\nPick a **language** and a `theme`.\n## Lists\n- one\n- two\n  - inside two\n    - deeper\n- three\n\n1. first\n2. second\n\n"
+                        "### Quotes\n> What was said\n> over two lines\n\nAfter a blank line.\n```\nnyxr --help\n```\n-# Small print, with a [link](https://example.org).", 0))
+    picture = message(cid, other, "", 0, attachments=[{"id": snow(), "filename": "ridge.png", "size": 1000, **pic("ridge", 320, 120)}])
+    server.post(picture)
+    server.post(message(cid, who, "Nice one", 0, type=19, referenced_message=picture, mentions=[other]))
+    server.post(message(cid, who, "Gone already", 0, type=19, referenced_message=None))
+    far = next(c for c in GUILDS[1]["channels"] if c["name"] == "general")
+    for at in (RELAY["id"], far["id"], "4"):
+        server.post(message(cid, other, "", 0, message_reference={"type": 1, "channel_id": at, "message_id": MSGS.get(at, [{"id": "5"}])[-1]["id"]},
+                            message_snapshots=[{"content": "The signal holds **all night** now.\nFrom the new mast.", "attachments": [], "embeds": [], "stickers": []}]))
+    server.post(message(cid, who, f"Emoji 🎉 and <:{E[0]['name']}:{E[0]['id']}> and <:lamp:5999>", 0, stickers=GUILDS[0]["stickers"][:1],
+                        reactions=[{"emoji": E[0], "count": 2, "me": False}, {"emoji": {"id": None, "name": "👍"}, "count": 3, "me": False}]))
+    server.post(message(cid, other, f"<@{ME['id']}> can you look at <#{RELAY['id']}>?", 0, mentions=[ME]))
 
 
 def pic(name, w, h, kind="image/png", flags=0):
@@ -156,8 +181,10 @@ for g in range(opt.guilds):
     if opt.instance and not g:
         # Same account and channel IDs on two unrelated instances.
         chans[2]["id"] = "900000000000000001"
-    roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True},
-             {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0"},
+    roles = [{"id": str(8000 + g * 10), "name": "Operators", "color": 0x9cbfae, "position": 2, "permissions": "268435462", "hoist": True,
+              "icon": "operator" if g == 0 else None},
+             {"id": str(8001 + g * 10), "name": "Listeners", "color": 0xe0907c, "position": 1, "permissions": "0", "hoist": g == 0,
+              "unicode_emoji": "\U0001f6e1\ufe0f" if g == 0 else None},
              {"id": gid, "name": "@everyone", "color": 0, "position": 0, "permissions": "70368745245760"}]
     features = ["VANITY_URL", "CHANNEL_THREADS", "SELF_ASSIGNABLE_ROLES", "SELF_ASSIGNABLE_ROLES_ENABLED", "BANNER", "INVITE_SPLASH"]
     GUILDS.append({"id": gid, "properties": {"features": features + (["MEMBER_DMS_DISABLED"] if g == 1 else []),
@@ -830,7 +857,7 @@ class H(BaseHTTPRequestHandler):
                 h = max(1, h * int(q["width"]) // w); w = int(q["width"])
             return self.out(picture(path, w, h, q.get("animated") == "true"), kind="image/webp")
         path = path[7:]
-        if self.headers.get("Authorization") not in (None, SESSION):
+        if self.headers.get("Authorization") not in (None, opt.token, *ENDED):
             LOG.append("Foreign session at API")
         if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels,view_channel_members_permission":
             LOG.append("NO THREADS HEADER " + path)
@@ -842,6 +869,13 @@ class H(BaseHTTPRequestHandler):
             # Never include verification input in the mock's request log.
             if not b:
                 LOG.append(["GROUP_CONFIRM", path, q])
+                return self.out({"code": "SUDO_MODE_REQUIRED", "methods": {"totp": True}}, 403)
+            if b != {"mfa_method": "totp", "mfa_code": "153682"}:
+                return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
+            b = {}
+        if path.endswith("/messages/bulk-delete-mine"):
+            if not b:
+                LOG.append(["ERASE_CONFIRM", path, {}])
                 return self.out({"code": "SUDO_MODE_REQUIRED", "methods": {"totp": True}}, 403)
             if b != {"mfa_method": "totp", "mfa_code": "153682"}:
                 return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
@@ -874,8 +908,8 @@ class H(BaseHTTPRequestHandler):
         if path.startswith("/auth/handoff/"):
             if opt.first and (status := next(first_codes, None)):
                 return self.out({"status": status})
-            return self.out({"status": "completed", "token": SESSION})
-        if self.headers.get("Authorization") != SESSION:
+            return self.out({"status": "completed", "token": opt.token})
+        if self.headers.get("Authorization") != opt.token:
             return self.out({"message": "Unauthorized"}, 401)
         if m := re.fullmatch(r"/reports/flows/(message|user|guild)(/submissions)?", path):
             if method == "POST" and m[2]:
@@ -970,6 +1004,8 @@ class H(BaseHTTPRequestHandler):
                         "footer": {"text": "Field notes", "proxy_icon_url": BASE + "/files/owner"}, "timestamp": "2026-03-07T10:20:30Z"}
                 cards = [card] + [{"type": "image", "url": site + "/", "image": pic("ridge" + str(i), 600, 360)} for i in range(4)]
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], "", 0, embeds=cards))).start()
+            if text == "!looks":
+                threading.Timer(.2, lambda: looks(self, m[1])).start()
             if text == "!code":
                 blocks = ['rust\n// count them\nfn main() { let n: u32 = 42; println!("{n} ships"); }',
                           "py\ndef add(a, b=1.5):\n    return a + b  # sum", 'json\n{"on": true, "left": 3}']
@@ -1001,6 +1037,11 @@ class H(BaseHTTPRequestHandler):
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
+            if text == "!devices":
+                # Mira comes with a phone, Jonas shares from his second device, and we are there elsewhere too.
+                for u, conn, kw in [(USERS[1], "bison-rudd-9pm0", {"is_mobile": True, "self_mute": True, "self_deaf": True}),
+                                    (USERS[3], "panga-census-3tse", {"self_mute": True}), (ME, "heron-attic-7kq2", {}), (ME, "tulip-ferry-1xzd", {"is_mobile": True})]:
+                    emit("VOICE_STATE_UPDATE", in_voice(u, LOUNGE["id"], G0["id"], conn, **kw))
             if text == "!bustle":
                 # Two people come to the Lounge at once, and leave again.
                 for i, (u, chan) in enumerate([(4, LOUNGE["id"]), (5, LOUNGE["id"]), (4, None), (5, None)]):
@@ -1075,8 +1116,21 @@ class H(BaseHTTPRequestHandler):
                     noted(g, 72, spam["id"], by=USERS[1], options={"channel_id": m[1]})
                 threading.Timer(.2, lambda: self.post(spam)).start()
                 threading.Timer(.6, erase).start()
+            if text == "!expire":
+                ENDED.append(opt.token)
+                opt.token += "-again"
+                for s in list(SOCKS.values()):
+                    with s.wl:
+                        s.wfile.write(b"\x88\x02" + struct.pack(">H", 4004))
+                    s.close()
+                SOCKS.clear()
+                return self.out({"code": "UNAUTHORIZED"}, 401)
             if text == "!stir":
                 threading.Timer(.2, lambda: stir(next(g for g in GUILDS if any(c["id"] == m[1] for c in g["channels"])))).start()
+            if text == "!everyone":
+                c = next(c for g in GUILDS for c in g["channels"] if c["id"] == m[1])
+                c["permission_overwrites"] = [{"id": c["guild_id"], "type": 0, "allow": str(1 << 11 | 1 << 15 | 1 << 38), "deny": "0"}]
+                emit("CHANNEL_UPDATE", c)
             if text == "!links":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], links(), 0))).start()
             if text == "!ping":
@@ -1129,6 +1183,37 @@ class H(BaseHTTPRequestHandler):
                 x["edited_timestamp"] = "2026-01-01T00:00:00Z"
                 emit("MESSAGE_UPDATE", x)
             return self.out(x)
+        if m := re.fullmatch(r"/(emojis|stickers)/(\d+)/source", path):
+            return self.out({"id": "77", "name": "Lantern Society", "icon": None, "features": ["DISCOVERABLE"]} if m[2] == "5999" else {"message": "Not found"}, 200 if m[2] == "5999" else 404)
+        if path == "/channels/messages/bulk":
+            LOG.append([method, path, b])
+            return self.out({"channels": [{"channel_id": r["channel_id"], "messages": [x for x in MSGS.get(r["channel_id"], []) if int(x["id"]) > int(r.get("after", 0))][:r["limit"]][::-1]} for r in b["requests"]]})
+        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/crosspost", path):
+            x = next(y for y in MSGS[m[1]] if y["id"] == m[2])
+            x["flags"] |= 1
+            emit("MESSAGE_UPDATE", x)
+            LOG.append([method, path, b])
+            return self.out(x)
+        if m := re.fullmatch(r"/(?:channels|users/@me/guilds)/(\d+)/messages/bulk-delete-mine", path):
+            for cid in [m[1]] if m[1] in MSGS else [c["id"] for g in GUILDS if g["id"] == m[1] for c in g["channels"] if c["id"] in MSGS]:
+                gone = [x["id"] for x in MSGS[cid] if x["author"]["id"] == ME["id"]]
+                MSGS[cid][:] = [x for x in MSGS[cid] if x["id"] not in gone]
+                if gone:
+                    emit("MESSAGE_DELETE_BULK", {"channel_id": cid, "ids": gone})
+            return self.out(b"", 202)
+        if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions", path):
+            next(y for y in MSGS[m[1]] if y["id"] == m[2])["reactions"].clear()
+            LOG.append([method, path, b])
+            emit("MESSAGE_REACTION_REMOVE_ALL", {"channel_id": m[1], "message_id": m[2]})
+            return self.out(b"", 204)
+        if (m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)", path)) and method == "DELETE":
+            x = next(y for y in MSGS[m[1]] if y["id"] == m[2])
+            name, _, eid = m[3].partition(":")
+            r = next(r for r in x["reactions"] if (r["emoji"]["id"] or "") == eid and r["emoji"]["name"] == name)
+            x["reactions"].remove(r)
+            LOG.append([method, path, b])
+            emit("MESSAGE_REACTION_REMOVE_EMOJI", {"channel_id": m[1], "message_id": m[2], "emoji": r["emoji"]})
+            return self.out(b"", 204)
         if m := re.fullmatch(r"/channels/(\d+)/messages/(\d+)/reactions/([^/]+)(/@me)?", path):
             if not any(x["id"] == m[2] for x in MSGS.get(m[1], [])):
                 LOG.append(f"NOT IN THIS CHANNEL {method} {path}")
@@ -1309,7 +1394,7 @@ class H(BaseHTTPRequestHandler):
             return self.out(b"", 204)
         if path == "/auth/logout":
             # The first time it takes too long. The account can't be signed in to again then.
-            if ME.get("claimed", True):
+            if ME.get("claimed", True) and not opt.name:
                 ME["claimed"] = False
                 time.sleep(7)
             return self.out(b"", 204)
@@ -1756,8 +1841,9 @@ class H(BaseHTTPRequestHandler):
             SOCKS.pop(id(self), None)
 
     def op(self, f):
-        if f["op"] in (2, 6) and f["d"].get("token") != SESSION:
-            LOG.append("Foreign session at gateway")
+        if f["op"] in (2, 6) and f["d"].get("token") != opt.token:
+            if f["d"].get("token") not in ENDED:
+                LOG.append("Foreign session at gateway")
             return self.close()
         LOG.append(["WS", f["op"], "identify" if f["op"] in (2, 6) else f["d"]])
         if f["op"] == 1:
@@ -1813,6 +1899,10 @@ class H(BaseHTTPRequestHandler):
                 if sub.get("threads"):
                     v = [t for t in THREADS if t["guild_id"] == gid and not t["thread_metadata"]["archived"]]
                     self.event("THREAD_LIST_SYNC", {"guild_id": gid, **threads_page(v)})
+                for uid in sub.get("members", []):
+                    # Nothing comes about someone who isn't here.
+                    if status := {"1003": "idle", "1007": "dnd"}.get(uid):
+                        self.event("PRESENCE_UPDATE", {"guild_id": gid, "user": {"id": uid}, "status": status, "custom_status": None, "mobile": False, "afk": False})
                 for tid in sub.get("thread_member_lists", []):
                     v = [{"id": tid, "user_id": x["member"]["user"]["id"], "flags": 0, "member": x["member"], "presence": x["member"]["presence"]}
                          for x in (listed(USERS[0]), listed(USERS[1], doing="on the mast"), listed(USERS[5], "offline"))]
@@ -1830,7 +1920,7 @@ class H(BaseHTTPRequestHandler):
                 for c in was if not gid else []:
                     emit("CALL_DELETE", {"channel_id": c})
             return
-        if any(v["channel_id"] == chan and v["user_id"] == ME["id"] and v["connection_id"] != conn for v in VOICE.values()):
+        if conn not in VOICE and any(v["channel_id"] == chan and v["user_id"] == ME["id"] and v["connection_id"] != conn for v in VOICE.values()):
             LOG.append("JOINED TWICE")
         moved = conn not in VOICE or VOICE[conn]["channel_id"] != chan
         conn = conn or f"x{len(LOG)}"

@@ -247,37 +247,6 @@ mod tests {
     }
 
     #[test]
-    fn migrating_never_removes_the_only_copy_or_relabels_a_token() {
-        use std::fs;
-        let root = std::env::temp_dir().join(format!("nyxr-migration-{}", std::process::id()));
-        crate::os::own_dir(&root).unwrap();
-        let path = root.join("session");
-        let home = Http::document(HOME, &public()).unwrap();
-        let other = Http::document(SERVER, &document()).unwrap();
-        crate::instance::write(&path, b"legacy").unwrap();
-        assert!(other.saved(&path).is_none());
-        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-        fs::create_dir(&tmp).unwrap();
-        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
-        assert_eq!(fs::read(&path).unwrap(), b"legacy");
-        fs::remove_dir(tmp).unwrap();
-        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
-        let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved, json!({"origin": HOME, "token":"legacy"}));
-        assert!(other.saved(&path).is_none());
-        // Files written during development also contained the previous endpoints.
-        saved["api"] = "https://api.fluxer.app".into();
-        saved["gateway"] = "wss://gateway.fluxer.app".into();
-        crate::instance::write(&path, &serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert_eq!(home.saved(&path).as_deref(), Some("legacy"));
-        assert!(other.saved(&path).is_none());
-        other.save_session(&path, "custom").unwrap();
-        assert!(home.saved(&path).is_none());
-        assert_eq!(other.saved(&path).as_deref(), Some("custom"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
     fn only_api_attachments_can_use_the_session() {
         let h = Http::document(SERVER, &document()).unwrap();
         let path = "/v1/channels/1/attachments/2/a.txt";

@@ -1,10 +1,13 @@
 //! The icons on buttons, drawn from lines and arcs in the colours of the theme,
 //! and the box that says what an icon does. They can be turned into words.
 
+mod glyphs;
+
 use crate::app::App;
 use crate::canvas::{Canvas, Color, Rect};
 use crate::keys::Cmd;
 use crate::view::Face;
+pub use glyphs::Glyph;
 use std::time::{Duration, Instant};
 
 /// How long the pointer rests on an icon before its name shows.
@@ -17,6 +20,9 @@ pub enum Sign {
     Explore,
     Folder,
     TextChannel,
+    LinkChannel,
+    Link,
+    Forward,
     Announcement,
     LockedText,
     LockedAnnouncement,
@@ -79,6 +85,8 @@ pub enum Sign {
     Undeafen,
     Muted,
     Deaf,
+    Computer,
+    Mobile,
     Speak,
     Decline,
     RaiseHand,
@@ -100,6 +108,14 @@ pub enum Sign {
     Strike,
     Code,
     Spoiler,
+    InboxUnread,
+    InboxSaved,
+    InboxMentions,
+    InboxRead,
+    InboxCollapse,
+    InboxExpand,
+    /// Beside the words of a menu.
+    Menu(Glyph),
 }
 
 /// A stroke on a grid of 24 by 24.
@@ -263,6 +279,8 @@ const MONITOR: &[(f32, f32)] = &[(3., 4.), (21., 4.), (21., 17.), (3., 17.), (3.
 const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
 const SHARE: &[S] =
     &[Line(MONITOR), Line(FOOT), Line(&[(8., 11.), (12., 7.), (16., 11.)]), Line(&[(12., 7.), (12., 14.)])];
+const SCREEN: &[S] = &[Line(MONITOR), Line(FOOT), Line(&[(12., 17.), (12., 20.)])];
+const HANDSET: &[S] = &[Line(&[(7., 3.), (17., 3.), (17., 21.), (7., 21.), (7., 3.)]), Line(&[(11., 18.), (13., 18.)])];
 // Keep the upper right of private channel signs clear for the shackle.
 const SHACKLE: S = Arc(17.5, 6.5, 2.5, 180., 360.);
 const LOCK: S = Full(&[(13.5, 6.5), (21.5, 6.5), (21.5, 12.), (13.5, 12.), (13.5, 6.5)]);
@@ -298,6 +316,22 @@ const INBOX: &[S] = &[
     Line(&[(3.5, 13.5), (8.5, 13.5)]),
     Line(&[(15.5, 13.5), (20.5, 13.5)]),
     Arc(12.0, 13.5, 3.5, 0.0, 180.0),
+];
+/// Two links of a chain.
+const LINK: &[S] = &[
+    Arc(8.2, 15.8, 4.6, 45.0, 225.0),
+    Line(&[(11.45, 19.05), (14.6, 15.9)]),
+    Line(&[(4.95, 12.55), (8.1, 9.4)]),
+    Arc(15.8, 8.2, 4.6, -135.0, 45.0),
+    Line(&[(12.55, 4.95), (9.4, 8.1)]),
+    Line(&[(19.05, 11.45), (15.9, 14.6)]),
+    Line(&[(9.2, 14.8), (14.8, 9.2)]),
+];
+const AT: &[S] = &[
+    Arc(12., 12., 3.7, 0., 360.),
+    Line(&[(15.7, 8.3), (15.7, 13.)]),
+    Arc(18.2, 13., 2.5, 0., 180.),
+    Arc(12., 12., 8.7, 55., 365.),
 ];
 const PLUS: &[S] = &[Line(&[(12.0, 4.5), (12.0, 19.5)]), Line(&[(4.5, 12.0), (19.5, 12.0)])];
 /// A microphone, a pair of headphones, and both struck through.
@@ -383,6 +417,12 @@ const REPLY: &[S] = &[
     Arc(14.0, 17.0, 6.5, 270.0, 360.0),
     Line(&[(20.5, 17.0), (20.5, 19.0)]),
 ];
+const FORWARD: &[S] = &[
+    Line(&[(15.0, 5.0), (20.5, 10.5), (15.0, 16.0)]),
+    Line(&[(20.5, 10.5), (10.0, 10.5)]),
+    Arc(10.0, 17.0, 6.5, 180.0, 270.0),
+    Line(&[(3.5, 17.0), (3.5, 19.0)]),
+];
 const BIN: &[S] = &[
     Line(&[(4.0, 6.5), (20.0, 6.5)]),
     Line(&[(9.0, 6.5), (9.5, 3.5), (14.5, 3.5), (15.0, 6.5)]),
@@ -443,6 +483,9 @@ impl Sign {
                 None,
                 &[HASH_LEFT, HASH_BOTTOM, Line(&[(16.5, 3.5), (14., 20.5)]), Line(&[(5., 8.5), (21., 8.5)])],
             ),
+            Sign::LinkChannel => (">", "Link", None, LINK),
+            Sign::Link => ("link", "Copy link", None, LINK),
+            Sign::Forward => (">", "Forward", None, FORWARD),
             Sign::LockedText => (
                 "#",
                 "Private text channel",
@@ -592,6 +635,8 @@ impl Sign {
             Sign::Undeafen => ("undeafen", "Undeafen", Some(Cmd::Deafen), NO_PHONES),
             Sign::Muted => ("muted", "Muted", None, NO_MIC),
             Sign::Deaf => ("deaf", "Deafened", None, NO_PHONES),
+            Sign::Computer => ("pc", "Computer", None, SCREEN),
+            Sign::Mobile => ("phone", "Phone", None, HANDSET),
             Sign::Speak => ("speak", "Speak", None, MIC),
             Sign::Decline => ("decline", "Decline", None, CROSS),
             Sign::RaiseHand => ("raise hand", "Ask to speak", None, HAND),
@@ -649,6 +694,13 @@ impl Sign {
                 ],
             ),
             Sign::Spoiler => ("||", "Spoiler", Some(Cmd::Spoiler), NO_EYE),
+            Sign::InboxUnread => ("unread", "Unread", None, BELL),
+            Sign::InboxSaved => ("saved", "Bookmarks", None, Glyph::Bookmark.strokes()),
+            Sign::InboxMentions => ("mentions", "Mentions", None, AT),
+            Sign::InboxRead => ("read", "Mark as read", None, &[Line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)])]),
+            Sign::InboxCollapse => ("hide", "Hide its messages", None, &[Line(&[(5.5, 9.), (12., 15.5), (18.5, 9.)])]),
+            Sign::InboxExpand => ("show", "Show its messages", None, Glyph::Right.strokes()),
+            Sign::Menu(g) => ("", "", None, g.strokes()),
         }
     }
 }
@@ -782,7 +834,8 @@ impl App {
         }
         match (ch.kind, self.channel_lock(ch)) {
             (0, false) => Some(Sign::TextChannel),
-            (0 | 998, true) => Some(Sign::LockedText),
+            (998, _) => Some(Sign::LinkChannel),
+            (0, true) => Some(Sign::LockedText),
             (5, false) => Some(Sign::Announcement),
             (5, true) => Some(Sign::LockedAnnouncement),
             (2 | 13, false) => Some(Sign::Sound),
@@ -808,7 +861,7 @@ impl App {
         let (x, y) = (r.x + (r.w - n) / 2, r.y + (r.h - n) / 2);
         if cv.visible(&Rect::new(x, y, n, n)) {
             // Another zoom makes the old sizes useless.
-            if self.drawn.len() > 60 {
+            if self.drawn.len() > 120 {
                 self.drawn.clear();
             }
             let mask = self.drawn.entry((s, n)).or_insert_with(|| draw(s.row().3, n));
@@ -935,11 +988,20 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 81] = [
+    const ALL: [Sign; 92] = [
+        Sign::InboxUnread,
+        Sign::InboxSaved,
+        Sign::InboxMentions,
+        Sign::InboxRead,
+        Sign::InboxCollapse,
+        Sign::InboxExpand,
         Sign::Notes,
         Sign::Explore,
         Sign::Folder,
         Sign::TextChannel,
+        Sign::LinkChannel,
+        Sign::Link,
+        Sign::Forward,
         Sign::Announcement,
         Sign::LockedText,
         Sign::LockedAnnouncement,
@@ -1002,6 +1064,8 @@ mod tests {
         Sign::Undeafen,
         Sign::Muted,
         Sign::Deaf,
+        Sign::Computer,
+        Sign::Mobile,
         Sign::Speak,
         Sign::Decline,
         Sign::RaiseHand,

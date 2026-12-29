@@ -38,7 +38,15 @@ pub struct Ticket {
 #[derive(Clone)]
 pub enum Purpose {
     Devices(Vec<String>),
-    LeaveGroup { chan: Id, silent: bool },
+    LeaveGroup {
+        chan: Id,
+        silent: bool,
+    },
+    /// Deletes what the account wrote in a channel, or in all of a server.
+    Erase {
+        id: Id,
+        all: bool,
+    },
 }
 
 pub enum Reply {
@@ -126,6 +134,7 @@ impl Net {
             let offline = match purpose {
                 Purpose::Devices(_) => OFFLINE,
                 Purpose::LeaveGroup { .. } => "No reply. Check your groups before trying again.",
+                Purpose::Erase { .. } => "No reply. See whether your messages are gone first.",
             };
             let result = h.confirm(session, &purpose, proof, headless).unwrap_or(Reply::Failed(offline));
             Some(Ev::Verified(at, result))
@@ -142,7 +151,7 @@ impl Http {
             Purpose::Devices(ids) if (1..=100).contains(&ids.len()) => ids,
             Purpose::Devices(_) => return Some(Reply::Failed("Refresh the device list and try again.")),
             Purpose::LeaveGroup { chan: 0, .. } => return Some(Reply::Failed("Group unavailable.")),
-            Purpose::LeaveGroup { .. } => &[],
+            Purpose::LeaveGroup { .. } | Purpose::Erase { .. } => &[],
         };
         let token = {
             let auth = self.auth.lock().ok()?;
@@ -159,6 +168,10 @@ impl Http {
             Purpose::LeaveGroup { chan, silent } => {
                 let quiet = if *silent { "&silent=true" } else { "" };
                 self.agent.delete(format!("{api}/v1/channels/{chan}?delete_messages=true{quiet}")).force_send_body()
+            }
+            Purpose::Erase { id, all } => {
+                let place = if *all { "users/@me/guilds" } else { "channels" };
+                self.agent.post(format!("{api}/v1/{place}/{id}/messages/bulk-delete-mine"))
             }
         }
         .config()
@@ -184,7 +197,8 @@ impl Http {
         let mut r = req.send(body.as_slice()).ok()?;
         drop(body);
         let status = r.status().as_u16();
-        if status == 204 && !email {
+        // 202: Fluxer goes on with it by itself.
+        if matches!(status, 202 | 204) && !email {
             if let Some(jwt) = r.headers().get(HEADER).and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
                 // Echoing the same header doesn't extend its lifetime.
                 if pass.as_ref().is_none_or(|p| p.token.as_str() != jwt) {
@@ -231,6 +245,7 @@ impl Http {
             _ if matches!(purpose, Purpose::LeaveGroup { .. }) => {
                 Reply::Failed("Could not confirm leaving. Check your groups.")
             }
+            _ if matches!(purpose, Purpose::Erase { .. }) => Reply::Failed("Could not delete your messages."),
             _ => Reply::Failed("Could not confirm sign-out. Refresh devices and try again."),
         })
     }

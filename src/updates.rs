@@ -455,7 +455,7 @@ impl App {
         for (block, color, dy) in lines {
             let r = Rect::new(area.x, area.y + dy - scroll as i32, area.w, block.h);
             if !r.intersect(&area).empty() {
-                self.block_view(cv, &block, color, r, 0, area, &[]);
+                self.block_view(cv, &block, color, r, (0, 0), area, &[]);
             }
         }
         cv.clip = clip;

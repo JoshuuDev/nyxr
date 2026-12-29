@@ -1,5 +1,115 @@
 # Changelog
 
+## Not released
+
+**Closer to Fluxer**
+
+- The inbox is a panel at the top right with tabs for unread channels, bookmarks and mentions.
+  It shows whole messages, with the server and the channel above each. Unread channels show
+  their first new messages, and can be folded, marked as read or have their notifications
+  changed there. The inbox button is also in the bar above the chat. The panel opens beside the
+  button that was pressed, with the tab that was open last, and the settings can hide either
+  button.
+- Right-click menus have icons, and are in the order Fluxer has them. The menu of a message
+  begins with your most used reactions, and has new entries to translate it, publish it in an
+  announcement channel and remove its reactions. "Open in Google Translate" opens that
+  website, which gets the text only when you press it. The settings can hide it.
+- A reaction has a menu of its own, and "View reactions" shows who used which.
+- Clicking an emoji or a sticker shows its name and which server it is from.
+- "Delete my messages" for channels, threads, forums, conversations and servers. It says what
+  it will delete, and Fluxer asks for your password or a code first.
+- Pointing at a server shows its name, how many people are there and online, and who is in
+  voice or live.
+- Messages that mention you stand out in a colour of their own.
+- Role icons beside names, also in search results, pins and the inbox. The settings can hide
+  them.
+- The first reactions offered are those your account used most and lately, weighed as Fluxer
+  does it. Those you give in nyxr count as well, on this computer.
+- Esc marks the open channel as read and takes away the line above the new messages, once no
+  menu or panel is open and no reply or edit has begun.
+- Replies to pictures and other messages without text say what is in them. Forwarded messages
+  look as they do in Fluxer and say where they are from.
+- Who started a thread is marked, and the first message of a post has buttons to react, follow
+  and copy its link. Closed and locked threads say so, in the list and in the chat.
+- Announcement channels have a "Follow" button. Mute and deafen are beside your name, also
+  outside calls.
+- Spacing around headings, lists, quotes and code is closer to Fluxer's. The topic in the bar
+  above the chat shows its formatting.
+- Profiles show pronouns and can copy the username.
+- Muted categories are grey, link channels have an icon of their own, direct messages are above
+  the favourites, and the label for bots is beside the name.
+- A reaction's number moves when it changes.
+
+**Smaller changes**
+
+- A profile that is open no longer appears again whenever something in it is refreshed.
+- The settings can turn off "Show more" for long messages.
+- Emoji are in colour in the message box and other text fields, also if a font with black and
+  white ones is installed.
+- What a server notifies of is in one menu, "Notifications".
+- The moderator panel can be made wider by dragging its edge.
+- Going to another server closes the search, the moderator panel and any open menu.
+- Clicking an action in the moderator panel shows its details, with buttons to who did it and
+  whom it was about.
+
+**Several accounts**
+
+- Right-click your name at the bottom left and choose "Switch account" to change to another
+  account or add one, also on another server. nyxr stays open and doesn't ask you to sign in
+  again.
+- Every account has its own session, drafts, recent searches, tabs and open channels. Only
+  the one in use is connected, so the others send no notifications.
+- When a session ends, only that account has to sign in again. Signing out goes on with
+  another account, or with the sign-in screen, instead of closing nyxr.
+- nyxr asks first if switching would end a call or lose something that isn't sent yet.
+- "Switch server" goes on with the account you have there. To add a second one on the same
+  server, use "Add account".
+- The login you have now is kept.
+
+**Profiles**
+
+- A profile always says whether someone is online, away, busy or offline, in words below the
+  name as well as on the picture, and follows it while it's open. This now also works for
+  people who aren't your friends and aren't in the open part of the member list.
+- Being offline has a mark of its own there, a grey ring. "Status unknown" means that Fluxer
+  doesn't tell, for example about someone you share no server with.
+
+**Less waiting**
+
+- Going back to another server, or to a channel after a lost connection, shows its messages
+  at once, where you were reading. What changed meanwhile follows a moment later. The last
+  20 conversations are kept, in memory only.
+- Searching for the same again shows what was found last time until the new answer is there.
+- Forums, profiles, names of linked threads and previews of text files are kept for a while,
+  too, instead of being loaded each time.
+- Pictures you see often stay on the disk. Before, the oldest were deleted first, even if
+  they were in use. The folder may take 256 MB instead of 64, and large files at most half
+  of that. Voice messages and other sound up to 8 MB are kept there as well.
+
+**Video**
+
+- Videos whose sound is stored far from the pictures no longer play in slow motion. nyxr
+  keeps both places of the file loaded, instead of asking the server again at each step
+  from one to the other.
+- Video and sound no longer stutter when some pictures take long to decode. A few are decoded
+  ahead now, and each is shown when it is due, not when the speakers take the next sound.
+- A message that is only the link of a video shows just the video, as it already was with
+  pictures and GIFs, also with several of them. As in Fluxer, the link stays if the preview
+  has a title or other words, and in forwarded messages.
+
+**Threads**
+
+- The member list of a thread groups people by their roles, as in other channels.
+
+**Calls and moderation**
+
+- Someone who is in a voice channel with several devices has one row there, with how many
+  there are behind the name. Click the number to list them. The device you use yourself
+  stays on a row of its own.
+- Someone who is both muted and deafened is shown with both signs.
+- Unlocking a channel you locked brings back who could write there before, and keeps what
+  else was changed in the meantime.
+
 ## 0.7.3
 
 - Watch a shared screen or the camera grid in its own window. Move it to a second monitor

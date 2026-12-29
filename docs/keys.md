@@ -12,7 +12,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Shift+PageUp | First unread message |
 | Alt+Enter | Mark the selected message as unread |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
-| Ctrl+Shift+I | Inbox: mentions and unread channels |
+| Ctrl+Shift+I | Inbox: unread channels, bookmarks and mentions |
 | Ctrl+F | Search messages. Filters such as `from:@me`, `has:` and `during:` are offered as you type |
 | Ctrl+Shift+U | Show or hide the member list |
 | Ctrl+Shift+L | Mod view, in servers where you can moderate. Again, or Esc, closes it |
@@ -39,7 +39,7 @@ pasting, Up, Shift+Enter and Esc stay as they are.
 | Left, Right | Move a slider in Settings, once Tab has reached it |
 | Ctrl+Tab | Leave the fields of a form for its buttons |
 | Ctrl+Enter | Send a forwarded message to the places you ticked, or do what the moderation window says |
-| Esc | Close, or cancel a reply or edit |
+| Esc | Close, or cancel a reply or edit. With nothing open, mark the channel as read |
 | Ctrl+Q | Quit |
 
 In an open picture or video:

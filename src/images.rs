@@ -125,7 +125,14 @@ impl Source {
     }
 }
 
-const DISK_CAP: u64 = 64 << 20;
+const DISK_CAP: u64 = 256 << 20;
+/// Files above this may take half of it together, so that they don't drive out the many
+/// small ones.
+const BIG: u64 = 1 << 20;
+/// How long ago it may be that a file was last used before that is noted again.
+const NOTED: Duration = Duration::from_secs(3600);
+/// Sound up to this size stays there as well.
+const SOUND: usize = 8 << 20;
 
 /// Look after just the selected server's pictures.
 pub fn prune_disk(origin: &str) {
@@ -145,27 +152,59 @@ fn keep(path: &Path, bytes: &[u8], cap: u64, new: &AtomicU64) {
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
-    if new.fetch_add(bytes.len() as u64, Relaxed) > cap / 4 {
+    if new.fetch_add(bytes.len() as u64, Relaxed) > cap / 8 {
         new.store(0, Relaxed);
         prune(dir, cap);
     }
 }
 
-/// Drops the least recently written files once the folder is over its cap.
+/// Drops the least recently used files once the folder is over its cap.
 fn prune(dir: &Path, cap: u64) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<(SystemTime, u64, std::path::PathBuf)> = rd
         .flatten()
         .filter_map(|e| e.metadata().ok().and_then(|m| Some((m.modified().ok()?, m.len(), e.path()))))
         .collect();
-    let mut total: u64 = files.iter().map(|f| f.1).sum();
     files.sort();
-    for (_, len, path) in files {
-        if total <= cap {
-            break;
-        }
-        let _ = std::fs::remove_file(path);
-        total -= len;
+    let mut drop_to = |cap: u64, least: u64| {
+        let mut total: u64 = files.iter().filter(|f| f.1 > least).map(|f| f.1).sum();
+        files.retain(|(_, len, path)| {
+            let stays = total <= cap || *len <= least;
+            if !stays {
+                let _ = std::fs::remove_file(path);
+                total -= len;
+            }
+            stays
+        });
+    };
+    drop_to(cap / 2, BIG);
+    drop_to(cap, 0);
+}
+
+fn place(origin: &str, url: &str) -> std::path::PathBuf {
+    crate::instance::pictures(origin).join(format!("{:016x}", hash(stable(url))))
+}
+
+/// Reads a file from the folder, and notes that it is still of use.
+fn stored(path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(path).ok()?;
+    let old = |t: SystemTime| t.elapsed().is_ok_and(|d| d > NOTED);
+    if path.metadata().and_then(|m| m.modified()).is_ok_and(old) {
+        let _ = File::options().write(true).open(path).and_then(|f| f.set_modified(SystemTime::now()));
+    }
+    Some(bytes)
+}
+
+static NEW: AtomicU64 = AtomicU64::new(0);
+
+/// Sound that was played before.
+pub fn sound(origin: &str, url: &str) -> Option<Vec<u8>> {
+    stored(&place(origin, url))
+}
+
+pub fn keep_sound(origin: &str, url: &str, bytes: &[u8]) {
+    if !bytes.is_empty() && bytes.len() <= SOUND {
+        keep(&place(origin, url), bytes, DISK_CAP, &NEW);
     }
 }
 
@@ -178,12 +217,11 @@ pub fn fetch(h: &Http, r: &ImgReq) -> Option<Decoded> {
 }
 
 fn load(h: &Http, url: &str, most: u64, r: &ImgReq) -> Option<Decoded> {
-    let path = crate::instance::pictures(&h.origin).join(format!("{:016x}", hash(stable(url))));
-    if let Some(d) = std::fs::read(&path).ok().and_then(|b| decode(b, r, &path)) {
+    let path = place(&h.origin, url);
+    if let Some(d) = stored(&path).and_then(|b| decode(b, r, &path)) {
         return Some(d);
     }
     let bytes = h.media_within(url, most).ok()?;
-    static NEW: AtomicU64 = AtomicU64::new(0);
     keep(&path, &bytes, DISK_CAP, &NEW);
     decode(bytes, r, &path)
 }
@@ -942,6 +980,31 @@ mod tests {
         assert!((10..=13).contains(&left) && last, "{left} files are left");
         #[cfg(unix)]
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn what_is_used_stays_and_large_files_leave_room() {
+        let dir = std::env::temp_dir().join(format!("nyxr-test-used-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let put = |name: &str, len: u64, hours: u64| {
+            let f = File::create(dir.join(name)).unwrap();
+            f.set_len(len).unwrap();
+            f.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+        };
+        let left = |name: &str| dir.join(name).exists();
+        put("seen daily", 400, 9);
+        put("seen once", 400, 8);
+        assert_eq!(stored(&dir.join("seen daily")).unwrap().len(), 400);
+        prune(&dir, 500);
+        assert!(left("seen daily") && !left("seen once"));
+        // Two large ones are over their half, although all would fit.
+        put("small", 400, 7);
+        put("film", BIG + 1, 6);
+        put("newer film", BIG + 1, 5);
+        prune(&dir, 3 * BIG);
+        let seen = ["small", "film", "newer film", "seen daily"].map(left);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(seen, [true, false, true, true]);
     }
 
     #[test]

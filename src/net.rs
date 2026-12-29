@@ -71,11 +71,17 @@ pub enum Ev {
         why: String,
     },
     /// Who reacted with an emoji, or None if that could not be read.
+    /// Who reacted: everyone, or just the first few.
     Reactors {
+        all: bool,
         message: Id,
         emoji: Emoji,
         users: Option<Vec<User>>,
     },
+    /// The first messages of unread channels.
+    Previews(Result<crate::inbox::Bulk, Vec<Id>>),
+    /// Which server an emoji or a sticker is from.
+    PieceHome(Id, Option<Box<crate::express::Home>>),
     ReactionsCleared {
         channel: Id,
         message: Id,
@@ -202,7 +208,7 @@ pub enum Ev {
     Counts(Vec<crate::counts::Count>),
     Pins(Instant, Res<Pins>),
     Found {
-        q: String,
+        key: String,
         page: u32,
         res: Res<Box<Found>>,
     },
@@ -432,7 +438,14 @@ impl Http {
         auth.0 = t.into();
     }
 
-    fn token(&self) -> String {
+    /// Ends all that is going on for the account, also a sign-in without a session yet.
+    fn leave(&self) {
+        let mut auth = self.auth.lock().unwrap();
+        auth.0.clear();
+        auth.1 += 1;
+    }
+
+    pub fn token(&self) -> String {
         self.auth.lock().unwrap().0.clone()
     }
 
@@ -509,7 +522,8 @@ impl Http {
                     let total = form.content_length().unwrap_or(0);
                     let kind = format!("multipart/form-data; boundary={}", form.boundary());
                     rq = rq.header("Content-Type", kind).header("Content-Length", total);
-                    let mut counted = Counted { inner: &mut form, done: 0, total, pct: 0, tell: *tell };
+                    let over = || self.token() != token;
+                    let mut counted = Counted { inner: &mut form, done: 0, total, pct: 0, tell: *tell, over: &over };
                     rq.send(ureq::SendBody::from_reader(&mut counted))
                 }
             };
@@ -730,10 +744,15 @@ struct Counted<'a> {
     total: u64,
     pct: u8,
     tell: &'a dyn Fn(u8),
+    /// Whether nobody wants it any more.
+    over: &'a dyn Fn() -> bool,
 }
 
 impl std::io::Read for Counted<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.over)() {
+            return Err(std::io::Error::other("The session ended."));
+        }
         let n = self.inner.read(buf)?;
         self.done += n as u64;
         let pct = (self.done * 100 / self.total.max(1)).min(100) as u8;
@@ -801,7 +820,9 @@ pub struct Net {
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
     live: Arc<Live>,
+    /// For what belongs to the account: a late answer reaches nobody after a change.
     pub tx: Tx,
+    /// For what belongs to the window and the desktop.
     pub desktop: Tx,
     scope: Arc<()>,
 }
@@ -814,8 +835,9 @@ struct Live {
     now: AtomicBool,
 }
 
-pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
-    let _ = std::thread::Builder::new().name(name.into()).stack_size(crate::os::STACK).spawn(f);
+/// Says whether the thread could be started.
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
+    std::thread::Builder::new().name(name.into()).stack_size(crate::os::STACK).spawn(f).is_ok()
 }
 
 impl Net {
@@ -960,7 +982,7 @@ impl Net {
 
     pub fn disconnected(&mut self) {
         self.cmd = None;
-        self.http.set_token("");
+        self.http.leave();
     }
 
     /// Leaves the gateway and ends the session.
@@ -1006,9 +1028,10 @@ fn login(h: &Http, tx: &Tx, alive: std::sync::Weak<()>) -> Res<()> {
     }
     let url = format!("{}/login?handoff=1&code={}", h.web, enc(&s.code));
     tx(Ev::LoginCode { code: s.code.clone(), url });
+    let session = h.session();
     for _ in 0..100 {
         std::thread::sleep(Duration::from_secs(3));
-        if alive.strong_count() == 0 {
+        if alive.strong_count() == 0 || h.session() != session {
             return Ok(());
         }
         let body = json!({"poll_secret": s.poll_secret});
@@ -1280,6 +1303,10 @@ fn run_gateway(
         let before = SystemTime::now();
         poll(&mut [watch(fd, blocked), wake.watch()], until.saturating_duration_since(Instant::now()));
         if wake.drain() {
+            // Such as that a call was left.
+            while let Some(v) = rx.try_recv().ok().filter(|_| ready) {
+                let _ = ws.send(Ws::text(v.to_string()));
+            }
             return End::Left;
         }
         // On Linux the monotonic clock stops while the laptop sleeps.
@@ -1623,7 +1650,8 @@ pub fn fake(api: String) -> (Net, mpsc::Receiver<Ev>, mpsc::Receiver<Value>) {
     let http = Http { api, invite: "https://fluxer.example".into(), ..Http::empty() };
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    let mut net = Net::start(http, Arc::new(move |e| drop(tx.lock().unwrap().send(e))));
+    let tx: Tx = Arc::new(move |e| drop(tx.lock().unwrap().send(e)));
+    let mut net = Net::start(http, tx);
     let (cmd, sent) = mpsc::channel();
     net.cmd = Some((cmd, Wake::pair().unwrap().0));
     (net, rx, sent)

@@ -135,6 +135,9 @@ pub struct Channel {
     pub name: String,
     #[serde(deserialize_with = "nul")]
     pub topic: String,
+    /// Where a link channel leads.
+    #[serde(deserialize_with = "nul")]
+    pub url: String,
     pub nsfw_override: Option<bool>,
     #[serde(deserialize_with = "oid")]
     pub content_warning_level: u64,
@@ -784,6 +787,8 @@ pub struct VoiceState {
     pub viewer_stream_keys: Vec<String>,
     #[serde(deserialize_with = "nul")]
     pub self_video: bool,
+    #[serde(deserialize_with = "nul")]
+    pub is_mobile: bool,
     /// These two together say what someone does in a stage, see `part`.
     pub suppress: bool,
     #[serde(deserialize_with = "nul")]

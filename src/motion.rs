@@ -3,7 +3,7 @@
 
 use crate::app::{App, Place, Popup};
 use crate::canvas::{with_alpha, Canvas, Rect};
-use crate::model::Id;
+use crate::model::{Emoji, Id};
 use std::mem::{discriminant, Discriminant};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,8 @@ const APPEAR: f32 = 0.18;
 const LEAVE: f32 = 0.14;
 /// How long the rest of a profile takes to come in.
 const FILL: f32 = 0.26;
+/// How long the number of a reaction takes to roll over.
+const ROLL: f32 = 0.2;
 /// What moves towards a place gets two thirds nearer in this time.
 const PULL: f32 = 0.055;
 /// This near to where the middle button was pressed nothing scrolls, in points.
@@ -88,6 +90,8 @@ pub struct Motion {
     pub card: Rect,
     /// The markers beside the servers: how tall they are and will be.
     bars: Vec<(Place, f32, f32)>,
+    /// Numbers of reactions that changed: on what message, with what, from how many, and when.
+    rolls: Vec<(Id, Emoji, u32, bool, Instant)>,
 }
 
 impl Default for Motion {
@@ -116,6 +120,7 @@ impl Default for Motion {
             filled: None,
             card: Rect::default(),
             bars: Vec::new(),
+            rolls: Vec::new(),
         }
     }
 }
@@ -126,6 +131,12 @@ impl Motion {
         self.going = None;
         self.covered = None;
         self.panel = Rect::default();
+    }
+
+    /// What is known about the screen and the person's wishes, for another account.
+    pub fn like(&self) -> Motion {
+        let (reduced, pending, test, paced, step) = (self.reduced, self.pending, self.test, self.paced, self.step);
+        Motion { reduced, pending, test, paced, step, ..Default::default() }
     }
 
     /// A window can move between screens without being resized.
@@ -236,6 +247,7 @@ impl App {
         m.wheel = 0.0;
         m.rise = 0.0;
         m.bars.clear();
+        m.rolls.clear();
         m.chan = None;
         m.popup = None;
         m.going = None;
@@ -275,7 +287,14 @@ impl App {
     fn can_scroll(&self) -> bool {
         let (x, y) = self.mouse;
         match &self.popup {
-            Some(Popup::Zoom(_) | Popup::Menu { .. } | Popup::Ask(_) | Popup::Way(_) | Popup::Switcher { .. }) => false,
+            Some(
+                Popup::Zoom(_)
+                | Popup::Menu { .. }
+                | Popup::Ask(_)
+                | Popup::Way(_)
+                | Popup::Piece(_)
+                | Popup::Switcher { .. },
+            ) => false,
             Some(_) => self.motion.panel.contains(x, y),
             None => {
                 let forum = self.forum.as_ref().filter(|f| f.id == self.chan).map(|f| f.area);
@@ -373,6 +392,18 @@ impl App {
             busy |= m.rise != 0.0;
             self.dirty = self.dirty.union(&self.area_msgs);
         }
+        if !m.rolls.is_empty() {
+            self.dirty = self.dirty.union(&self.area_msgs);
+            // The message can also be among those that were found, or in the inbox.
+            if self.search.is_some() || self.modview.is_some() {
+                self.dirty = self.dirty.union(&self.area_right);
+            }
+            if self.popup.is_some() {
+                self.dirty = self.dirty.union(&m.panel);
+            }
+            m.rolls.retain(|r| r.4.elapsed().as_secs_f32() < ROLL);
+            busy |= !m.rolls.is_empty();
+        }
         let mut turned = false;
         for b in m.bars.iter_mut().filter(|b| b.1 != b.2) {
             b.1 += part(b.2 - b.1, secs);
@@ -424,6 +455,22 @@ impl App {
         if !busy {
             (self.motion.at, self.motion.last) = (None, None);
         }
+    }
+
+    /// The number beside an emoji changed.
+    pub fn roll(&mut self, msg: Id, emoji: &Emoji, from: u32, to: u32) {
+        if from == to || to == 0 || !self.moves() || !self.focused {
+            return;
+        }
+        self.motion.rolls.retain(|r| r.0 != msg || r.1 != *emoji);
+        self.motion.rolls.push((msg, emoji.clone(), from, to > from, Instant::now()));
+        self.move_on();
+    }
+
+    /// What it was before, how far along the change is, and whether it grew.
+    pub(crate) fn rolled(&self, msg: Id, emoji: &Emoji) -> Option<(u32, f32, bool)> {
+        let r = self.motion.rolls.iter().find(|r| r.0 == msg && r.1 == *emoji)?;
+        Some((r.2, along(r.4, ROLL), r.3))
     }
 
     /// Starts a notice at the top edge.

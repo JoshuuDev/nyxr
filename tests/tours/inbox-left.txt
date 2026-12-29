@@ -1,0 +1,52 @@
+size 1100 740
+wait 300
+press Login
+wait 3000
+theme familiar-dark
+key ctrl+k
+type gen
+key enter
+wait 900
+press Inbox(OpenLeft)
+wait 900
+check left
+shot inbox-left.png
+press Inbox(Tab(false))
+wait 700
+key esc
+press Inbox(Open)
+wait 700
+shot inbox-last-tab.png
+check last tab
+key esc
+type So 🎉 and 🛡️, then words
+wait 200
+shot writing-emoji.png
+check writing
+key ctrl+a
+key back
+key esc
+wait 300
+press-right View(Guild(
+wait 200
+press More(*ServerAlerts
+wait 200
+shot server-notifications.png
+check notifications
+key esc
+key esc
+press Settings(Look
+wait 200
+press Settings(Interface
+wait 200
+press Flip(InboxLeft
+press Flip(InboxRight
+wait 200
+shot inbox-buttons.png
+check buttons
+key esc
+wait 200
+shot inbox-no-buttons.png
+key ctrl+shift+i
+wait 700
+check by key

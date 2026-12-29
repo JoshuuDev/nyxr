@@ -28,6 +28,12 @@ pub struct Display {
     pub underline: bool,
     pub previews: bool,
     pub uploads: bool,
+    /// The picture of someone's highest role beside their name.
+    pub role_icons: bool,
+    /// Long messages end in a button that shows the rest.
+    pub fold: bool,
+    /// Whether the menu of a message can have it translated.
+    pub translate: bool,
     roles: Roles,
 }
 
@@ -47,6 +53,9 @@ pub enum Change {
     Underline,
     Previews,
     Uploads,
+    RoleIcons,
+    Fold,
+    Translate,
     Colour(Roles),
     Saturation(i32),
 }
@@ -74,6 +83,9 @@ impl Display {
             underline: on("underline_links"),
             previews: !on("hide_link_previews"),
             uploads: !on("hide_uploads"),
+            role_icons: !on("hide_role_icons"),
+            fold: !on("whole_messages"),
+            translate: !on("hide_translate"),
             roles: match t.get("role_colours").and_then(|v| v.as_str()) {
                 Some("dots") => Roles::Dots,
                 Some("off") => Roles::Off,
@@ -100,6 +112,9 @@ impl Display {
         t.insert("underline_links".into(), self.underline.into());
         t.insert("hide_link_previews".into(), (!self.previews).into());
         t.insert("hide_uploads".into(), (!self.uploads).into());
+        t.insert("hide_role_icons".into(), (!self.role_icons).into());
+        t.insert("whole_messages".into(), (!self.fold).into());
+        t.insert("hide_translate".into(), (!self.translate).into());
         let roles = match self.roles {
             Roles::Names => "names",
             Roles::Dots => "dots",
@@ -117,6 +132,9 @@ impl Display {
             Change::Underline => self.underline = !self.underline,
             Change::Previews => self.previews = !self.previews,
             Change::Uploads => self.uploads = !self.uploads,
+            Change::RoleIcons => self.role_icons = !self.role_icons,
+            Change::Fold => self.fold = !self.fold,
+            Change::Translate => self.translate = !self.translate,
             Change::Colour(v) => self.roles = v,
             Change::Saturation(v) => self.saturation = v.clamp(0, 100),
         }
@@ -225,6 +243,9 @@ impl Display {
                 acts: vec![("Reset", act(Saturation(100)))],
                 ..Default::default()
             },
+            switch("Show role icons beside names", self.role_icons, RoleIcons),
+            switch("Shorten long messages with a \"Show more\" button", self.fold, Fold),
+            switch("Offer Google Translate in the menu of a message", self.translate, Translate),
             heading("Time"),
             choice("Clock", self.twelve as usize, vec![("24 hour", Twelve(false)), ("12 hour", Twelve(true))]),
             switch("Show seconds", self.seconds, Seconds),

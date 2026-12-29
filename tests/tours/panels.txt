@@ -46,6 +46,8 @@ press MarkGuild(
 wait 400
 press-right View(Guild(
 wait 200
+press More(*Notify
+wait 100
 press Notify(
 wait 400
 check server

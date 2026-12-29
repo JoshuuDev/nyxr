@@ -521,7 +521,7 @@ impl App {
         self.all();
     }
 
-    fn server_icon(&self, id: Id, hash: &str) -> Option<String> {
+    pub(crate) fn server_icon(&self, id: Id, hash: &str) -> Option<String> {
         (!hash.is_empty()).then(|| format!("{}/icons/{id}/{hash}.webp?size=128&animated=false", self.net.http.media))
     }
 

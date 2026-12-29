@@ -246,6 +246,7 @@ impl Win {
         if self.app.quit {
             return el.exit();
         }
+        self.app.change_over();
         self.settle_pop(el);
         let (t, count) = self.app.title();
         let voice = &self.app.voice;
@@ -378,7 +379,12 @@ impl ApplicationHandler<Ev> for Win {
             e => e,
         };
         match &e {
-            Ev::Notice(n) | Ev::ReplyNotice(n, _) if n.server != self.app.notice_server() => return,
+            // The app says whose it was, if that account is signed in here.
+            Ev::Notice(n) | Ev::ReplyNotice(n, _)
+                if n.server != self.app.notice_server() && self.app.cfg.accounts.marked(n).is_none() =>
+            {
+                return
+            }
             Ev::Launch(_) | Ev::Tray(Command::Open) | Ev::Notice(crate::notify::Notice { read: false, .. }) => {
                 self.show(el)
             }

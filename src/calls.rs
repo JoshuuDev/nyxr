@@ -5,8 +5,10 @@
 mod playback;
 pub mod quality;
 mod ringing;
+mod seats;
 mod viewers;
 
+pub use self::seats::{together, Row};
 use crate::admin::req;
 use crate::app::{Act, App, Data, Hit};
 use crate::canvas::{Canvas, Color, Rect};
@@ -201,6 +203,8 @@ pub struct Voices {
     pub carry: Option<Carry>,
     /// The people in the sidebar and where they are, for picking them up.
     pub spots: Vec<(Rect, Id, Seat)>,
+    /// Whose devices are listed, and in which channel.
+    pub opened: std::collections::HashSet<(Id, Id)>,
     count: u64,
 }
 
@@ -1420,7 +1424,7 @@ impl App {
         let (m, d) = (self.voice.muted || self.voice.deaf, self.voice.deaf);
         // Listeners have nothing to mute.
         let mut acts = if part.is_some() { stage } else { Vec::new() };
-        if !self.fluxer() || self.area_side.w == 0 {
+        if self.area_side.w == 0 {
             if part.is_none() {
                 acts.push((if m { Sign::Unmute } else { Sign::Mute }, Act::Mute, m));
             }
@@ -1527,82 +1531,6 @@ impl App {
             _ => None,
         };
         self.hits.push(Hit { r: b, act, alt });
-    }
-
-    /// One person below their voice channel.
-    pub fn voice_row(&mut self, cv: &mut Canvas, r: Rect, list: Rect, conn: &str) {
-        let Some(v) = self.d.voices.get(conn).cloned() else { return };
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let user = self.d.users.get(&v.user_id).cloned().unwrap_or(User { id: v.user_id, ..Default::default() });
-        let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == v.channel_id);
-        let talks = ours && self.voice.talking.contains(&v.user_id);
-        let hot = self.hot(&r);
-        if hot {
-            cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
-        }
-        let cy = r.y + r.h / 2;
-        let s = self.px(20.0);
-        let av = Rect::new(r.x + self.px(self.metrics().indent), cy - s / 2, s, s);
-        if talks {
-            let ring = av.inset(-self.px(2.0));
-            cv.rrect(ring, (ring.w * self.round() / 100).max(self.px(2.0)), c.accent);
-        }
-        self.avatar_in(cv, &r, av, &user, v.guild_id);
-        let mut right = r.right() - self.px(8.0);
-        let stage = self.d.channels.get(&v.channel_id).is_some_and(|c| c.kind == 13);
-        let part = crate::stage::word(v.part());
-        let listens = stage && !part.is_empty();
-        let deaf = v.deaf || v.self_deaf;
-        if !listens && (deaf || v.mute || v.self_mute) {
-            let s = if deaf { Sign::Deaf } else { Sign::Muted };
-            // A button has room at its sides, which isn't needed here.
-            let w = self.sign_w(s) - self.px(if self.cfg.icons { 14.0 } else { 16.0 });
-            self.sign(cv, s, Rect::new(right - w, r.y, w, r.h), Face::Small, c.faint);
-            right -= w + self.px(8.0);
-        }
-        if ours && v.user_id != self.d.me.id && self.volume(v.user_id) == 0 {
-            let w = self.sign_w(Sign::MutedHere) - self.px(12.);
-            self.sign(cv, Sign::MutedHere, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
-            right -= w + self.px(8.);
-        }
-        if v.self_video {
-            let w = self.sign_w(Sign::VideoOn) - self.px(12.);
-            self.sign(cv, Sign::VideoOn, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
-            right -= w + self.px(8.);
-        }
-        let mut watch = None;
-        for (s, _) in [(part, listens), ("live", v.self_stream)].into_iter().filter(|w| w.1).rev() {
-            let w = self.tw(s, Face::Small);
-            let live = s == "live";
-            let at = Rect::new(right - w - self.px(6.0), r.y, w + self.px(10.0), r.h);
-            let col = match (live, live && self.hot(&at)) {
-                (_, true) => c.bright,
-                (true, _) => c.accent,
-                _ => c.faint,
-            };
-            self.txt(cv, s, right - w, cy, w, Face::Small, col);
-            watch = watch.or((live && v.user_id != self.d.me.id).then_some(at));
-            right -= w + self.px(8.0);
-        }
-        let name = self.d.user_name(v.user_id, v.guild_id);
-        let x = av.right() + self.px(if self.fluxer() { 6. } else { 8. });
-        let col = if self.fluxer() {
-            if talks || hot {
-                c.bright
-            } else {
-                c.muted
-            }
-        } else {
-            let own = self.d.guild(v.guild_id).and_then(|g| g.color_of(v.user_id)).map(|r| t.readable(r));
-            own.unwrap_or(if talks { c.bright } else { c.muted })
-        };
-        self.txt(cv, &name, x, cy, right - x, if self.fluxer() { Face::Small } else { Face::Ui }, col);
-        let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id)));
-        self.hits.push(Hit { r: r.intersect(&list), act, alt });
-        if let Some(at) = watch {
-            self.on(at.intersect(&list), Act::Watch(v.connection_id));
-        }
     }
 }
 
@@ -1848,7 +1776,7 @@ mod tests {
         a.d.heard_of(VoiceState { self_stream: true, self_video: true, ..state("peer", 7, 1) });
         let r = Rect::new(0, 0, 232, 28);
         let mut buf = vec![0; 232 * 28];
-        a.voice_row(&mut Canvas { buf: &mut buf, w: 232, clip: r }, r, r, "peer");
+        a.voice_row(&mut Canvas { buf: &mut buf, w: 232, clip: r }, r, r, &["peer".into()]);
         assert!(a.signs.iter().any(|(_, s)| *s == crate::icons::Caption::Icon(Sign::VideoOn)));
         assert!(a.hits.iter().any(|h| matches!(&h.act, Act::Watch(c) if c == "peer")));
         assert!(a.watch.is_none() && a.voice.call.is_none() && sent.try_recv().is_err());

@@ -2,12 +2,16 @@ size 1100 740
 wait 300
 press Login
 wait 3000
-press Inbox(Open)
+key ctrl+shift+i
 wait 900
 check mentions
 shot inbox.png
+press More(*Filter(1)
+wait 100
 press Inbox(Filter(1))
 wait 500
+press More(*Filter(1)
+wait 100
 press Inbox(Filter(1))
 wait 500
 press Inbox(Remove(
@@ -17,6 +21,9 @@ press Inbox(Tab(false))
 wait 500
 check unread
 shot inbox-unread.png
+press Inbox(Fold(
+wait 100
+check folded
 press MarkRead(
 wait 700
 press Inbox(Tab(true))
@@ -26,6 +33,8 @@ wait 700
 where mention
 key ctrl+shift+i
 wait 700
+press More(*ReadMentions
+wait 100
 press Inbox(ReadMentions)
 wait 900
 theme dusk

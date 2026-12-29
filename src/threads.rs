@@ -51,6 +51,8 @@ pub struct Threads {
 
 /// What the list shows of a post's first message.
 struct Post {
+    /// The account that wrote it, or 0.
+    author: Id,
     /// Set when no account wrote it.
     name: Option<String>,
     text: String,
@@ -76,6 +78,9 @@ impl Drop for Sending {
     }
 }
 
+/// How many stay that were open before.
+const KEPT: usize = 5;
+
 /// The open forum.
 #[derive(Default)]
 pub struct Forum {
@@ -96,6 +101,8 @@ pub struct Forum {
     error: Option<String>,
     round: u32,
     posts: HashMap<Id, Option<Post>>,
+    /// Those known from an earlier visit, which are asked for again when they are seen.
+    again: HashSet<Id>,
     pub scroll: f32,
     /// The newest post there was at the last visit.
     pub mark: Id,
@@ -107,8 +114,31 @@ pub struct Forum {
     pub area: Rect,
 }
 
+impl Forum {
+    /// What stays of it while others are open: the posts, but not what was typed.
+    fn away(mut self) -> Forum {
+        self.posts.retain(|_, p| p.is_some());
+        let again = self.posts.keys().copied().collect();
+        let listed = self.done.is_none() && self.asked_old && !self.busy;
+        let ids = if listed { self.ids } else { Vec::new() };
+        Forum {
+            id: self.id,
+            by_age: self.by_age,
+            gallery: self.gallery,
+            more: self.more && listed,
+            asked_old: listed,
+            // Answers that are still on their way were for the last visit.
+            round: self.round + 1,
+            posts: self.posts,
+            ids,
+            again,
+            ..Default::default()
+        }
+    }
+}
+
 impl Data {
-    fn parent(&self, c: &Channel) -> Option<&Channel> {
+    pub(crate) fn parent(&self, c: &Channel) -> Option<&Channel> {
         self.channels.get(&c.parent_id)
     }
 
@@ -124,7 +154,7 @@ impl Data {
             && (self.runs_threads(c.id) || !slow && c.owner_id == self.me.id && !c.locked())
     }
 
-    fn has_threads(&self, c: &Channel) -> bool {
+    pub(crate) fn has_threads(&self, c: &Channel) -> bool {
         matches!(c.kind, 0 | 5) && self.guild(c.guild_id).is_some_and(|g| g.threads)
     }
 
@@ -232,8 +262,12 @@ impl App {
     }
 
     pub fn joined(&mut self, id: Id, m: Option<ThreadMember>) {
+        if m.is_none() {
+            self.shelf.forget_link(id);
+        }
         let Some(c) = self.d.channels.get_mut(&id) else { return };
         c.member = m;
+        self.lay.forget(id);
         // A private thread is gone once it is left.
         if m.is_none() && c.kind == 12 && !self.d.runs_threads(id) {
             return self.on_ev(Ev::ChannelDel(id));
@@ -281,7 +315,7 @@ impl App {
             return vec![];
         }
         let r = req("POST", format!("/channels/{}/messages/{}/threads", c.id, m.id), json!({}), "").opening();
-        vec![("Start a thread".into(), ask("Start a thread".into(), "", "What it is about", "name", r))]
+        vec![("Create thread".into(), ask("Create thread".into(), "", "What it is about", "name", r))]
     }
 
     pub fn thread_items(&self, id: Id) -> Vec<(String, Act)> {
@@ -317,7 +351,7 @@ impl App {
             if !old {
                 let edit = req("PATCH", format!("/channels/{id}"), json!({}), "");
                 v.push(("Rename".into(), ask(format!("Rename {}", c.name), &c.name, "Name", "name", edit)));
-                v.push(("Archive after inactivity".into(), Act::Threads(id, Tab::ArchiveAfter)));
+                v.push(("Close after inactivity".into(), Act::Threads(id, Tab::ArchiveAfter)));
                 if post && self.d.parent(c).is_some_and(|p| !p.available_tags.is_empty()) {
                     v.push(("Tags".into(), Act::Threads(id, Tab::Post)));
                 }
@@ -325,7 +359,7 @@ impl App {
                     let (l, flags) = if c.pinned() { ("Unpin", c.flags & !2) } else { ("Pin", c.flags | 2) };
                     v.push((format!("{l} post"), self.patch(id, json!({"flags": flags}))));
                 }
-                v.push((format!("Archive {what}"), self.patch(id, json!({"archived": true}))));
+                v.push((format!("Close {what}"), self.patch(id, json!({"archived": true}))));
                 if !locked {
                     v.push((format!("Lock {what}"), self.patch(id, json!({"locked": true}))));
                 }
@@ -340,7 +374,7 @@ impl App {
             }
         }
         if old && !quiet && (boss || !locked && (mine || c.member.is_some())) {
-            v.push((format!("Reopen {what}"), self.patch(id, json!({"archived": false}))));
+            v.push((format!("Open {what} again"), self.patch(id, json!({"archived": false}))));
         }
 
         if boss {
@@ -348,6 +382,10 @@ impl App {
             v.push((format!("Delete {what}"), sure(format!("Delete {} for everyone", c.name), del)));
         }
         v
+    }
+
+    pub fn unfollow(&self, id: Id) -> Act {
+        Act::Do(Box::new(req("DELETE", format!("/channels/{id}/thread-members/@me"), Value::Null, "")))
     }
 
     pub fn follow(&self, id: Id) -> Act {
@@ -449,6 +487,9 @@ impl App {
         if c.kind == 12 {
             sub += ", private";
         }
+        if c.archived() {
+            sub += ", closed";
+        }
         if c.locked() {
             sub += ", locked";
         }
@@ -489,7 +530,7 @@ impl App {
                     (_, true, _) => "Loading".into(),
                     (_, _, false) => String::new(),
                     _ if t.tab == Tab::Active => "No active threads.".into(),
-                    _ => "No archived threads.".into(),
+                    _ => "No closed threads.".into(),
                 };
                 (note, top, rows)
             }
@@ -517,7 +558,7 @@ impl App {
                 let rows = choices
                     .into_iter()
                     .map(|(n, label)| row(label.into(), n == after, json!({"auto_archive_duration":n})));
-                ("Archive after this long without a message.".into(), vec![], rows.collect())
+                ("Close after this long without a message.".into(), vec![], rows.collect())
             }
             Tab::Post => {
                 let tags = self.d.parent(c).map(|p| p.available_tags.as_slice()).unwrap_or_default();
@@ -575,15 +616,15 @@ impl App {
         };
         let mut tabs = Vec::new();
         if matches!(t.tab, Tab::ArchiveAfter | Tab::Slow) {
-            tabs.push(("Auto-archive", Tab::ArchiveAfter));
+            tabs.push(("Close by itself", Tab::ArchiveAfter));
             if self.d.can_set_time(c, true) {
                 tabs.push(("Slow mode", Tab::Slow));
             }
         }
         if matches!(t.tab, Tab::Active | Tab::Old | Tab::Private) {
-            tabs.extend([("Active", Tab::Active), ("Archived", Tab::Old)]);
+            tabs.extend([("Active", Tab::Active), ("Closed", Tab::Old)]);
             if kind == 0 {
-                tabs.push(("Archived private", Tab::Private));
+                tabs.push(("Closed private", Tab::Private));
             }
         }
         let tabs = tabs.into_iter().map(|(s, tab)| (s, Act::Threads(t.chan, tab), tab == t.tab)).collect();
@@ -595,6 +636,27 @@ impl App {
     // ---- forums ----
 
     pub fn enter_forum(&mut self, id: Id, mark: Id) {
+        self.leave_forum(id);
+        let known = self.forums.iter().position(|f| f.id == id).filter(|_| self.forum.is_none());
+        if let Some(mut f) = known.map(|i| self.forums.remove(i)) {
+            f.mark = mark;
+            if let Some(sent) = self.posting.get(&id) {
+                f.writing = true;
+                f.title.clone_from(&sent.title);
+                f.picked.clone_from(&sent.tags);
+            }
+            // Threads that nobody follows are forgotten along with their server.
+            if !f.ids.iter().all(|i| self.d.channels.contains_key(i)) {
+                f.ids.clear();
+                f.asked_old = false;
+            }
+            let look = f.asked_old;
+            self.forum = Some(f);
+            if look {
+                self.list_posts(false);
+            }
+            return;
+        }
         match &mut self.forum {
             Some(f) if f.id == id => f.mark = mark,
             f => {
@@ -609,6 +671,16 @@ impl App {
                 *f = Some(forum);
             }
         }
+    }
+
+    /// Puts the open forum away, unless it is this one.
+    pub fn leave_forum(&mut self, but: Id) {
+        let Some(old) = self.forum.take_if(|f| f.id != but) else { return };
+        self.forums.retain(|f| f.id != old.id);
+        if self.forums.len() >= KEPT {
+            self.forums.remove(0);
+        }
+        self.forums.push(old.away());
     }
 
     /// In a new session, what the forum listed isn't known any more.
@@ -654,14 +726,19 @@ impl App {
 
     /// Asks for archived posts, or for more of what is searched for.
     pub fn fetch_posts(&mut self, append: bool) {
+        if let Some(f) = self.forum.as_mut().filter(|_| !append) {
+            f.ids.clear();
+        }
+        self.list_posts(append);
+    }
+
+    /// The same, with the posts that are listed staying until the answer is here.
+    fn list_posts(&mut self, append: bool) {
         let Some(f) = &mut self.forum else { return };
         f.round += 1;
         (f.busy, f.error) = (true, None);
         f.asked_old |= f.done.is_none();
         let (id, round) = (f.id, f.round);
-        if !append {
-            f.ids.clear();
-        }
         let path = match &f.done {
             Some(q) => {
                 let mut p = format!("/channels/{id}/threads/search?name={}", enc(q));
@@ -670,7 +747,12 @@ impl App {
             }
             None => {
                 let mut p = format!("/channels/{id}/threads/archived/public?limit=25");
-                let last = f.ids.last().and_then(|i| self.d.channels.get(i)).and_then(|c| c.thread_metadata.as_ref());
+                let last = f
+                    .ids
+                    .last()
+                    .filter(|_| append)
+                    .and_then(|i| self.d.channels.get(i))
+                    .and_then(|c| c.thread_metadata.as_ref());
                 if let Some(m) = last {
                     p += &format!("&before={}", enc(&m.archive_timestamp));
                 }
@@ -911,6 +993,25 @@ impl App {
         self.all();
     }
 
+    /// Whether the list has something to show of a post's first message.
+    #[cfg(test)]
+    pub fn shows_post(&self, id: Id) -> bool {
+        let post = self.forum.as_ref().and_then(|f| f.posts.get(&id)?.as_ref());
+        post.is_some_and(|p| !self.d.blocked(p.author))
+    }
+
+    /// The first message of a post has the same ID. Without it there is nothing to show.
+    pub fn post_gone(&mut self, chan: Id, ids: &[Id]) {
+        if ids.contains(&chan) {
+            for f in self.forum.iter_mut().chain(&mut self.forums) {
+                if let Some(p) = f.posts.get_mut(&chan) {
+                    *p = None;
+                }
+                f.again.remove(&chan);
+            }
+        }
+    }
+
     pub fn took_posts(&mut self, v: Vec<Message>) {
         for m in v {
             self.learn(&m);
@@ -946,7 +1047,8 @@ impl App {
             let name = (m.webhook_id != 0).then(|| m.author.display().to_string());
             let reactions = m.reactions.iter().map(|r| r.count).sum();
             if let Some(f) = &mut self.forum {
-                f.posts.insert(m.channel_id, Some(Post { name, text, pic, reactions }));
+                let author = if m.webhook_id == 0 { m.author.id } else { 0 };
+                f.posts.insert(m.channel_id, Some(Post { author, name, text, pic, reactions }));
             }
         }
     }
@@ -972,11 +1074,14 @@ impl App {
 
     /// Fetches the first messages of posts that have come into view.
     fn ask_posts(&self, f: &mut Forum, seen: Vec<Id>) {
-        let want: Vec<Id> = seen.into_iter().filter(|i| !f.posts.contains_key(i)).collect();
+        let again = &mut f.again;
+        let want: Vec<Id> = seen.into_iter().filter(|i| again.remove(i) || !f.posts.contains_key(i)).collect();
         if want.is_empty() {
             return;
         }
-        f.posts.extend(want.iter().map(|i| (*i, None)));
+        for i in &want {
+            f.posts.entry(*i).or_insert(None);
+        }
         let forum = f.id;
         self.net.side(move |h| {
             #[derive(serde::Deserialize)]
@@ -1225,7 +1330,7 @@ impl App {
         if news {
             cv.fill(Rect::new(r.x, r.y, self.px(3.0), r.h), c.accent);
         }
-        let first = f.posts.get(&id).and_then(|p| p.as_ref());
+        let first = f.posts.get(&id).and_then(|p| p.as_ref()).filter(|p| !self.d.blocked(p.author));
         let (x, mut right) = (r.x + self.px(12.0), r.right() - self.px(12.0));
         if f.gallery {
             let preview = Rect::new(x, r.y + self.px(34.), right - x, self.px(114.));
@@ -1241,7 +1346,7 @@ impl App {
         }
         let lines = if f.gallery { [17., 164., 186.] } else { [17., 41., 65.] };
         let mid = lines.map(|v| r.y + self.px(v));
-        let state: Vec<&str> = [(p.pinned(), "pinned"), (p.locked(), "locked"), (p.archived(), "archived")]
+        let state: Vec<&str> = [(p.pinned(), "pinned"), (p.locked(), "locked"), (p.archived(), "closed")]
             .into_iter()
             .filter_map(|(on, s)| on.then_some(s))
             .collect();

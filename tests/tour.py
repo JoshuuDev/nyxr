@@ -7,7 +7,7 @@ settings. A tour fails if the client crashes, a partial repaint differs from a
 full one, a request is wrong or missing, or the session reaches the media host.
 `--only screens --out docs` makes the pictures in the README.
 """
-import argparse, concurrent.futures, hashlib, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
+import argparse, concurrent.futures, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 # Requests each tour has to make: a pattern for "METHOD path body".
@@ -66,7 +66,7 @@ EXPECT = {
     "audio": [r'GET /files/voice.wav', r'GET /files/test.wav', r'log audio halfway: [345] / 6',
               r'log audio resumed: [345] / 6', r'log audio switched: [01] / 6', r'log audio gone: idle', r'opened .*/files/other.flac'],
     "keyboard": [r'log target login: Some\(\(Login', r'log target code: Some\(\(CopyText', r'copied "WXYZ-1234"',
-                 r'log target start: Some\(\(View\(Favs', r'log target direct: Some\(\(View\(Dms', r'log where direct: .+',
+                 r'log target start: Some\(\(View\(Dms', r'log target direct: Some\(\(View\(Favs', r'log where direct: .+',
                  r'log target older: .*MsgMenu', r'log target menu: Some\(\(Reply', r'log target forward: Some\(\(Forward',
                  r'log target back: .*MsgMenu', r'log composer reply: "a reply" reply true',
                  r'log target emoji: Some\(\(Emoji', r'log target filtered: .*nod', r'log composer picked: "a reply:nod: "',
@@ -81,6 +81,8 @@ EXPECT = {
     "handy": [r'log over lower: the second of two', r'log over upper half: the second of two', r'log over left it: (?!the second)', r'DELETE /channels/\d+/messages/\d+ ',
               r'log faces at first: \d+ emoji \["unicode:thumbsup", "unicode:heart", "custom:\d+:\d+"\] stickers \[\]', r'log faces one more: .*"unicode:grinning"\]',
               r'log faces as before: .*"custom:\d+:\d+"\] ', r'log faces sticker: .*stickers \[\d+\]', r'log faces round: 50 ', r'log faces square: 0 '],
+    "profile-status": [r'WS 14 .*"members": \["1003"\]', r'WS 14 .*"members": \[.*"1005"\]', r'log standing waiting: Checking status', r'log standing answered: Away',
+                       r'log standing silent: Offline', r'log standing friend: Away'],
     "profile-activity": [r'log where opened: Lounge'],
     "profile-message": [r'log toast failed: Not sent to Teddy', r'log toast retried: $', r'log where stayed: general', r'log composer original: "channel draft"',
                         r'log where opened: Teddy', r'POST /users/@me/channels .*"recipient_id": "1005"',
@@ -142,7 +144,9 @@ EXPECT = {
                 r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'log mods wrote: Juniper was judged',
                 r'GET /guilds/\d+/audit-logs .*"limit": "100", "action_type": "24", "before": "\d+"', r'POST /search/messages .*"author_id": \["1003"\].*"sort_order": "desc"',
                 r'DELETE /channels/\d+/messages/\d+ ', r'PATCH /guilds/\d+/members/1003 .*"!why": "Too loud"', r'log mods judged: .* was judged 5 times',
-                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed'],
+                r'log mods back: .* timed out ', r'log mods from the menu: Beatriz was judged 2 times', r'log mods by key: .*;', r'log mods closed: closed', r'log mods still closed: closed',
+                # Everyone could write and send files before; both come back.
+                r'PUT /channels/\d+/permissions/\d+ .*"allow": "32768", "deny": "274877908992"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "274877941760", "deny": "0"'],
     # Fluxer didn't say that someone joined, and only gave the number of whoever left.
     "crowd": [r'log mods unsaid: (?!.*late_comer).*wanderer left', r'GET /users/\d+ ', r'log mods looked up: late_comer joined; wanderer left', r'log mods open: .* banned ',
               r'GET /guilds/\d+/audit-logs .*"user_id": "1002"', r'log mods only: Theo [^;]+(; Theo [^;]+)+$', r'log mods only older: Theo [^;]+(; Theo [^;]+)+$', r'log mods all: (.*; )?Mira ',
@@ -162,8 +166,13 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
+    "accounts": [r'log account first: accounts/\S+/1000, \S+ of \[".* on 127.0.0.1:\d+"\]', r'log account second: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]',
+                 r'log composer second: ""', r'log account back: accounts/\S+/1000, (?!dice)', r'log composer back: "draft of the first"', r'log composer again: "draft of Dice"', r'WS 4 .*"channel_id": "\d+"', r'WS 4 .*"channel_id": null', r'log account after-call: accounts/\S+/1000, dice',
+                 r'log account expired: .*"Dice on 127.0.0.1:\d+ \(sign in again\)"', r'log session expired: gone', r'log account other: accounts/\S+/1000, (?!dice)', r'log session other: there',
+                 r'log account renewed: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]', r'log account left: accounts/\S+/1000, (?!dice)\S+ of \["[^"]*"\]', r'log session left: there',
+                 r'log account restarted: accounts/\S+/1000, (?!dice)', r'log composer restarted: "draft of the first"'],
     "leaving": [r'POST /auth/logout ', r'log session before: there, pictures there, goes on', r'log session unheard: gone, pictures gone, goes on',
-                r'log session after: gone, pictures gone, ends'],
+                r'log session after: gone, pictures gone, goes on'],
     "search-tools": [r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "asc"', r'POST /search/messages .*"sort_by": "timestamp".*"sort_order": "desc"',
                      r'POST /search/messages .*"sort_by": "relevance".*"sort_order": "desc"', r'POST /search/messages .*"author_id": \["1000"\].*"channel_ids": \["\d+"\]', r'log where opened: general'],
     "tabs": [r'log where second: off-topic', r'log where first: general', r'log where reverse: off-topic', r'log where reordered: welcome',
@@ -205,6 +214,7 @@ EXPECT = {
                r'log moving menu: false', r'log moving off: false', r'log moving at once: false, scroll 120,'],
     "saving": [r'POST /users/@me/favorites .*"embed_index": 0', r'POST /users/@me/favorites .*"attachment_id": "\d+"', r'DELETE /users/@me/favorites/\d+ ',
                r'log playing saved: [2-9]', r'log playing stopped: 0', r'log playing again: [2-9]'],
+    "several-devices": [r'WS 4 .*"viewer_stream_keys": \["\d+:\d+:c1003"\]', r'log watching the one who shares: Waiting'],
     "sounds": [r'log cues connecting: \[Mute, Unmute\]', r'log cues joined: \[Join\]', r'log cues two came: \[Came\]', r'log cues two went: \[Went\]',
                r'log cues buttons: \[Mute, Unmute, Deafen, Undeafen, Deafen, Undeafen\]', r'log cues moderator: \[Mute, Unmute\]', r'log cues several messages: \[Message\]',
                r'log cues while looking: \[\]', r'log cues thrown out: \[Lost\]', r'log cues there and back: \[Join, Leave\]', r'log cues sample: \[Unmute\]',
@@ -331,7 +341,11 @@ EXPECT = {
               r'log tally made: .*Which way up\? hidden of 0 mine \[\]'],
     "panels": [r'POST /users/@me/channels .*1004', r'POST /channels/\d+/messages .*hello Okonkwo',
                r'PATCH /users/@me/guilds/\d+/settings '],
-    "inbox": [r'GET /users/@me/mentions .*"everyone": "false"', r'DELETE /users/@me/mentions/\d+ ', r'POST /channels/\d+/messages/\d+/ack .*"mention_count": 0',
+    "looks": [r'log peek server: '],
+    "menus": [r'GET /channels/\d+/messages/\d+/reactions/.*"limit": "100"', r'DELETE /channels/\d+/messages/\d+/reactions/',
+              r'ERASE_CONFIRM /channels/\d+/messages/bulk-delete-mine', r'POST /channels/\d+/messages/bulk-delete-mine', r'POST /channels/\d+/messages/\d+/crosspost'],
+    "inbox-left": [r'POST /channels/messages/bulk '],
+    "inbox": [r'POST /channels/messages/bulk .*"limit": 6', r'GET /users/@me/mentions .*"everyone": "false"', r'DELETE /users/@me/mentions/\d+ ', r'POST /channels/\d+/messages/\d+/ack .*"mention_count": 0',
               r'POST /users/@me/mentions/read .*"message_ids": \["\d+"', r'POST /read-states/ack ', r'log where mention: general', r'log where live: logs'],
     "places": [r'GET /discovery/guilds .*"sort_by": "online_count".*"language": "en-US".*"tag": "art & games"',
                r'GET /invites/moss ', r'POST /invites/moss ', r'log where member: general', r'log where joined: general', r'log where made: general',
@@ -451,7 +465,8 @@ def run(tour, binary, out, verbose=False, server_args=()):
         if tour.stem != "first-look":
             (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
         def session(url):
-            return conf / "servers" / hashlib.sha256(url.encode()).hexdigest() / "session"
+            # User 1000, as on every fake server.
+            return conf / "accounts" / (url.removeprefix("http://").replace(":", "+") + "+http") / "1000" / "session"
         env = {**os.environ, "XDG_CONFIG_HOME": d, "XDG_CACHE_HOME": d + "/cache",
                "APPDATA": d, "LOCALAPPDATA": str(pathlib.Path(d, "cache"))}
         if tour.stem == "first-look":
@@ -480,27 +495,28 @@ def run(tour, binary, out, verbose=False, server_args=()):
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
             server.stdout.readline()
-            if tour.stem == "servers":
+            if tour.stem in ("servers", "accounts"):
                 second = f"http://127.0.0.1:{free_port()}"
-                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1],
-                                          "--instance", "second"], stdout=subprocess.PIPE, text=True)
+                kind = ["--instance", "second"] if tour.stem == "servers" else ["--token", "dice-token", "--name", "Dice"]
+                other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1], *kind],
+                                         stdout=subprocess.PIPE, text=True)
                 other.stdout.readline()
                 steps = tour.read_text().replace("$first", base).replace("$second", second)
-                tour = pathlib.Path(d, "servers.txt")
+                tour = pathlib.Path(d, tour.name)
                 tour.write_text(steps)
             time.sleep(.2)
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
-            if other:
-                log2 = json.load(urllib.request.urlopen(second + "/log"))
-                for url, requests in [(base, log), (second, log2)]:
+            others = json.load(urllib.request.urlopen(second + "/log")) if other else []
+            if tour.stem == "servers":
+                for url, requests, token in [(base, log, "mock-token"), (second, others, "other-token")]:
                     if sum(x[:2] == ["POST", "/auth/handoff/initiate"] for x in requests) != 1:
                         bad.append("expected exactly one sign-in per server")
-                    if not session(url).is_file() or json.loads(session(url).read_text())["origin"] != url:
+                    if not session(url).is_file() or session(url).read_text() != token:
                         bad.append("missing or misplaced session")
                 if sum(x[:2] == ["WS", 2] for x in log) != 3:
                     bad.append("the original session did not resume")
-                log += log2
+                log += others
         except subprocess.TimeoutExpired:
             return tour.stem, ["took longer than 90 seconds"], time.monotonic() - t0
         finally:
@@ -525,6 +541,24 @@ def run(tour, binary, out, verbose=False, server_args=()):
             bad += mock_network.check(log, p.stdout)
         elif tour.stem != "leaving" and not session(base).exists():
             bad.append("the session was not saved")
+        if tour.stem == "accounts":
+            for name, l, signed_in in (("first", log, 1), ("second", others, 2)):
+                if any("Foreign" in x for x in l if isinstance(x, str)) or ["WS", 2, "identify"] not in l:
+                    bad.append(f"the {name} server got the session of the other")
+                if sum(isinstance(x, list) and x[1] == "/auth/handoff/initiate" for x in l if len(x) > 1) != signed_in:
+                    bad.append(f"expected {signed_in} sign-ins at the {name} server")
+                if any("LEAKED" in x for x in l if isinstance(x, str)):
+                    bad.append("a session went to the media host")
+            if any("draft of" in json.dumps(l) for l in (log, others)):
+                bad.append("a draft was sent")
+            if sum(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in log) or not any(isinstance(x, list) and x[1:2] == ["/auth/logout"] for x in others):
+                bad.append("the wrong account was signed out")
+            if len(list(conf.glob("accounts/*/*/session"))) != 1 or list(conf.glob("session*")):
+                bad.append("a session was left behind")
+            if any(t in p.stdout + p.stderr + (conf / "accounts.toml").read_text() + (conf / "config.toml").read_text() for t in ("mock-token", "dice-token")):
+                bad.append("a session was printed or kept in the settings")
+            if os.name == "posix":
+                bad += [f"others can read {f.name}" for f in [conf / "accounts.toml", *conf.glob("accounts/**/*")] if f.stat().st_mode & 0o77]
     if p.returncode:
         bad.append(f"exit {p.returncode}: {p.stderr.strip()[-600:]}")
     bad += [x for x in p.stderr.splitlines() if "skipped an event" in x]
@@ -536,7 +570,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append(f"only {len(checks)} checks ran")
     bad += [f"{name}: {n} stale pixels" for name, n in checks if n != "0"]
     bad += [x for x in log if isinstance(x, str)]
-    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list)]
+    sent = [f"{x[0]} {x[1]} {json.dumps(x[2])}" for x in log if isinstance(x, list) and len(x) > 2]
     sent += re.findall("^(?:copied |opened |log ).*", p.stdout, re.M)
     bad += [f"no request like {e}" for e in EXPECT.get(tour.stem, []) if not any(re.search(e, s) for s in sent)]
     bad += [f"must not be sent: {s}" for s in sent if any(re.search(n, s) for n in NEVER)]

@@ -4,8 +4,8 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::model::{Emoji, Id};
 use crate::view::display::Display;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Color as CtColor, Ellipsize, EllipsizeHeightLimit, Fallback, Family, FontSystem, Metrics,
-    PlatformFallback, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
+    fontdb, Attrs, AttrsList, Buffer, Color as CtColor, Edit, Editor, Ellipsize, EllipsizeHeightLimit, Fallback,
+    Family, FontSystem, Metrics, PlatformFallback, Shaping, Style, SwashCache, SwashContent, Weight, Wrap,
 };
 use std::collections::{HashMap, HashSet};
 use unicode_script::Script;
@@ -86,6 +86,8 @@ pub enum Kind {
 
 pub struct Block {
     pub kind: Kind,
+    /// Empty lines before it.
+    pub gap: u8,
     pub runs: Vec<Run>,
 }
 
@@ -306,13 +308,28 @@ pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     let mut rest = src.trim_end();
     let mut para = String::new();
+    // How many empty lines come before a block that is still to be found.
+    let gaps = std::cell::RefCell::new(Vec::<(usize, usize)>::new());
     let flush = |p: &mut String, out: &mut Vec<Block>| {
-        if !p.is_empty() {
-            let mut runs = Vec::new();
-            inline(display, p.trim_end_matches('\n'), 0, None, 0, &mut runs);
-            out.push(Block { kind: Kind::Para, runs });
-            p.clear();
+        if p.is_empty() {
+            return;
         }
+        let body = p.trim_start_matches('\n');
+        let before = p.len() - body.len();
+        let text = body.trim_end_matches('\n');
+        if before > 0 {
+            gaps.borrow_mut().push((out.len(), before));
+        }
+        if !text.is_empty() {
+            let mut runs = Vec::new();
+            inline(display, text, 0, None, 0, &mut runs);
+            out.push(Block { kind: Kind::Para, gap: 0, runs });
+            let after = body.len() - text.len();
+            if after > 1 {
+                gaps.borrow_mut().push((out.len(), after - 1));
+            }
+        }
+        p.clear();
     };
     while !rest.is_empty() {
         // A spoiler at the start of a line can contain whole blocks. Its
@@ -343,8 +360,9 @@ pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
                         (code, name) = (tail, lang);
                     }
                 }
-                out.push(Block { kind: Kind::Code, runs: tinted(name, code.trim_matches('\n')) });
-                rest = body[e + 3..].trim_start_matches('\n');
+                out.push(Block { kind: Kind::Code, gap: 0, runs: tinted(name, code.trim_matches('\n')) });
+                rest = &body[e + 3..];
+                rest = rest.strip_prefix('\n').unwrap_or(rest);
                 continue;
             }
         }
@@ -367,14 +385,14 @@ pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
             flush(&mut para, &mut out);
             let mut runs = Vec::new();
             inline(display, body, 0, None, 0, &mut runs);
-            out.push(Block { kind: Kind::Quote, runs });
+            out.push(Block { kind: Kind::Quote, gap: 0, runs });
             break;
         }
         if let Some((kind, body)) = blocks::heading(t) {
             flush(&mut para, &mut out);
             let mut runs = Vec::new();
             inline(display, body, if kind == Kind::Small { 0 } else { BOLD }, None, 0, &mut runs);
-            out.push(Block { kind, runs });
+            out.push(Block { kind, gap: 0, runs });
         } else if let Some(body) = t.trim_start().strip_prefix("> ") {
             flush(&mut para, &mut out);
             if let Some(alert) = blocks::alert(display, body) {
@@ -382,12 +400,13 @@ pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
             } else {
                 let mut runs = Vec::new();
                 inline(display, body, 0, None, 0, &mut runs);
+                let apart = gaps.borrow().last().is_some_and(|g| g.0 == out.len());
                 match out.last_mut() {
-                    Some(l) if matches!(l.kind, Kind::Quote | Kind::Alert(_)) => {
+                    Some(l) if !apart && matches!(l.kind, Kind::Quote | Kind::Alert(_)) => {
                         l.runs.push(Run { text: "\n".into(), st: 0, span: None });
                         l.runs.extend(runs);
                     }
-                    _ => out.push(Block { kind: Kind::Quote, runs }),
+                    _ => out.push(Block { kind: Kind::Quote, gap: 0, runs }),
                 }
             }
         } else if let Some(item) = blocks::item(display, t) {
@@ -399,6 +418,13 @@ pub fn parse_with(display: &Display, src: &str) -> Vec<Block> {
         rest = &rest[n..];
     }
     flush(&mut para, &mut out);
+    let head = |b: &Block| matches!(b.kind, Kind::Head(_));
+    for (i, n) in gaps.into_inner() {
+        // Headings have room of their own, and nothing starts with empty lines.
+        if i > 0 && i < out.len() && !head(&out[i]) && !head(&out[i - 1]) {
+            out[i].gap = n.min(200) as u8;
+        }
+    }
     out
 }
 
@@ -407,12 +433,33 @@ pub fn plain(display: &Display, src: &str, name: &dyn Fn(&Span) -> String) -> St
     readable(display, src, false, name).replace('\n', " ").trim().into()
 }
 
+/// All of it on one line, with its bold words, links and emoji.
+pub fn one_line(display: &Display, src: &str) -> Vec<Run> {
+    let mut out: Vec<Run> = Vec::new();
+    for b in parse_with(display, src) {
+        if !out.is_empty() {
+            push(&mut out, "  ", 0, None);
+        }
+        let st = if matches!(b.kind, Kind::Head(_)) { BOLD } else { 0 };
+        for r in b.runs {
+            let text = r.text.replace(['\n', '\t'], " ");
+            if text.is_empty() {
+                // Mentions and emoji get their words later.
+                out.push(Run { text, st: r.st | st, span: r.span });
+            } else {
+                push(&mut out, &text, r.st | st, r.span);
+            }
+        }
+    }
+    out
+}
+
 /// Keep paragraph breaks and code indentation when copying a message.
 pub fn readable(display: &Display, src: &str, shown: bool, name: &dyn Fn(&Span) -> String) -> String {
     let mut s = String::new();
     for (i, b) in parse_with(display, src).into_iter().enumerate() {
         if i > 0 {
-            s.push('\n');
+            s.extend(std::iter::repeat_n('\n', 1 + b.gap as usize));
         }
         let mut hidden = false;
         for r in b.runs {
@@ -541,6 +588,32 @@ pub fn split_emoji(s: &str) -> Vec<(&str, bool)> {
         out.push((&s[start..], cur));
     }
     out
+}
+
+/// Shows the emoji in what is being written in colour. Text typed after one would go on in
+/// its font, and other fonts have them in black and white.
+pub fn color_emoji(ed: &mut Editor<'static>) {
+    ed.with_buffer_mut(|b| {
+        for line in &mut b.lines {
+            let plain = line.attrs_list().spans_iter().next().is_none();
+            let parts = split_emoji(line.text());
+            if plain && parts.iter().all(|p| !p.1) {
+                continue;
+            }
+            let base = line.attrs_list().defaults();
+            let mut attrs = AttrsList::new(&base);
+            let color = base.clone().family(Family::Name(EMOJI_FONT));
+            let mut at = 0;
+            for (part, emoji) in parts {
+                if emoji {
+                    attrs.add_span(at..at + part.len(), &color);
+                }
+                at += part.len();
+            }
+            // Changes nothing if it is the same as before.
+            line.set_attrs_list(attrs);
+        }
+    });
 }
 
 /// Text without the marks that turn the direction of what comes after them. With those,
@@ -1167,6 +1240,22 @@ impl Fonts {
             t.draw(&mut self.fs, &mut self.cache, cv, x, y, c);
         }
         w
+    }
+
+    /// One emoji as large as fits in a square, whatever the font makes of its size.
+    pub fn emoji_in(&mut self, cv: &mut Canvas, s: &str, r: Rect, c: Color) {
+        let mut size = r.h as f32;
+        let mut k = self.label(s, EMOJI_FONT, size, false, i32::MAX, false);
+        let w = self.labels[&k].w;
+        if w > r.w {
+            size *= r.w as f32 / w as f32;
+            k = self.label(s, EMOJI_FONT, size, false, i32::MAX, false);
+        }
+        let t = &self.labels[&k];
+        let (x, y) = (r.x + (r.w - t.w) / 2, r.y + (r.h - t.h) / 2);
+        if cv.visible(&r) {
+            t.draw(&mut self.fs, &mut self.cache, cv, x, y, c);
+        }
     }
 
     pub fn draw(&mut self, cv: &mut Canvas, b: &Buffer, x: i32, y: i32, c: Color, show: &dyn Fn(usize) -> bool) {

@@ -64,6 +64,9 @@ pub enum Do {
     Erase,
     /// Asks how long people wait between messages in a channel.
     Slow(Id),
+    /// Stops everyone from writing in a channel, or lets them write again.
+    Shut(Id),
+    Reopen(Id),
     /// Marks a member in the list.
     Mark(Id),
     MarkAll,
@@ -170,6 +173,22 @@ pub struct Joined {
     pub indexing: bool,
 }
 
+/// What everyone may and may not do in a channel, as bits.
+type Everyone = (u64, u64);
+/// Writing, in the channel and in its threads.
+const WRITE: u64 = 1 << admin::SEND | 1 << admin::IN_THREADS;
+
+fn shut(now: Everyone) -> Everyone {
+    (now.0 & !WRITE, now.1 | WRITE)
+}
+
+/// What to go back to: what was set for writing before, if that is known. All else stays
+/// as it is now, since someone may have changed it while the channel was closed.
+fn reopened(now: Everyone, before: Option<Everyone>) -> Everyone {
+    let (allow, deny) = before.unwrap_or((now.0, 0));
+    (now.0 & !WRITE | allow & WRITE, now.1 & !WRITE | deny & WRITE)
+}
+
 /// A length of time in words.
 pub(crate) fn long(secs: i64) -> String {
     let (n, unit) = match secs {
@@ -229,6 +248,11 @@ fn remember(all: &mut Vec<String>, new: &str) {
 
 fn act(d: Do) -> Act {
     Act::Judge(d)
+}
+
+/// What everyone may and may not do in a channel, apart from the rest of the server.
+fn everyone(c: &Channel) -> Everyone {
+    c.permission_overwrites.iter().find(|o| o.id == c.guild_id).map_or((0, 0), |o| (o.allow, o.deny))
 }
 
 impl Data {
@@ -297,22 +321,41 @@ impl App {
             v.push(("Slow mode".into(), act(Do::Slow(c.id))));
         }
         if matches!(c.kind, 0 | 5 | 15 | 16) && self.d.can_in(c.id, admin::ROLES) {
-            let g = c.guild_id;
-            let shut = 1u64 << admin::SEND | 1 << admin::IN_THREADS;
-            let now = c.permission_overwrites.iter().find(|o| o.id == g);
-            let (allow, deny) = now.map_or((0, 0), |o| (o.allow, o.deny));
-            let put = |allow: u64, deny: u64, done| {
-                let b = json!({"type": 0, "allow": allow.to_string(), "deny": deny.to_string()});
-                req("PUT", format!("/channels/{}/permissions/{g}", c.id), b, done).overwrite(c, g)
-            };
-            v.push(if deny & 1 << admin::SEND != 0 {
-                ("Unlock channel".into(), Act::Do(Box::new(put(allow, deny & !shut, "Everyone can write again."))))
+            v.push(if everyone(c).1 & 1 << admin::SEND != 0 {
+                ("Unlock channel".into(), act(Do::Reopen(c.id)))
             } else {
-                let r = put(allow & !shut, deny | shut, "Only roles that are allowed to can write now.");
-                ("Lock channel".into(), sure(format!("Lock {}{}, so members can only read", c.mark(), c.name), r))
+                let q = format!("Lock {}{}, so members can only read", c.mark(), c.name);
+                let items = vec![(q, act(Do::Shut(c.id))), ("Cancel".into(), Act::Close)];
+                ("Lock channel".into(), Act::More(items))
             });
         }
         v
+    }
+
+    /// Closes a channel for writing, or undoes that.
+    fn shut(&mut self, id: Id, on: bool) {
+        let Some(c) = self.d.channels.get(&id) else { return };
+        let (g, now) = (c.guild_id, everyone(c));
+        let ((allow, deny), done) = if on {
+            // Kept in the settings, since a channel can stay closed for days.
+            self.cfg.closed.insert(id, now);
+            self.cfg.save();
+            (shut(now), "Only roles that are allowed to can write now.")
+        } else {
+            (reopened(now, self.cfg.closed.get(&id).copied()), "Everyone can write again.")
+        };
+        let b = json!({"type": 0, "allow": allow.to_string(), "deny": deny.to_string()});
+        let r = req("PUT", format!("/channels/{id}/permissions/{g}"), b, done).overwrite(c, g);
+        self.request(r);
+    }
+
+    /// Forgets how a channel was before it was closed, once it is open or gone. Whoever
+    /// closes it next may have found it otherwise.
+    pub fn unshut(&mut self, id: Id) {
+        let open = !self.d.channels.get(&id).is_some_and(|c| everyone(c).1 & WRITE == WRITE);
+        if open && self.cfg.closed.remove(&id).is_some() {
+            self.cfg.save();
+        }
     }
 
     pub fn judge(&mut self, d: Do) {
@@ -322,6 +365,8 @@ impl App {
             Do::Undo => return self.undo_deed(),
             Do::Pick(id) => self.pick_message(id),
             Do::Unpick => self.picks = None,
+            Do::Shut(id) => return self.shut(id, true),
+            Do::Reopen(id) => return self.shut(id, false),
             Do::PickOf(u) => {
                 if !self.d.may_pick(self.chan) {
                     return self.say("You can't delete messages in this channel.");
@@ -638,10 +683,12 @@ impl App {
         }
         let tw = r.right() - p - tx;
         self.txt(cv, &self.case_name(c), tx, y + self.px(9.0), tw, Face::Name, col.bright);
-        let (mut line, mut before) = (String::new(), String::new());
+        // It need not be the server that is open.
+        let mut line = self.d.guild(c.guild).map_or_else(String::new, |g| format!("In {}. ", g.name));
+        let mut before = String::new();
         match one {
             Some(u) => {
-                line = format!("Account made {}", ago(unix_secs(u)));
+                line += &format!("Account made {}", ago(unix_secs(u)));
                 match c.joined {
                     Some(Some(t)) => line += &format!(", joined {}", ago(t)),
                     Some(None) => line += ", not in this server",
@@ -1130,7 +1177,7 @@ impl App {
             let can = |d: &&(Deed, &str, u8)| d.0 != Deed::Kick && !(boss && d.0 == Deed::Quiet) && self.d.can(g, d.2);
             acts.extend(DEEDS.iter().filter(can).map(|d| (d.1, act(Do::Open(g, vec![u], d.0)))));
         }
-        acts.push(("More", Act::PersonMenu(u)));
+        acts.push(("More", Act::PersonMenu(u, g)));
         Line {
             text: first.cloned().unwrap_or_else(|| u.to_string()),
             sub,
@@ -1218,6 +1265,23 @@ impl Data {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reopened_channel_is_what_it_was() {
+        let (send, threads, other) = (1 << admin::SEND, 1 << admin::IN_THREADS, 1 << admin::ATTACH);
+        // Allowed for everyone, not said at all, and only threads forbidden.
+        for was in [(send | threads | other, 0), (0, 0), (send, threads | other), (other, 0)] {
+            let closed = shut(was);
+            assert_eq!((closed.0 & WRITE, closed.1 & WRITE), (0, WRITE));
+            assert_eq!(reopened(closed, Some(was)), was);
+        }
+        // What someone else changed since stays, and writing is as it was.
+        let now = (other, WRITE);
+        assert_eq!(reopened(now, Some((send, 0))), (other | send, 0));
+        assert_eq!(reopened(now, Some((0, threads | other))), (other, threads));
+        // Closed elsewhere: writing is just no longer forbidden.
+        assert_eq!(reopened(now, None), (other, 0));
+    }
 
     #[test]
     fn moments_before_and_after_now() {

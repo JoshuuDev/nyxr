@@ -60,7 +60,7 @@ press Mod(All
 wait 900
 mods shown
 check shown
-press-right Mod(Show(1001
+press-right Mod(What(1001
 wait 100
 shot crowd-menu.png
 press Mod(Only(1001

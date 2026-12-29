@@ -78,6 +78,8 @@ pub enum Flip {
     Icons,
     TabBar,
     QuickReactions,
+    InboxLeft,
+    InboxRight,
     Reduce(crate::motion::Reduce),
     Streamer,
     Push,
@@ -346,6 +348,7 @@ impl App {
     }
 
     pub fn user_up(&mut self, u: User) {
+        self.shelf.forget_profile(u.id);
         if u.id == self.d.me.id {
             let known = self.d.me.nsfw_allowed;
             self.d.me = u.clone();
@@ -443,6 +446,8 @@ impl App {
             Flip::Icons => self.cfg.icons = !self.cfg.icons,
             Flip::TabBar => self.cfg.tab_bar = !self.cfg.tab_bar,
             Flip::QuickReactions => self.cfg.quick_reactions = !self.cfg.quick_reactions,
+            Flip::InboxLeft => self.cfg.inbox_buttons[0] ^= true,
+            Flip::InboxRight => self.cfg.inbox_buttons[1] ^= true,
             Flip::Reduce(choice) => self.set_motion(choice),
             Flip::Streamer => {
                 self.cfg.streamer = !self.cfg.streamer;
@@ -535,6 +540,7 @@ impl App {
         for (id, name) in STATUS.iter().filter(|s| s.0 != self.d.set.status) {
             v.push((format!("Appear as {}", name.to_lowercase()), self.appear(id)));
         }
+        v.push(("Switch account".into(), Act::Accounts(crate::accounts::Do::List)));
         v.push(("Settings".into(), Act::Settings(Page::Look)));
         v.push(("Copy user ID".into(), Act::CopyText(self.d.me.id.to_string())));
         v
@@ -580,6 +586,11 @@ impl App {
                     self.cfg.quick_reactions,
                     Act::Flip(Flip::QuickReactions),
                 ));
+                let [left, right] = self.cfg.inbox_buttons;
+                v.push(switch("Inbox button at the bottom left", left, Act::Flip(Flip::InboxLeft)));
+                let hidden = "The inbox still opens with its keys, see Keys.";
+                let last = switch("Inbox button at the top right", right, Act::Flip(Flip::InboxRight));
+                v.push(if left || right { last } else { hint(last, hidden) });
                 let shapes = [("As the theme", Faces::Theme), ("Round", Faces::Round), ("Square", Faces::Square)];
                 v.push(Line {
                     text: "Profile pictures".into(),
@@ -962,6 +973,7 @@ impl App {
                 b.set_metrics(Metrics::new(size, lh as f32));
                 b.set_size(Some(text.w as f32), None);
             });
+            crate::text::color_emoji(ed);
             ed.shape_as_needed(&mut self.fonts.fs, false);
             // Keep the cursor in view.
             let (_, cy) = ed.cursor_position().unwrap_or((0, 0));

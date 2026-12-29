@@ -568,8 +568,7 @@ fn desktop_server_actions_scroll_after_servers_and_never_become_drag_targets() {
                     _ => None,
                 })
                 .collect();
-        let front = if flux { [Place::Dms, Place::Favs] } else { [Place::Favs, Place::Dms] };
-        assert_eq!(&order[..2], &front);
+        assert_eq!(&order[..2], &[Place::Dms, Place::Favs]);
     }
     d.a.resize(900, 245, 1.);
     d.a.rail_scroll = 10000.;
@@ -822,4 +821,108 @@ fn desktop_long_messages_only_fold_at_the_safety_limit() {
             }
         }
     }
+}
+
+#[test]
+fn emoji_being_written_have_the_colour_font_and_what_follows_does_not() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let fonts = |a: &App| -> Vec<(String, bool)> {
+        let line = a.ed.with_buffer(|b| {
+            let l = &b.lines[0];
+            let list = l.attrs_list();
+            let is = |i| list.get_span(i).family == cosmic_text::Family::Name(text::EMOJI_FONT);
+            l.text().char_indices().map(|(i, c)| (c.to_string(), is(i))).collect::<Vec<_>>()
+        });
+        line
+    };
+    for c in ["a", "\u{1f389}", "b"] {
+        d.a.typed(c);
+    }
+    let want = [("a", false), ("\u{1f389}", true), ("b", false)].map(|(s, on)| (s.to_string(), on));
+    assert_eq!(fonts(&d.a), want);
+    d.a.restyle();
+    assert_eq!(fonts(&d.a), want);
+    d.a.set_editor("\u{1f389}");
+    d.press_key(K::Back, false);
+    d.a.typed("x");
+    assert_eq!(fonts(&d.a), [("x".to_string(), false)]);
+}
+
+#[test]
+fn escape_marks_the_channel_read_once_nothing_else_is_open() {
+    let mut d = desk();
+    d.open(GENERAL, 960..1001);
+    let news = |d: &Desk| d.a.d.fresh(GENERAL) && d.a.logs[&GENERAL].mark == 965;
+    d.a.d.channels.get_mut(&GENERAL).unwrap().last_message_id = 1000;
+    d.a.d.reads.insert(GENERAL, (965, 2));
+    (d.a.log().mark, d.a.log().told) = (965, false);
+    d.a.act(Act::MsgMenu(990));
+    d.press_key(K::Esc, false);
+    assert!(d.a.popup.is_none() && news(&d));
+    d.a.act(Act::Reply(990));
+    d.press_key(K::Esc, false);
+    assert!(d.a.reply.is_none() && news(&d));
+    d.press_key(K::Esc, false);
+    assert!(!d.a.d.fresh(GENERAL));
+    assert_eq!(d.a.d.reads[&GENERAL], (1000, 0));
+    assert_eq!(d.a.logs[&GENERAL].mark, 0);
+    d.paint();
+    assert!(!d.a.hits.iter().any(|h| matches!(h.act, Act::ToNew(_))));
+}
+
+#[test]
+fn the_inbox_opens_beside_its_button_with_the_last_tab() {
+    use crate::inbox::{Do, Tab};
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let button = |d: &Desk, left: bool| {
+        let is = |a: &Act| matches!((a, left), (Act::Inbox(Do::OpenLeft), true) | (Act::Inbox(Do::Open), false));
+        d.a.hits.iter().any(|h| is(&h.act))
+    };
+    let tab = |d: &Desk| d.a.hits.iter().find(|h| matches!(h.act, Act::Inbox(Do::Tab(false)))).unwrap().r;
+    d.paint();
+    assert!(button(&d, true) && button(&d, false));
+    d.a.inbox_act(Do::OpenLeft);
+    d.paint();
+    on_screen(&d);
+    let left = tab(&d);
+    assert!(left.x > d.a.area_rail.right() && left.x < d.a.size.0 / 3);
+    d.a.inbox_act(Do::Tab(false));
+    // The other button moves it over, and the same one closes it.
+    d.a.inbox_act(Do::Open);
+    d.paint();
+    assert!(tab(&d).x > d.a.size.0 / 3);
+    assert!(!d.a.inbox().unwrap().mentions);
+    d.a.inbox_act(Do::Open);
+    assert!(d.a.popup.is_none());
+    d.a.inbox_act(Do::Open);
+    d.a.bookmark_act(crate::bookmarks::Action::Open);
+    assert_eq!(Config::from_table(d.a.cfg.table()).inbox_tab, Tab::Bookmarks);
+    d.a.inbox_act(Do::Open);
+    d.a.inbox_act(Do::OpenLeft);
+    assert!(d.a.inbox().unwrap().bookmarks.is_some());
+    d.a.popup = None;
+    d.a.act(Act::Flip(me::Flip::InboxLeft));
+    d.paint();
+    assert!(!button(&d, true) && button(&d, false));
+    d.a.act(Act::Flip(me::Flip::InboxRight));
+    d.paint();
+    assert!(!button(&d, true) && !button(&d, false));
+    assert_eq!(Config::from_table(d.a.cfg.table()).inbox_buttons, [false, false]);
+    assert_eq!(Config::from_table(toml::Table::new()).inbox_buttons, [true, true]);
+}
+
+#[test]
+fn cards_show_role_icons_like_the_chat() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let g = &mut d.a.d.guilds[0];
+    g.members.insert(MIRA, Mem { roles: vec![77], ..Default::default() });
+    g.roles.insert(77, Role { id: 77, unicode_emoji: Some("\u{1f389}".into()), ..Default::default() });
+    let m = msg(990, GENERAL, MIRA);
+    let guild = d.a.guild_of(GENERAL);
+    assert!(d.a.role_icon(&m, guild, 18).is_some());
+    d.a.cfg.display.role_icons = false;
+    assert!(d.a.role_icon(&m, guild, 18).is_none());
 }

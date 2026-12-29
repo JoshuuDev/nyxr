@@ -1,12 +1,12 @@
-//! One movie in the chat. The worker owns the reader, decoder and speakers.
+//! One movie in the chat. Its threads own the reader, decoder and speakers.
 //! Only the most recent picture crosses to the window.
 use crate::app::{Act, App, Hit, Popup};
 use crate::canvas::{with_alpha, Canvas, Rect};
 use crate::icons::Sign;
-use crate::net::{spawn, Ev, Tx};
-use crate::os::{Movie, Sample};
+use crate::net::{spawn, Ev};
+use crate::os::Movie;
 use crate::view::Face;
-use crate::voice::{Picture, Ports, Speakers};
+use crate::voice::Picture;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -23,7 +23,9 @@ pub enum Control {
 }
 mod float;
 pub use float::Placement;
+mod play;
 mod source;
+use play::run;
 pub use source::Source;
 
 #[derive(Default)]
@@ -39,6 +41,7 @@ struct State {
     seek: Option<i64>,
     ms: i64,
     duration: i64,
+    ahead: play::Ahead,
 }
 impl State {
     fn jump(&mut self, ms: i64) {
@@ -67,7 +70,7 @@ pub struct Film {
 impl Drop for Film {
     fn drop(&mut self) {
         self.shared.state.lock().unwrap().stop = true;
-        self.shared.wake.notify_one();
+        self.shared.wake.notify_all();
     }
 }
 
@@ -93,97 +96,9 @@ impl Clock {
         let delta = (pts - self.ms) * 96 - self.samples.len() as i64;
         let skip = if delta < -192 { (-delta) as usize } else { 0 };
         if delta > 192 {
-            self.samples.resize((self.samples.len() + delta as usize).min(192000), 0.);
+            self.samples.resize((self.samples.len() + delta as usize).min(10 * 96000), 0.);
         }
         self.samples.extend(data.iter().skip(skip));
-    }
-}
-
-fn run(mut movie: Movie, ports: Ports, shared: &Shared, tx: &Tx) -> Result<(), ()> {
-    let mut clock = Clock::default();
-    let mut out = None;
-    let (mut pic, mut samples) = (Picture::default(), vec![]);
-    let mut shown = false;
-    let mut preview = true;
-    shared.state.lock().unwrap().duration = movie.duration;
-    'decode: loop {
-        let mut s = shared.state.lock().unwrap();
-        while s.paused && !s.stop && s.seek.is_none() && !preview {
-            out = None;
-            s = shared.wake.wait(s).unwrap();
-        }
-        if s.stop {
-            return Ok(());
-        }
-        if let Some(ms) = s.seek.take() {
-            drop(s);
-            movie.seek(ms)?;
-            clock.seek(ms);
-            preview = true;
-            out = None;
-        } else {
-            drop(s)
-        }
-        let sample = movie.next(&mut pic, &mut samples)?;
-        if let Sample::Video(ms, _) | Sample::Sound(ms) = sample {
-            if !(-86_400_000..=86_400_000).contains(&ms) {
-                return Err(());
-            }
-        }
-        let until = match sample {
-            Sample::Sound(ms) => {
-                clock.append(ms, &samples);
-                if clock.samples.len() < 96000 {
-                    continue;
-                }
-                clock.ms + 100
-            }
-            Sample::Video(ms, _) if clock.late(ms) => continue,
-            Sample::Video(ms, _) => ms,
-            Sample::End if !shown => return Err(()),
-            Sample::End => clock.ms + clock.samples.len() as i64 / 96 + 10 * crate::voice::TAIL as i64,
-        };
-        if until > clock.ms + 5000 {
-            return Err(());
-        }
-        while clock.ms + 5 < until {
-            let s = shared.state.lock().unwrap();
-            if s.stop || s.seek.is_some() || s.paused && !preview {
-                continue 'decode;
-            }
-            // Seeking while paused only asks for a still picture.
-            if s.paused {
-                let take = clock.samples.len().min(((until - clock.ms) * 96) as usize);
-                clock.samples.drain(..take);
-                clock.ms = until;
-                break;
-            }
-            let gain = if s.mute { 0. } else { s.volume as f32 / 100. };
-            drop(s);
-            if out.is_none() {
-                out = Some(Speakers::open(&ports).map_err(|_| ())?);
-            }
-            let mut chunk = [0.; 960];
-            for v in &mut chunk {
-                *v = gain * clock.samples.pop_front().unwrap_or_default().clamp(-1., 1.);
-            }
-            out.as_mut().unwrap().write(&chunk).map_err(|_| ())?;
-            clock.step();
-        }
-        if let Sample::Video(_, aspect) = sample {
-            let mut s = shared.state.lock().unwrap();
-            std::mem::swap(&mut pic, &mut s.picture);
-            s.aspect = aspect;
-            s.ms = clock.ms;
-            shown = true;
-            preview = false;
-            if !std::mem::replace(&mut s.fresh, true) {
-                drop(s);
-                tx(Ev::Film);
-            }
-        } else if matches!(sample, Sample::End) {
-            return Ok(());
-        }
     }
 }
 
@@ -197,7 +112,7 @@ impl App {
             }
             let mut s = p.shared.state.lock().unwrap();
             s.paused = !s.paused;
-            p.shared.wake.notify_one();
+            p.shared.wake.notify_all();
             self.dirty = self.dirty.union(&p.area);
             return;
         }
@@ -341,7 +256,7 @@ impl App {
                 self.cfg.save();
             }
         }
-        p.shared.wake.notify_one();
+        p.shared.wake.notify_all();
         self.dirty = self.dirty.union(&p.area);
     }
 

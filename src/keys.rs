@@ -382,7 +382,11 @@ impl App {
             Cmd::Mute => self.act(Act::Mute),
             Cmd::Deafen => self.act(Act::Deafen),
             Cmd::Find => self.act(Act::Switcher),
-            Cmd::Inbox => self.act(Act::Inbox(crate::inbox::Do::Open)),
+            Cmd::Inbox => {
+                // Where its button is, if there is only one.
+                let left = self.cfg.inbox_buttons == [true, false];
+                self.act(Act::Inbox(if left { crate::inbox::Do::OpenLeft } else { crate::inbox::Do::Open }))
+            }
             Cmd::Search => self.act(Act::Search),
             Cmd::People => self.act(Act::People),
             Cmd::Mods => self.act(Act::Mod(crate::modview::Do::Key)),

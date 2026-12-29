@@ -72,6 +72,7 @@ colors!(
     link,
     mention,
     mention_bg,
+    highlight,
     code_bg,
     code_text,
     code_keyword,
@@ -226,6 +227,13 @@ fn newer(full: &mut toml::Table) {
         if let Some(v) = c.get("on_accent").cloned() {
             c.entry("on_danger").or_insert(v);
         }
+        if !c.contains_key("highlight") {
+            // The line of a mention, unless its words have nearly that colour already.
+            let hue = |k: &str| c.get(k).and_then(|v| v.as_str()).and_then(parse_hex).map(tint::hue);
+            let near = hue("mention").flatten().is_some_and(|h| (h - 48.0).abs() < 25.0);
+            let own = if near { c.get("accent").cloned() } else { None };
+            c.insert("highlight".into(), own.unwrap_or("#eac532".into()));
+        }
         c.entry("online").or_insert("#4aa86a".into());
         c.entry("idle").or_insert("#d9983a".into());
         c.entry("avatar_text").or_insert("#ffffff".into());
@@ -263,6 +271,7 @@ impl Theme {
             (&mut c.link, raw.link),
             (&mut c.mention, raw.mention),
             (&mut c.mention_bg, raw.mention_bg),
+            (&mut c.highlight, raw.highlight),
             (&mut c.danger, raw.danger),
             (&mut c.on_danger, raw.on_danger),
             (&mut c.online, raw.online),

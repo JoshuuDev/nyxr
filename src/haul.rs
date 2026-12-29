@@ -19,7 +19,7 @@ pub enum Load {
     Channel(Id),
     Role(Id),
     Server(What),
-    /// The edge of the channel list (0) or of the member list (1).
+    /// The edge of the channel list (0), of the member list (1) or of the mod view (2).
     Edge(usize),
 }
 
@@ -83,12 +83,8 @@ impl App {
         if !self.area_side.empty() && near(self.area_side.right()) {
             return Some(0);
         }
-        (self.search.is_none()
-            && !self.mod_open()
-            && !self.area_right.empty()
-            && y >= self.area_right.y
-            && near(self.area_right.x))
-        .then_some(1)
+        (self.search.is_none() && !self.area_right.empty() && y >= self.area_right.y && near(self.area_right.x))
+            .then_some(if self.mod_open() { 2 } else { 1 })
     }
 
     /// How the pointer looks where it can take hold of something.
@@ -108,8 +104,12 @@ impl App {
             // A busy test machine may take longer between two presses.
             let twice = Duration::from_millis(if self.headless { 4000 } else { 400 });
             if self.haul.edge.take().is_some_and(|t| t.elapsed() < twice) {
-                self.cfg.lists[e] = self.metrics().lists[e];
-                self.cfg.resized[e] = false;
+                if e == 2 {
+                    self.cfg.mod_width = crate::modview::WIDE;
+                } else {
+                    self.cfg.lists[e] = self.metrics().lists[e];
+                    self.cfg.resized[e] = false;
+                }
                 self.cfg.save();
                 self.all();
                 return true;
@@ -154,7 +154,21 @@ impl App {
         let (load, seen) = (h.load, h.seen);
         if let Load::Edge(e) = load {
             let w = if e == 0 { x - self.area_rail.right() } else { self.size.0 - x };
-            let w = ((w as f32 / scale) as i32).clamp(WIDTHS.0, WIDTHS.1);
+            let w = (w as f32 / scale) as i32;
+            if e == 2 {
+                // As far as the chat has room to give.
+                let left = self.size.0 - self.area_rail.right() - self.area_side.w;
+                let most = (left as f32 / scale) as i32 - 340;
+                let (low, high) = crate::modview::WIDTHS;
+                let w = w.clamp(low, high.min(most).max(low));
+                if self.cfg.mod_width != w {
+                    self.cfg.mod_width = w;
+                    self.lay.forget_found();
+                    self.all();
+                }
+                return true;
+            }
+            let w = w.clamp(WIDTHS.0, WIDTHS.1);
             if self.cfg.lists[e] != w {
                 self.cfg.lists[e] = w;
                 self.cfg.resized[e] = true;

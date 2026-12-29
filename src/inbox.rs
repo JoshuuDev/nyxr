@@ -1,35 +1,75 @@
 //! The inbox: what mentioned you lately, and the channels with something new.
 
-use crate::admin::{Line, Listing};
 use crate::app::*;
-use crate::canvas::{Canvas, Rect};
 use crate::model::*;
 use crate::net::Ev;
-use crate::text::{self, Run, TextBlock};
-use crate::view::Face;
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const PAGE: usize = 25;
 // The kinds of mention left out, as bits of `Config::inbox_off`.
 const EVERYONE: u8 = 1;
 const ROLES: u8 = 2;
 const SERVERS: u8 = 4;
+pub const FILTERS: [(&str, u8); 3] = [("@everyone", EVERYONE), ("Roles", ROLES), ("All servers", SERVERS)];
+
+/// The tabs, as the settings name them.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Tab {
+    Unread,
+    Bookmarks,
+    #[default]
+    Mentions,
+}
+
+impl Tab {
+    const ALL: [(Tab, &str); 3] = [(Tab::Unread, "unread"), (Tab::Bookmarks, "bookmarks"), (Tab::Mentions, "mentions")];
+
+    pub fn named(s: &str) -> Tab {
+        Self::ALL.iter().find(|t| t.1 == s).map(|t| t.0).unwrap_or_default()
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|t| t.0 == self).map_or("", |t| t.1)
+    }
+}
+
+/// How many channels with something new are listed at first, and with each "Show more".
+const CHANNELS: usize = 10;
+/// How many of their messages are shown.
+pub const PREVIEW: usize = 5;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Do {
-    /// Opens the inbox, or closes it.
+    /// Opens it at the right, or closes it.
     Open,
+    /// The same at the left, beside the button there.
+    OpenLeft,
     /// Shows the mentions, or the unread channels.
     Tab(bool),
     Filter(u8),
     More,
+    /// Hides or shows the messages of an unread channel.
+    Fold(Id),
     Remove(Id),
     ReadMentions,
     /// Goes to a channel, and to one message of it if not 0.
     Visit(Id, Id),
     AskReadAll,
     ReadAll,
+}
+impl Do {
+    /// What the keyboard finds a button by when the list moves.
+    pub fn mark(&self) -> Option<Id> {
+        match self {
+            Do::Visit(chan, 0) => Some(*chan),
+            Do::Visit(_, msg) => Some(*msg),
+            Do::Remove(i) => Some(i ^ 1),
+            Do::Fold(i) => Some(i ^ 2),
+            _ => None,
+        }
+    }
 }
 
 /// Held only while the inbox is open.
@@ -38,14 +78,49 @@ pub struct Inbox {
     pub mentions: bool,
     pub bookmarks: Option<Box<crate::bookmarks::Bookmarks>>,
     pub scroll: f32,
-    hits: Vec<Message>,
+    /// Which side of the window it is at.
+    pub left: bool,
+    /// What came last in the unread channels, and which of them are only a name.
+    pub previews: HashMap<Id, Vec<Message>>,
+    pub shut: HashSet<Id>,
+    asked: HashSet<Id>,
+    /// Whether some of them couldn't be loaded.
+    pub lost: bool,
+    pub length: usize,
+    pub hits: Vec<Message>,
     /// The question whose answer is awaited.
     want: Option<String>,
-    more: bool,
-    error: Option<String>,
-    texts: HashMap<Id, TextBlock>,
-    /// The width and letter size the texts were made for.
-    made: (i32, u32),
+    pub more: bool,
+    pub error: Option<String>,
+}
+
+impl Inbox {
+    pub fn waits(&self) -> bool {
+        self.want.is_some()
+    }
+
+    /// Every message in it that is on show.
+    pub fn messages(&self) -> impl Iterator<Item = &Message> {
+        let saved = self.bookmarks.iter().flat_map(|b| &b.items).flat_map(|i| &i.copy);
+        self.hits.iter().chain(self.previews.values().flatten()).chain(saved)
+    }
+
+    pub fn messages_mut(&mut self) -> impl Iterator<Item = &mut Message> {
+        self.hits.iter_mut().chain(self.previews.values_mut().flatten())
+    }
+}
+
+/// What Fluxer answers when asked for the messages of several channels.
+#[derive(Deserialize)]
+pub struct Bulk {
+    channels: Vec<Several>,
+}
+
+#[derive(Deserialize)]
+struct Several {
+    #[serde(deserialize_with = "id")]
+    channel_id: Id,
+    messages: Vec<Message>,
 }
 
 impl Data {
@@ -57,6 +132,10 @@ impl Data {
             .collect();
         v.sort_unstable_by(|a, b| b.cmp(a));
         v.into_iter().map(|c| c.1).collect()
+    }
+
+    pub fn any_unread(&self) -> bool {
+        self.channels.values().any(|c| c.has_text() && self.in_inbox(c))
     }
 
     /// Mentions pass through a mute, but never through a disabled badge.
@@ -112,23 +191,42 @@ impl App {
         }
     }
 
+    /// Remembers the tab for the next time.
+    pub fn inbox_tab(&mut self, tab: Tab) {
+        if self.cfg.inbox_tab != tab {
+            self.cfg.inbox_tab = tab;
+            self.cfg.save();
+        }
+    }
+
     pub fn inbox_act(&mut self, d: Do) {
         match d {
-            Do::Open => {
-                if matches!(self.popup, Some(Popup::Inbox(_))) {
+            Do::Open | Do::OpenLeft => {
+                let left = matches!(d, Do::OpenLeft);
+                if matches!(&self.popup, Some(Popup::Inbox(i)) if i.left == left) {
                     self.popup = None;
-                } else {
-                    self.under = None;
-                    self.popup = Some(Popup::Inbox(Inbox { mentions: true, ..Default::default() }));
-                    self.fetch_mentions(false);
+                    return self.all();
                 }
+                self.under = None;
+                let tab = self.cfg.inbox_tab;
+                let mentions = tab == Tab::Mentions;
+                self.popup = Some(Popup::Inbox(Inbox { mentions, left, length: CHANNELS, ..Default::default() }));
+                match tab {
+                    Tab::Mentions => self.fetch_mentions(false),
+                    Tab::Unread => self.fetch_previews(),
+                    Tab::Bookmarks => self.bookmark_act(crate::bookmarks::Action::Open),
+                }
+                self.all();
             }
             Do::Tab(mentions) => {
                 let Some(i) = self.inbox() else { return };
                 if i.bookmarks.take().is_some() || i.mentions != mentions {
                     (i.mentions, i.scroll) = (mentions, 0.0);
+                    self.inbox_tab(if mentions { Tab::Mentions } else { Tab::Unread });
                     if mentions {
                         self.fetch_mentions(false);
+                    } else {
+                        self.fetch_previews();
                     }
                 }
             }
@@ -137,7 +235,23 @@ impl App {
                 self.cfg.save();
                 self.fetch_mentions(false);
             }
-            Do::More => self.fetch_mentions(true),
+            Do::More => {
+                let Some(i) = self.inbox() else { return };
+                if i.mentions {
+                    return self.fetch_mentions(true);
+                }
+                if !i.lost {
+                    i.length += CHANNELS;
+                }
+                self.fetch_previews();
+            }
+            Do::Fold(id) => {
+                let Some(i) = self.inbox() else { return };
+                if !i.shut.remove(&id) {
+                    i.shut.insert(id);
+                }
+                self.all();
+            }
             Do::Remove(id) => {
                 self.unmention(id);
                 self.net.fire("DELETE", format!("/users/@me/mentions/{id}"), None);
@@ -187,7 +301,6 @@ impl App {
             Some(m) => path += &format!("&before={}", m.id),
             None => {
                 i.hits.clear();
-                i.texts.clear();
                 (i.scroll, i.more) = (0.0, false);
             }
         }
@@ -221,6 +334,83 @@ impl App {
             i.hits.extend(hits);
         }
         self.all();
+    }
+
+    /// Asks for the first unread messages of the channels that are listed. Reads nothing.
+    fn fetch_previews(&mut self) {
+        let all = self.d.inbox_unread();
+        let Some(i) = self.inbox() else { return };
+        let mut wanted: Vec<Id> = all.into_iter().take(i.length).filter(|id| !i.asked.contains(id)).collect();
+        i.asked.extend(&wanted);
+        i.lost = false;
+        wanted.retain(|id| self.d.gate(*id).is_none());
+        for part in wanted.chunks(CHANNELS) {
+            let asks: Vec<Value> = (part.iter())
+                .map(|id| {
+                    let mut v = json!({"channel_id": id.to_string(), "limit": PREVIEW + 1});
+                    let read = self.d.read_to(*id);
+                    if read != 0 && read != Id::MAX {
+                        v["after"] = json!(read.to_string());
+                    }
+                    v
+                })
+                .collect();
+            let part = part.to_vec();
+            self.net.side(move |h| {
+                let answer = h.call("POST", "/channels/messages/bulk", Some(json!({"requests": asks})));
+                Some(Ev::Previews(answer.ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or(part)))
+            });
+        }
+    }
+
+    /// The messages came, or nothing for these channels.
+    pub fn previews_came(&mut self, res: Result<Bulk, Vec<Id>>) {
+        let b = match res {
+            Ok(b) => b,
+            Err(ids) => {
+                if let Some(i) = self.inbox() {
+                    i.asked.retain(|id| !ids.contains(id));
+                    i.lost = true;
+                }
+                return self.all();
+            }
+        };
+        for mut c in b.channels {
+            c.messages.sort_unstable_by_key(|m| m.id);
+            for m in &mut c.messages {
+                m.channel_id = c.channel_id;
+                self.meet_mention(m);
+            }
+            if let Some(i) = self.inbox() {
+                i.previews.insert(c.channel_id, c.messages);
+            }
+        }
+        self.all();
+    }
+
+    /// Something was written while the unread channels are listed.
+    pub fn unread_came(&mut self, m: &Message) {
+        if self.d.gate(m.channel_id).is_some() || self.inbox().is_none_or(|i| i.mentions) {
+            return;
+        }
+        let mut m = m.clone();
+        self.meet_mention(&mut m);
+        let (read, new) = (self.d.read_to(m.channel_id), self.d.unread(m.channel_id));
+        if let Some(i) = self.inbox() {
+            // A channel that was read before begins with this one. Others are asked for
+            // once they are listed.
+            if !i.asked.contains(&m.channel_id) {
+                if new {
+                    return;
+                }
+                i.asked.insert(m.channel_id);
+            }
+            let v = i.previews.entry(m.channel_id).or_default();
+            v.retain(|x| x.id > read);
+            if v.len() <= PREVIEW && v.iter().all(|x| x.id != m.id) {
+                v.push(m);
+            }
+        }
     }
 
     fn meet_mention(&mut self, m: &mut Message) {
@@ -259,11 +449,19 @@ impl App {
         }
     }
 
-    /// Takes one mention off the list: removed here or elsewhere, or deleted.
+    /// Takes one mention off the list, here or elsewhere. Its channel may still be unread.
     pub fn unmention(&mut self, id: Id) {
         if let Some(i) = self.inbox() {
             i.hits.retain(|m| m.id != id);
-            i.texts.remove(&id);
+            self.all();
+        }
+    }
+
+    /// Messages were deleted.
+    pub fn inbox_deleted(&mut self, ids: &[Id]) {
+        if let Some(i) = self.inbox() {
+            i.hits.retain(|m| !ids.contains(&m.id));
+            i.previews.values_mut().for_each(|v| v.retain(|m| !ids.contains(&m.id)));
             self.all();
         }
     }
@@ -271,7 +469,6 @@ impl App {
     fn read_mentions(&mut self) {
         let Some(i) = self.inbox() else { return };
         let hits = std::mem::take(&mut i.hits);
-        i.texts.clear();
         let more = i.more;
         let mut last: HashMap<Id, Id> = HashMap::new();
         for m in &hits {
@@ -302,196 +499,6 @@ impl App {
         }
         self.d.reads.extend(all.into_iter().map(|(c, m)| (c, (m, 0))));
         self.all();
-    }
-
-    fn unread_lines(&self) -> Listing {
-        let rows: Vec<Line> = self
-            .d
-            .inbox_unread()
-            .into_iter()
-            .filter_map(|id| self.d.channels.get(&id))
-            .map(|c| {
-                let mut sub: Vec<String> = self.d.guild(c.guild_id).map(|g| g.name.clone()).into_iter().collect();
-                match self.d.mentions(c.id) {
-                    0 => {}
-                    1 => sub.push("1 mention".into()),
-                    n => sub.push(format!("{n} mentions")),
-                }
-                Line {
-                    text: format!("{}{}", c.mark(), self.d.chan_name(c.id)),
-                    sub: sub.join(", "),
-                    main: Some(Act::Inbox(Do::Visit(c.id, 0))),
-                    acts: vec![("Mark read", Act::MarkRead(c.id))],
-                    ..Default::default()
-                }
-            })
-            .collect();
-        let (note, top) = if rows.is_empty() {
-            ("Nothing new to read.".into(), vec![])
-        } else {
-            (String::new(), vec![("Mark all read", Act::Inbox(Do::AskReadAll))])
-        };
-        (note, top, rows)
-    }
-
-    pub fn inbox_view(&mut self, cv: &mut Canvas, i: &mut Inbox) {
-        let saved = i.bookmarks.is_some();
-        let tabs = vec![
-            ("Mentions", Act::Inbox(Do::Tab(true)), !saved && i.mentions),
-            ("Unread", Act::Inbox(Do::Tab(false)), !saved && !i.mentions),
-            ("Bookmarks", Act::Bookmark(crate::bookmarks::Action::Open), saved),
-        ];
-        let area = self.shell(cv, "Inbox", tabs);
-        if let Some(b) = &mut i.bookmarks {
-            self.bookmark_view(cv, area, b, &mut i.scroll);
-        } else if i.mentions {
-            self.mentions_view(cv, area, i);
-        } else {
-            let list = self.unread_lines();
-            i.scroll = self.rows_view(cv, area, list, i.scroll);
-        }
-    }
-
-    fn mentions_view(&mut self, cv: &mut Canvas, area: Rect, i: &mut Inbox) {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let (pad, gap) = (self.px(12.0), self.px(8.0));
-        let rad = self.px(t.shape.radius as f32);
-        let (bh, sw) = (self.px(30.0), self.px(16.0));
-        // What to count as a mention.
-        // The light reaches out to the left, so that the boxes stay in line.
-        let (mut x, mut y) = (area.x - gap, area.y);
-        let filters = [("@everyone", EVERYONE), ("Roles", ROLES), ("All servers", SERVERS)];
-        let filters = filters.map(|(label, bit)| (label, bit, sw + self.tw(label, Face::Ui) + 3 * gap));
-        let compact = filters.iter().map(|f| f.2).sum::<i32>() + gap > area.w;
-        if compact {
-            let mut menu = Vec::new();
-            for (label, bit, _) in filters {
-                let mark = if self.cfg.inbox_off & bit == 0 { "[x]" } else { "[ ]" };
-                menu.push((format!("{mark} {label}"), Act::Inbox(Do::Filter(bit))));
-            }
-            if !i.hits.is_empty() {
-                menu.push(crate::admin::gap());
-                menu.push(("Mark all read".into(), Act::Inbox(Do::ReadMentions)));
-            }
-            let w = (self.tw("Options", Face::Ui) + 2 * gap).min(area.w);
-            self.button(cv, Rect::new(x, y, w, bh), "Options", Act::More(menu), false);
-        }
-        for (label, bit, w) in filters.into_iter().filter(|_| !compact) {
-            let r = Rect::new(x, y, w, bh);
-            if self.hot(&r) {
-                cv.rrect(r, rad, c.hover);
-            }
-            let b = Rect::new(x + gap, y + (bh - sw) / 2, sw, sw);
-            cv.boxed(b, rad.min(self.px(4.0)), self.px(1.0), c.accent, c.bg);
-            if self.cfg.inbox_off & bit == 0 {
-                cv.rrect(b.inset(self.px(4.0)), 0, c.accent);
-            }
-            self.txt(cv, label, b.right() + gap, y + bh / 2, w, Face::Ui, c.text);
-            self.on(r, Act::Inbox(Do::Filter(bit)));
-            x += w + gap;
-        }
-        if !compact && !i.hits.is_empty() {
-            let w = self.tw("Mark all read", Face::Ui) + self.px(24.0);
-            // Narrow windows give it a line of its own.
-            if area.right() - w < x {
-                y += bh + gap / 2;
-            }
-            let r = Rect::new(area.right() - w, y, w, bh);
-            self.button(cv, r, "Mark all read", Act::Inbox(Do::ReadMentions), false);
-        }
-        y += bh + gap;
-        let view = Rect::new(area.x, y, area.w, area.bottom() - y);
-        if i.hits.is_empty() {
-            let (s, col) = match &i.error {
-                Some(e) => (e.clone(), c.danger),
-                None if i.want.is_some() => ("Loading".into(), c.muted),
-                None => ("Mentions of you show up here for 7 days.".into(), c.muted),
-            };
-            self.txt(cv, &s, view.x, view.y + self.px(16.0), view.w, Face::Ui, col);
-            return;
-        }
-        let w = view.w;
-        let size = t.fonts.size * self.scale * self.cfg.size(Sz::Text);
-        if i.made != (w, size.to_bits()) {
-            i.texts.clear();
-            i.made = (w, size.to_bits());
-        }
-        for m in &i.hits {
-            if i.texts.contains_key(&m.id) {
-                continue;
-            }
-            let guild = m.guild_id;
-            let mut body = text::plain(&self.cfg.display, &self.veil(m.displayed()), &|s| self.d.mention(s, guild).0);
-            if body.is_empty() {
-                body = m.attachments.first().map_or("Preview".into(), |a| a.filename.clone());
-            }
-            let body: String = body.chars().take(300).collect();
-            let runs = [Run { text: body, st: 0, span: None }];
-            let b = self.rich(&runs, t.fonts.size, c.text, w - 2 * pad, guild, false);
-            i.texts.insert(m.id, b);
-        }
-        let head = self.px(26.0);
-        let most = (size * 1.45).round() as i32 * 3;
-        let hs: Vec<i32> = i.hits.iter().map(|m| head + i.texts[&m.id].h.min(most) + 2 * gap).collect();
-        let foot = if i.more || i.error.is_some() { self.px(42.0) } else { 0 };
-        let all = hs.iter().sum::<i32>() + gap * hs.len() as i32 + foot;
-        i.scroll = i.scroll.min((all - view.h).max(0) as f32);
-        let mut y = view.y - i.scroll as i32;
-        let old = cv.push_clip(view);
-        for (m, h) in i.hits.iter().zip(hs) {
-            let r = Rect::new(view.x, y, w, h);
-            y += h + gap;
-            let seen = r.intersect(&view);
-            if seen.empty() {
-                continue;
-            }
-            let edge = if self.hot(&seen) { c.accent } else { c.border };
-            cv.boxed(r, rad, self.px(1.0), edge, c.raised);
-            self.on(seen, Act::Inbox(Do::Visit(m.channel_id, m.id)));
-            let cy = r.y + gap + self.px(8.0);
-            let s = self.px(20.0);
-            let av = Rect::new(r.x + pad, cy - s / 2, s, s);
-            self.avatar(cv, av, &m.author.clone(), m.guild_id);
-            let guild = self.d.guild(m.guild_id);
-            let col = guild.and_then(|g| g.color_of(m.author.id)).map_or(c.bright, |col| t.readable(col));
-            let server = guild.map(|g| g.name.clone());
-            let name =
-                if m.webhook_id == 0 { self.d.user_name(m.author.id, m.guild_id) } else { m.author.display().into() };
-            let chan = self.d.channels.get(&m.channel_id);
-            let place = match (server, chan) {
-                (Some(g), Some(ch)) => format!("{}{}, {g}", ch.mark(), self.d.chan_name(ch.id)),
-                (_, Some(ch)) if ch.kind == 3 => self.d.chan_name(ch.id),
-                (_, Some(_)) => "direct message".into(),
-                (_, None) => "a thread".into(),
-            };
-            let x = av.right() + gap;
-            let nw = self.txt(cv, &name, x, cy, w / 3, Face::Name, col);
-            let k = self.px(24.0);
-            let cross = Rect::new(r.right() - k - gap / 2, r.y + gap / 2, k, k);
-            let px = x + nw + gap;
-            let note = format!("{place}  {}", self.cfg.display.when(unix_secs(m.id)));
-            self.txt(cv, &note, px, cy, (cross.x - px - gap).max(0), Face::Small, c.muted);
-            let body = Rect::new(r.x + pad, r.y + head + gap, w - 2 * pad, h - head - 2 * gap);
-            let inner = cv.push_clip(body);
-            if let Some(b) = i.texts.get(&m.id) {
-                self.fonts.draw(cv, &b.buf, body.x, body.y, c.text, &|_| true);
-            }
-            cv.clip = inner;
-            self.cross(cv, cross, Act::Inbox(Do::Remove(m.id)));
-            if let Some(h) = self.hits.last_mut() {
-                h.r = h.r.intersect(&view);
-            }
-        }
-        let more = Rect::new(view.x, y, w, self.px(34.0));
-        if let Some(e) = &i.error {
-            self.txt(cv, e, more.x, more.y + more.h / 2, more.w, Face::Small, c.danger);
-        } else if i.more && i.want.is_some() {
-            self.centre(cv, "Loading", more, Face::Ui, c.muted);
-        } else if i.more {
-            self.button(cv, more, "Show more", Act::Inbox(Do::More), false);
-        }
-        cv.clip = old;
     }
 }
 

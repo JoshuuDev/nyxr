@@ -41,6 +41,24 @@ pub fn saturate(c: Color, percent: i32) -> Color {
     (c & 0xff00_0000) | (rgb & 0x00ff_ffff)
 }
 
+/// Where it is on the wheel, from 0 to 360. None for greys.
+pub fn hue(c: Color) -> Option<f32> {
+    let [r, g, b] = [16, 8, 0].map(|s| (c >> s & 255) as f32);
+    let (top, low) = (r.max(g).max(b), r.min(g).min(b));
+    let d = top - low;
+    if d < 12.0 {
+        return None;
+    }
+    let h = if top == r {
+        (g - b) / d
+    } else if top == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    Some((h * 60.0).rem_euclid(360.0))
+}
+
 /// From 1, the same, to 21, black on white. As in WCAG.
 pub fn contrast(a: Color, b: Color) -> f32 {
     let (a, b) = (light(a), light(b));
@@ -176,6 +194,8 @@ pub fn derive(bg: Color, text: Color, accent: Color) -> Colors {
         link: readable(accent, &on, BODY),
         mention: readable(hint, &on, BODY),
         mention_bg,
+        // Another colour than the words of the mention.
+        highlight: if hint == 0xffd9_a441 { accent } else { 0xffd9_a441 },
         code_bg: raised,
         code_text: text,
         code_keyword: readable(accent, &code, BODY),

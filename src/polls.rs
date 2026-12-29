@@ -1350,7 +1350,7 @@ impl App {
             let name = self.d.user_name(id, guild);
             let nx = row.x + s + self.px(14.0);
             self.txt(cv, &name, nx, row.y + rh / 2, row.right() - nx, Face::Ui, c.text);
-            self.hits.push(crate::app::Hit { r: row, act: Act::Profile(id), alt: Some(Act::PersonMenu(id)) });
+            self.hits.push(crate::app::Hit { r: row, act: Act::Profile(id), alt: Some(Act::PersonMenu(id, guild)) });
         }
         let last = Rect::new(view.x, ry, view.w, rh);
         if v.busy {
@@ -1736,6 +1736,7 @@ impl App {
                 b.set_metrics(Metrics::new(size, lh as f32));
                 b.set_size(Some((bw - 2 * inset - cw).max(40) as f32), None);
             });
+            crate::text::color_emoji(ed);
             ed.shape_as_needed(&mut self.fonts.fs, false);
             let lines = ed.with_buffer(|b| b.layout_runs().count().max(1) as i32);
             let bh = (lines * lh + 2 * inset).max(side);

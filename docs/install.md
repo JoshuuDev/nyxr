@@ -8,11 +8,11 @@ recovery, CAPTCHA and two-step sign-in happen on the server's own website.
 ## Using another Fluxer server
 
 Choose **Change server** before signing in, or **Settings → Account → Switch
-server** while connected. This leaves any call and saves your draft texts.
-Enter an address like `chat.example.org` or `chat.example.org:8443`, then choose
-**Continue**. Check the address above **Sign in**. To return to the public
-service, choose **Use fluxer.com**. To return to another server, enter its
-address again. nyxr reconnects with its saved session.
+server** while connected. nyxr asks first if that would end a call or lose
+something that isn't sent. Enter an address like `chat.example.org` or
+`chat.example.org:8443`, then choose **Continue**. Check the address above
+**Sign in**. To return to the public service, choose **Use fluxer.com**. Where
+you are signed in already, nyxr goes on with that account.
 
 nyxr expects HTTPS and a trusted certificate. It checks `/.well-known/fluxer`
 or `/api/.well-known/fluxer` without following redirects. For self-hosting,
@@ -22,19 +22,22 @@ gift addresses are supported. HTTP is available only for localhost, loopback
 and private IP addresses. Anyone on the network could read your session.
 Choose **Use insecure HTTP** only on a network you trust.
 
-Each server has its own private session file. For fluxer.com this is still
-`~/.config/nyxr/session`. nyxr replaces the old token in one step with a file
-that also records the server address. If you previously set another
-server by hand, sign in again there. The old token didn't identify its server,
-so nyxr keeps it aside as `session.unbound` when you return to fluxer.com.
-Any old drafts and searches without a known server get the same suffix.
+## Several accounts
 
-Other servers keep their session, drafts and recent searches under
-`servers/<hash>` in the settings folder. Pictures use the same subfolder in the
-cache. Each server keeps its own tabs, last channels, folders, local mutes,
-volumes and moderation preferences in a private `places.toml` beside its drafts.
-nyxr copies these settings out of your old configuration before switching.
-**Sign out** ends and deletes the current session only.
+Right-click your name at the bottom left and choose **Switch account**, then **Add
+account**. The new one can be on the same server or on another. After that you change
+between accounts in the same place, without signing in again. Only the account in use is
+connected, so the others send no notifications.
+
+Every account has a folder of its own in `~/.config/nyxr/accounts`, readable only by you,
+with its session, drafts, recent searches, tabs, last channels, folders, local mutes,
+volumes and moderation preferences. A session is never sent to another server. **Sign
+out** deletes that folder and ends this session only. Pictures are cached for each server.
+
+The session, drafts and searches that a version without accounts left are taken over when
+you sign in, and those of fluxer.com also stay where an earlier version looks for them. If
+you once set another server by hand, that session didn't say which server it was from, so
+you have to sign in again. nyxr then keeps it aside as `session.unbound`.
 
 ## Linux
 

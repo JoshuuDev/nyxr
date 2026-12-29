@@ -20,6 +20,7 @@
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! field NAME (what the one-line field says and what is selected in it),
+//! account NAME (whose folder is in use, and all accounts),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
@@ -96,6 +97,7 @@ pub fn run(path: &str) {
                 a.pointer(x, y);
             }
             "hint" => println!("log hint {arg}: {}", a.hint_words()),
+            "peek" => println!("log peek {arg}: {}", a.peek_words()),
             "field" => println!("log field {arg}: {}", a.line_words()),
             "keys" => println!("log keys {arg}: {}", a.mod_keys_words()),
             "click" | "right" => {
@@ -394,6 +396,13 @@ pub fn run(path: &str) {
                 let count = last.reactions.first().map_or(0, |r| r.count);
                 println!("log {arg}: {offline}, pending {pending}, last {:?}, reactions {count}", last.content);
             }
+            "account" => {
+                let home = a.cfg.accounts.home();
+                let own =
+                    home.strip_prefix(a.cfg.accounts.root()).unwrap_or(&home).display().to_string().replace('\\', "/");
+                let names: Vec<String> = (0..a.cfg.accounts.list.len()).map(|i| a.cfg.accounts.label(i)).collect();
+                println!("log account {arg}: {own}, {} of {names:?}", a.d.me.username);
+            }
             "log" => {
                 let l = a.log();
                 println!(
@@ -427,8 +436,8 @@ pub fn run(path: &str) {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
                 println!(
                     "log session {arg}: {}, pictures {}, {}",
-                    there(a.net.http.session_path()),
-                    there(crate::instance::pictures(&a.net.http.origin)),
+                    if a.cfg.accounts.token(&a.cfg.instance).is_some() { "there" } else { "gone" },
+                    there(crate::instance::pictures(&a.cfg.instance)),
                     if a.quit { "ends" } else { "goes on" }
                 );
             }
@@ -487,6 +496,10 @@ pub fn run(path: &str) {
                     format!("{:?} {}x{}", w.screen.state(), p.w, p.h)
                 });
                 println!("log watching {arg}: {}", what.unwrap_or("nothing".into()));
+            }
+            "standing" => {
+                let said = a.sheet().map(|s| a.standing(s).words());
+                println!("log standing {arg}: {}", said.unwrap_or("no profile"));
             }
             "tally" => println!("log tally {arg}: {}", a.poll_tally()),
             "slow" => println!("log slow {arg}: {:?}", a.slow_words(a.chan)),
@@ -569,6 +582,7 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
     if let Ok(e) = event {
         a.on_ev(e);
     }
+    a.change_over();
     a.tick();
     paint(a, buf);
     start.elapsed()

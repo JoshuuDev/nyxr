@@ -192,11 +192,19 @@ impl App {
             }) {
                 let Some(Target::Chan { guild, chan, .. }) = parse(&url, &self.d.hosts) else { continue };
                 let unknown = !self.d.channels.contains_key(&chan) && self.d.guild(guild).is_some_and(|g| g.threads);
-                if unknown && self.linked.len() < 100 && self.linked.insert(chan) {
-                    self.net.job(move |h| {
+                if !unknown {
+                    continue;
+                }
+                match self.shelf.link(chan) {
+                    Ok(c) => {
+                        self.put_channel(*c);
+                        self.lay.clear();
+                    }
+                    Err(false) => {}
+                    Err(true) => self.net.job(move |h| {
                         let c = h.get::<Channel>(&format!("/channels/{chan}")).ok()?;
                         c.is_thread().then(|| Ev::Linked(Box::new(c)))
-                    });
+                    }),
                 }
             }
         }

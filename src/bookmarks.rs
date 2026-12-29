@@ -1,12 +1,8 @@
 //! Saved messages have their own snapshots and cursor, separate from saved media.
 
-use crate::app::{Act, App, Popup, Sz};
-use crate::canvas::{Canvas, Rect};
-use crate::inbox::Do;
+use crate::app::{Act, App, Popup};
 use crate::model::*;
 use crate::net::{enc, Ev};
-use crate::text::{self, Run, TextBlock};
-use crate::view::Face;
 use serde::Deserialize;
 use serde_json::json;
 use std::time::Instant;
@@ -24,17 +20,40 @@ pub enum Action {
 #[derive(Deserialize)]
 pub struct Item {
     #[serde(deserialize_with = "id")]
-    id: Id,
+    pub id: Id,
     kind: String,
-    name: Option<String>,
-    source: Source,
+    pub name: Option<String>,
+    pub source: Source,
     origin: Option<Origin>,
-    available: bool,
+    pub available: bool,
     #[serde(default, deserialize_with = "nul")]
-    content_hidden: bool,
+    pub content_hidden: bool,
     message: Option<SnapshotText>,
+    /// The saved copy as a message to show, or nothing where there is none.
     #[serde(skip)]
-    layout: Option<TextBlock>,
+    pub copy: Vec<Message>,
+}
+
+impl Item {
+    /// Makes the message out of the saved copy.
+    fn unpack(&mut self) {
+        let Some(m) = self.message.take().filter(|_| !self.content_hidden) else { return };
+        let content = if m.content.is_empty() { m.poll_question.unwrap_or_default() } else { m.content };
+        self.copy = vec![Message {
+            id: self.source.message_id,
+            channel_id: self.source.channel_id,
+            author: m.author,
+            content,
+            attachments: m.attachments,
+            saved: Some(true),
+            ..Default::default()
+        }];
+    }
+
+    /// Who a direct message was with.
+    pub fn partner(&self) -> Option<&User> {
+        self.origin.as_ref().filter(|o| o.kind == "dm").and_then(|o| o.recipients.first())
+    }
 }
 
 #[derive(Deserialize)]
@@ -45,11 +64,11 @@ struct Origin {
 }
 
 #[derive(Deserialize)]
-struct Source {
+pub struct Source {
     #[serde(deserialize_with = "id")]
-    channel_id: Id,
+    pub channel_id: Id,
     #[serde(deserialize_with = "id")]
-    message_id: Id,
+    pub message_id: Id,
 }
 
 #[derive(Deserialize, Default)]
@@ -70,13 +89,12 @@ pub struct Page {
 
 #[derive(Default)]
 pub struct Bookmarks {
-    items: Vec<Item>,
-    next: Option<String>,
-    loading: Option<Instant>,
+    pub items: Vec<Item>,
+    pub next: Option<String>,
+    pub loading: Option<Instant>,
     /// A page in flight can still have copies just removed elsewhere.
     removed: Vec<Id>,
-    failed: bool,
-    made: (i32, u32, u32),
+    pub failed: bool,
 }
 
 pub enum News {
@@ -165,7 +183,9 @@ impl App {
                 if matches!(a, Action::Open) {
                     i.scroll = 0.0;
                     i.bookmarks = Some(Box::default());
+                    self.inbox_tab(crate::inbox::Tab::Bookmarks);
                 }
+                let Some(i) = self.inbox() else { return };
                 let Some(b) = i.bookmarks.as_mut() else { return };
                 if b.loading.is_some() {
                     return;
@@ -242,11 +262,12 @@ impl App {
                 match res {
                     Ok(page) => {
                         b.next = page.next_cursor;
-                        for item in page.items {
+                        for mut item in page.items {
                             if item.kind == "message"
                                 && !b.removed.contains(&item.id)
                                 && !b.items.iter().any(|i| i.id == item.id)
                             {
+                                item.unpack();
                                 b.items.push(item);
                             }
                         }
@@ -254,7 +275,8 @@ impl App {
                     Err(_) => b.failed = true,
                 }
             }
-            News::Added(item) => {
+            News::Added(mut item) => {
+                item.unpack();
                 self.saved_state(item.source.message_id, Some(true));
                 if let Some(b) = self.bookmarks() {
                     if let Some(old) = b.items.iter_mut().find(|i| i.id == item.id) {
@@ -300,112 +322,6 @@ impl App {
         if self.bookmarks().is_some() {
             self.bookmark_act(Action::Open);
         }
-    }
-
-    pub fn bookmark_view(&mut self, cv: &mut Canvas, area: Rect, b: &mut Bookmarks, scroll: &mut f32) {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let (pad, gap, head) = (self.px(12.0), self.px(8.0), self.px(30.0));
-        let size = t.fonts.size * self.scale * self.cfg.size(Sz::Text);
-        let made = (area.w, size.to_bits(), c.text);
-        let foot_h = self.px(34.0);
-        let mut height = if b.next.is_some() || b.failed || b.loading.is_some() { foot_h } else { 0 };
-        let w = area.w - 2 * pad;
-        for item in &mut b.items {
-            let guild = self.guild_of(item.source.channel_id);
-            let snapshot = item.message.as_ref().filter(|_| !item.content_hidden);
-            if item.layout.is_none() || b.made != made {
-                let body = match snapshot {
-                    None if item.content_hidden => "Content hidden".into(),
-                    None => "No saved copy".into(),
-                    Some(m) if self.d.blocked(m.author.id) => "Blocked message".into(),
-                    Some(m) if !m.content.is_empty() => {
-                        text::plain(&self.cfg.display, &self.veil(&m.content), &|s| self.d.mention(s, guild).0)
-                    }
-                    Some(m) => m
-                        .poll_question
-                        .clone()
-                        .or_else(|| m.attachments.first().map(|a| a.filename.clone()))
-                        .unwrap_or_else(|| "Preview".into()),
-                };
-                let runs = [Run { text: body, st: 0, span: None }];
-                item.layout = Some(self.rich(&runs, t.fonts.size, c.text, w, guild, false));
-            }
-            height += head + item.layout.as_ref().unwrap().h + 3 * gap;
-        }
-        b.made = made;
-        *scroll = scroll.min((height - area.h).max(0) as f32);
-        let mut y = area.y - *scroll as i32;
-        let old = cv.push_clip(area);
-        for item in &b.items {
-            let (chan, msg) = (item.source.channel_id, item.source.message_id);
-            let snapshot = item.message.as_ref().filter(|_| !item.content_hidden);
-            let body = item.layout.as_ref().unwrap();
-            let r = Rect::new(area.x, y, area.w, head + body.h + 2 * gap);
-            y = r.bottom() + gap;
-            let seen = r.intersect(&area);
-            if seen.empty() {
-                continue;
-            }
-            let mut edge = c.border;
-            let closed = item
-                .origin
-                .as_ref()
-                .filter(|o| o.kind == "dm" && !self.d.channels.contains_key(&chan))
-                .and_then(|o| o.recipients.first());
-            if item.available && !item.content_hidden {
-                let action = match closed {
-                    Some(user) => Act::Bookmark(Action::Reopen(user.id, chan, msg)),
-                    None => Act::Inbox(Do::Visit(chan, msg)),
-                };
-                self.on(seen, action);
-                if self.hot(&seen) {
-                    edge = c.accent;
-                }
-            }
-            cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), edge, c.raised);
-            let x = r.x + pad;
-            let cy = r.y + gap + head / 2;
-            let direct = closed.is_some() || self.d.channels.get(&chan).is_some_and(Channel::is_dm);
-            let nick = snapshot.filter(|_| direct).and_then(|m| self.d.friend_nick(m.author.id)).map(str::to_owned);
-            let name = item
-                .name
-                .as_deref()
-                .or(nick.as_deref())
-                .or_else(|| snapshot.map(|m| m.author.display()))
-                .unwrap_or("Bookmark");
-            let nw = self.txt(cv, name, x, cy, w / 3, Face::Name, c.bright);
-            let place = if !item.available {
-                "Original unavailable".into()
-            } else if let Some(user) = closed {
-                self.d.direct_name(user).into()
-            } else {
-                self.d.chan_name(chan)
-            };
-            let note = format!("{place}  {}", self.cfg.display.when(unix_secs(msg)));
-            let button = Rect::new(r.right() - pad - self.px(72.0), cy - head / 2, self.px(72.0), head);
-            self.txt(cv, &note, x + nw + gap, cy, (button.x - x - nw - gap).max(0), Face::Small, c.muted);
-            self.button(cv, button, "Remove", Act::Bookmark(Action::Remove(item.id)), false);
-            if let Some(h) = self.hits.last_mut() {
-                h.r = h.r.intersect(&area);
-            }
-            self.fonts.draw(cv, &body.buf, x, r.y + head + gap, c.text, &|_| true);
-        }
-        let foot = Rect::new(area.x, y, area.w, foot_h);
-        if b.loading.is_some() {
-            self.centre(cv, "Loading", foot, Face::Ui, c.muted);
-        } else if b.failed || b.next.is_some() {
-            let label = if b.failed { "Couldn't load bookmarks. Try again" } else { "Show more" };
-            if !foot.intersect(&area).empty() {
-                self.button(cv, foot, label, Act::Bookmark(Action::More), false);
-                if let Some(h) = self.hits.last_mut() {
-                    h.r = h.r.intersect(&area);
-                }
-            }
-        } else if b.items.is_empty() {
-            self.txt(cv, "Bookmark a message from its menu.", area.x, area.y + head / 2, area.w, Face::Ui, c.muted);
-        }
-        cv.clip = old;
     }
 }
 

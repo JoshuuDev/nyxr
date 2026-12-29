@@ -1,0 +1,49 @@
+size 1000 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type off
+key enter
+wait 900
+press Voice(
+wait 900
+type !devices
+key enter
+wait 900
+shot devices-closed.png
+check closed
+press Devices(*1001)
+wait 200
+press Devices(*1003)
+wait 200
+press Devices(*1000)
+wait 200
+shot devices-open.png
+check open
+talking 1000 1001
+wait 200
+check talking
+shot devices-talking.png
+theme dusk
+wait 300
+hover Devices(*1001)
+shot devices-dusk.png
+press-right Devices(*1001)
+wait 200
+shot devices-menu.png
+key esc
+press Devices(*1001)
+wait 200
+check one closed
+press CallGrid
+wait 300
+shot devices-grid.png
+check grid
+press CallGrid
+press Watch("c1003
+wait 400
+watching the one who shares
+press Leave
+wait 400
+shot devices-left.png
