@@ -493,9 +493,10 @@ mod tests {
 
     #[test]
     fn a_server_without_ranges_is_read_from_the_start() {
-        let body = film();
+        // Longer than what is loaded ahead, or a fast server has sent all of it before the jump.
+        let body = film().repeat(3);
         let (mut s, seen) = serve(body.clone(), false, false);
-        let far = 4 << 20;
+        let far = 12 << 20;
         assert!(part(&mut s, far, 5000) == body[far..][..5000]);
         assert_eq!(seen.lock().unwrap().len(), 1);
         assert!(part(&mut s, 1000, 5000) == body[1000..][..5000]);
