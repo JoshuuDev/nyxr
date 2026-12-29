@@ -402,6 +402,10 @@ pub enum Act {
     /// The same, next to those already on show.
     WatchToo(String),
     WatchAll,
+    /// Opens the list of who shares.
+    ChooseStreams,
+    /// Starts or stops watching one of them. The list stays open.
+    PickStream(String),
     /// All of them again, after one was enlarged.
     WatchGrid,
     Unwatch(String),
@@ -4098,7 +4102,7 @@ impl App {
         self.hint_drop();
         self.stop_wheel();
         self.menu_scroll = 0.0;
-        let closes = matches!(self.popup, Some(Popup::Menu { .. }));
+        let closes = matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_));
         if closes {
             self.popup = None;
         }
@@ -4146,6 +4150,8 @@ impl App {
             Act::Watch(conn) => self.watch(&conn),
             Act::WatchToo(conn) => self.watch_too(&conn),
             Act::WatchAll => self.watch_all(),
+            Act::ChooseStreams => self.choose_streams(),
+            Act::PickStream(conn) => self.pick_stream(&conn),
             Act::WatchGrid => self.watch_grid(),
             Act::Unwatch(conn) => self.unwatch(&conn),
             Act::StreamMenu(conn) => self.stream_menu(&conn),

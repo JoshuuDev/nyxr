@@ -563,8 +563,8 @@ impl App {
         } else if !w.grid && w.tiles.len() > 1 {
             items.insert(0, ("Show all streams".into(), Act::WatchGrid));
         }
-        if !self.unwatched(Some(w)).is_empty() {
-            items.insert(0, ("Watch all streams".into(), Act::WatchAll));
+        if self.may_choose(Some(w)) {
+            items.insert(0, ("Choose streams".into(), Act::ChooseStreams));
         }
         items
     }
@@ -676,8 +676,8 @@ impl App {
         } else if !w.grid && w.tiles.len() > 1 {
             signs.push((Sign::Streams, Act::WatchGrid));
         }
-        if !self.unwatched(Some(w)).is_empty() {
-            signs.push((Sign::AllStreams, Act::WatchAll));
+        if self.may_choose(Some(w)) {
+            signs.push((Sign::ChooseStreams, Act::ChooseStreams));
         }
         let x = all.x + self.px(EDGE);
         let left = x + if w.grid && w.tiles.len() > 4 { self.px(88.) } else { 0 };

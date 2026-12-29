@@ -17,6 +17,13 @@ key enter
 wait 800
 shot one-of-several.png
 check one of several
+press ChooseStreams
+wait 200
+press PickStream("c1001
+wait 300
+tiles two
+shot choose.png
+check choose
 press WatchAll
 wait 300
 tiles all
@@ -63,6 +70,9 @@ pop-move 400 150
 feeds popped
 check pop streams
 pop-shot pop-streams.png
+pop-press 840 15
+check pop list
+pop-shot pop-choose.png
 press StopWatching
 watching stopped
 press Leave

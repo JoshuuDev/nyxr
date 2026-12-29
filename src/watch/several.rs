@@ -28,6 +28,72 @@ impl App {
             .collect()
     }
 
+    /// Everyone who shares a screen in our call.
+    fn sharers(&self) -> Vec<(String, String)> {
+        let Some(c) = &self.voice.call else { return vec![] };
+        let live = self.d.in_voice(c.chan).into_iter().filter(|v| v.self_stream && v.user_id != self.d.me.id);
+        live.map(|v| (self.d.user_name(v.user_id, c.guild), v.connection_id.clone())).collect()
+    }
+
+    /// Whether there is more than the screen that `w` shows already.
+    pub fn may_choose(&self, w: Option<&Watch>) -> bool {
+        self.sharers().len() > 1 || w.is_some() && !self.unwatched(w).is_empty()
+    }
+
+    pub fn watches(&self, conn: &str) -> bool {
+        self.watch.as_ref().is_some_and(|w| w.place(conn).is_some())
+    }
+
+    /// Everyone who shares, to tick those to watch.
+    pub(super) fn stream_list(&self, w: Option<&Watch>) -> Vec<(String, Act)> {
+        let mut items: Vec<_> = self.sharers().into_iter().map(|(name, conn)| (name, Act::PickStream(conn))).collect();
+        if items.len() > 1 && !self.unwatched(w).is_empty() {
+            items.push(gap());
+            items.push(("Watch all streams".into(), Act::WatchAll));
+        }
+        items
+    }
+
+    pub fn choose_streams(&mut self) {
+        let items = self.stream_list(self.watch.as_ref());
+        self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
+        self.all();
+    }
+
+    pub fn pick_stream(&mut self, conn: &str) {
+        if self.watches(conn) {
+            self.unwatch(conn);
+        } else if self.sharers().iter().any(|(_, c)| c == conn) {
+            self.watch_more(&[conn.to_string()]);
+        }
+        let list = self.stream_list(self.watch.as_ref());
+        if let Some(Popup::Menu { items, .. }) = &mut self.popup {
+            *items = list;
+        }
+        self.all();
+    }
+
+    /// Someone who shares, with a box that is ticked while they are watched.
+    pub fn stream_row(&mut self, cv: &mut Canvas, row: Rect, view: Rect, name: &str, conn: &str, on: bool) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let seen = row.intersect(&view);
+        let hot = self.hot(&seen);
+        if hot {
+            cv.rrect(row, self.px(t.shape.radius as f32), c.selected);
+        }
+        let col = if hot { c.selected_text } else { c.text };
+        let (pad, side) = (self.px(10.), self.px(14.));
+        let square = Rect::new(row.right() - pad - side, row.y + (row.h - side) / 2, side, side);
+        let corner = self.px((t.shape.radius as f32).min(3.));
+        cv.outline(square, corner, self.px(1.).max(1), if hot { col } else { c.muted });
+        if on {
+            cv.rrect(square.inset(self.px(3.)), corner / 2, if hot { col } else { c.accent });
+        }
+        self.txt(cv, name, row.x + pad, row.y + row.h / 2, square.x - row.x - 2 * pad, Face::Ui, col);
+        self.on(seen, Act::PickStream(conn.into()));
+    }
+
     /// Those on show that are still shared.
     pub(super) fn screen_tiles(&self) -> Vec<Arc<Screen>> {
         let (Some(c), Some(w)) = (&self.voice.call, &self.watch) else { return vec![] };
@@ -124,7 +190,7 @@ impl App {
 
 impl Watch {
     /// Which tile has the screen of this connection.
-    fn place(&self, conn: &str) -> Option<usize> {
+    pub(super) fn place(&self, conn: &str) -> Option<usize> {
         self.tiles.iter().position(|t| !t.camera && t.conn == conn)
     }
 }
@@ -177,6 +243,28 @@ mod tests {
         assert_eq!(on(&a), ["three"]);
         assert_eq!(a.watch_keys(), json!(["dm:7:three"]));
         a.act(Act::WatchGrid);
+        assert_eq!(on(&a).len(), 3);
+    }
+
+    #[test]
+    fn the_list_stays_open_while_streams_are_ticked() {
+        let mut a = call(&["one"]);
+        a.watch("one");
+        assert!(!a.may_choose(a.watch.as_ref()), "nothing to choose from");
+        a.voice_state(peer("two", 51, true));
+        a.voice_state(peer("three", 52, true));
+        a.act(Act::ChooseStreams);
+        let open = |a: &App| matches!(&a.popup, Some(Popup::Menu { items, .. }) if items.len() >= 3);
+        a.act(Act::PickStream("three".into()));
+        assert!(open(&a) && a.watches("one") && a.watches("three") && !a.watches("two"));
+        a.act(Act::PickStream("one".into()));
+        assert_eq!(on(&a), ["three"]);
+        a.act(Act::PickStream("three".into()));
+        assert!(open(&a) && a.watch.is_none(), "the last one ends it, and another can be ticked");
+        a.act(Act::PickStream("two".into()));
+        assert_eq!(on(&a), ["two"]);
+        a.act(Act::WatchAll);
+        assert!(a.popup.is_none());
         assert_eq!(on(&a).len(), 3);
     }
 
@@ -246,9 +334,9 @@ mod tests {
         a.watch("one");
         assert_eq!(says(&a, "one"), ["Stop watching their screen"]);
         assert_eq!(says(&a, "two"), ["Watch their screen", "Watch it next to the other"]);
-        assert!(a.watch_items().iter().any(|(_, act)| matches!(act, Act::WatchAll)));
+        assert!(a.watch_items().iter().any(|(_, act)| matches!(act, Act::ChooseStreams)));
         a.watch_all();
-        assert!(!a.watch_items().iter().any(|(_, act)| matches!(act, Act::WatchAll)));
+        assert!(!a.stream_list(a.watch.as_ref()).iter().any(|(_, act)| matches!(act, Act::WatchAll)));
         a.stream_menu("two");
         let Some(Popup::Menu { items, .. }) = &a.popup else { panic!("no menu") };
         assert!(items.iter().any(|(_, act)| matches!(act, Act::Unwatch(c) if c == "two")));

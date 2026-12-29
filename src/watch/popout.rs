@@ -14,6 +14,7 @@ pub(super) struct Pop {
     scale: f32,
     hits: Vec<Hit>,
     volume: bool,
+    choosing: bool,
     slide: Option<(Id, Rect)>,
     down: Option<(i32, i32)>,
     last: Option<(Instant, i32, i32)>,
@@ -23,6 +24,7 @@ impl Pop {
     pub(super) fn reset(&mut self) {
         self.hits.clear();
         self.volume = false;
+        self.choosing = false;
         self.slide = None;
         self.down = None;
         self.last = None;
@@ -144,7 +146,7 @@ impl App {
         if self.pop_deadline().is_some_and(|t| t <= now) {
             let p = self.pop_mut().unwrap();
             p.until = None;
-            p.volume = false;
+            (p.volume, p.choosing) = (false, false);
             p.hits.clear();
             p.dirty = true;
         }
@@ -203,6 +205,12 @@ impl App {
             p.dirty = true;
             return;
         }
+        let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll)));
+        if p.choosing && !picks {
+            p.choosing = false;
+            p.dirty = true;
+            return;
+        }
         let Some((_, act)) = hit else {
             p.down = Some((x, y));
             return;
@@ -227,6 +235,16 @@ impl App {
             Act::Tile(i) => self.select_tile(i),
             Act::WatchGrid => self.watch_grid(),
             Act::WatchAll => self.watch_all(),
+            Act::ChooseStreams => {
+                p.choosing = true;
+                p.dirty = true;
+            }
+            Act::PickStream(conn) => {
+                self.pick_stream(&conn);
+                if let Some(p) = self.pop_mut() {
+                    p.choosing = true;
+                }
+            }
             _ => {}
         }
     }
@@ -276,6 +294,31 @@ impl App {
         bar.h + self.px(1.)
     }
 
+    /// Who to watch, below the bar.
+    fn pop_list(&mut self, cv: &mut Canvas, w: &Watch, room: Rect) {
+        let c = self.theme.colors.clone();
+        let items = self.stream_list(Some(w));
+        let lines = items.iter().filter(|(_, a)| !matches!(a, Act::Block)).count() as i32;
+        let (width, h) = (self.px(224.).min(room.w), self.px(32.).min(room.h / lines.max(1)));
+        let list = Rect::new(room.right() - width, room.y, width, lines * h);
+        cv.fill(list, c.raised);
+        let mut row = Rect { h, ..list };
+        for (s, act) in &items {
+            match act {
+                Act::PickStream(conn) => self.stream_row(cv, row, list, s, conn, w.place(conn).is_some()),
+                Act::WatchAll => {
+                    cv.fill(Rect { h: self.px(1.), ..row }, c.border);
+                    let col = if self.hot(&row) { c.bright } else { c.text };
+                    let pad = self.px(10.);
+                    self.txt(cv, s, row.x + pad, row.y + h / 2, row.w - 2 * pad, Face::Ui, col);
+                    self.on(row, act.clone());
+                }
+                _ => continue,
+            }
+            row.y += h;
+        }
+    }
+
     /// The caller supplies the surface itself. No saved RGB copy or chat layout.
     pub fn paint_pop(&mut self, cv: &mut Canvas, base: f32) {
         if self.pop().is_none_or(|p| p.hidden) {
@@ -287,7 +330,7 @@ impl App {
         // Keep the controls reachable in a small window at high chat zoom.
         p.scale = (base * self.cfg.size(crate::app::Sz::Zoom)).min(cv.w as f32 / 320.);
         let controls = p.until.is_some();
-        let volume = p.volume;
+        let (volume, choosing) = (p.volume, p.choosing);
         // Reuse the call controls, with a different scale and hit list on this display.
         let scale = replace(&mut self.scale, p.scale);
         let mouse = replace(&mut self.mouse, p.mouse);
@@ -310,6 +353,9 @@ impl App {
                 let row = Rect::new(room.right() - width, bar.bottom(), width, self.px(48.));
                 cv.fill(row, self.theme.colors.raised);
                 self.volume_row(cv, row, s.user | SCREEN);
+            }
+            if choosing {
+                self.pop_list(cv, &w, Rect { y: bar.bottom(), h: room.h - bar.h, ..room });
             }
         }
         swap(&mut self.hits, &mut w.pop.as_mut().unwrap().hits);
@@ -461,6 +507,34 @@ mod tests {
         assert!(a.popup.is_none() && a.slide.is_none());
         press(&mut a, |act| matches!(act, Act::WatchPop(false)));
         assert!(a.pop_full().is_none() && a.watch.is_some());
+    }
+
+    #[test]
+    fn the_list_ticks_several_and_stays_open() {
+        let mut a = watching();
+        a.voice_state(peer("two", 44, true));
+        a.voice_state(peer("three", 45, true));
+        a.watch_pop(true);
+        let press = |a: &mut App, action: &dyn Fn(&Act) -> bool| {
+            draw(a, 640, 360);
+            let r = a.pop().unwrap().hits.iter().rfind(|h| action(&h.act)).unwrap().r;
+            a.pop_move(r.x + r.w / 2, r.y + r.h / 2);
+            a.pop_down();
+        };
+        let pick = |who: &'static str| move |act: &Act| matches!(act, Act::PickStream(c) if c == who);
+        let on = |a: &App| a.watch.as_ref().unwrap().tiles.iter().map(|t| t.conn.clone()).collect::<Vec<_>>();
+        press(&mut a, &|act| matches!(act, Act::ChooseStreams));
+        press(&mut a, &pick("three"));
+        assert_eq!(on(&a), ["one", "three"]);
+        press(&mut a, &pick("one"));
+        assert_eq!(on(&a), ["three"]);
+        press(&mut a, &pick("two"));
+        assert_eq!(on(&a), ["three", "two"]);
+        // A click beside it only closes it.
+        a.pop_move(40, 300);
+        a.pop_down();
+        draw(&mut a, 640, 360);
+        assert!(!a.pop().unwrap().choosing && a.watch.as_ref().unwrap().grid && a.popup.is_none());
     }
 
     #[test]

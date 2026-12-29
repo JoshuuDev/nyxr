@@ -18,9 +18,9 @@ move around the picture.
 
 ### Several streams at once
 
-When more than one person shares, choose **Watch all streams** in the bar above the
-picture, or right-click the call. To add just one, right-click the person and
-choose **Watch it next to the other**. After that, **live** adds a stream too.
+When more than one person shares, choose **Choose streams** in the bar above the
+picture, or right-click the call. Tick who you want to watch, or choose **Watch all
+streams**. While you watch several, clicking **live** beside a name adds a stream too.
 
 You see up to four at a time, and the page button shows the next ones. Each picture has
 its own button to mute it. Right-click one for its volume or to stop only that stream.

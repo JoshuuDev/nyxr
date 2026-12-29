@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Watch several shared screens side by side, up to four at a time. Choose **Watch all
-  streams** above a stream, or right-click a person to add only theirs. Each has its own
-  volume, and it works in the pop-out window too.
+- Watch several shared screens side by side, up to four at a time. Press **Choose
+  streams** above a stream and tick who you want to see. Each has its own volume, and it
+  works in the pop-out window too.
 
 ## 0.8.2
 

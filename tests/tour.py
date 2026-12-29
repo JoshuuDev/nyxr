@@ -197,7 +197,7 @@ EXPECT = {
                 r'POST /channels/\d+/call/ring .*"recipients": \["1005"\]',
                 r'POST /channels/\d+/call/stop-ringing .*"recipients": \["1006", "1005"\]',
                 r'log cues outgoing: .*Ring'],
-    "streams": [r'log feeds one: \[2\]', r'log tiles all: 4', r'log feeds all: \[\d, \d, \d, \d\]', r'log feeds enlarged: \[2\]', r'log tiles three: 3',
+    "streams": [r'log feeds one: \[2\]', r'log tiles two: 2', r'log tiles all: 4', r'log feeds all: \[\d, \d, \d, \d\]', r'log feeds enlarged: \[2\]', r'log tiles three: 3',
                 r'WS 4 .*"viewer_stream_keys": \["[^"]+", "[^"]+", "[^"]+", "[^"]+"\]', r'log feeds popped: \[\d, \d, \d\]', r'log watching stopped: nothing'],
     "call-grid": [r'log feeds voices: \[\]', r'log tiles mixed: 5', r'log feeds mixed: \[0, 0, 0, 0\]'],
     "cameras": [r'log feeds grid: \[0, 0, 0, 0\]', r'log feeds hidden: \[\]', r'log feeds resumed: \[0, 0, 0, 0\]',

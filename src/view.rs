@@ -5012,7 +5012,11 @@ impl App {
         let mut w = self.px(if icons { 200.0 } else { 150.0 });
         for (s, a) in &items {
             // A volume has its percentage behind it.
-            let more = if matches!(a, Act::Volume(_)) { self.tw("100%", Face::Small) + self.px(8.0) } else { 0 };
+            let more = match a {
+                Act::Volume(_) => self.tw("100%", Face::Small) + self.px(8.0),
+                Act::PickStream(_) => self.px(24.0),
+                _ => 0,
+            };
             w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0) + tail);
         }
         if sliders > 0 {
@@ -5056,6 +5060,10 @@ impl App {
             if let Act::Volume(u) = a {
                 self.volume_row(cv, row, *u);
                 self.hits.last_mut().unwrap().r = seen;
+                continue;
+            }
+            if let Act::PickStream(conn) = a {
+                self.stream_row(cv, row, view, s, conn, self.watches(conn));
                 continue;
             }
             if let Act::Quicks(id) = a {
