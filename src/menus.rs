@@ -316,6 +316,9 @@ impl App {
             if self.has_cameras() {
                 v.push(("Watch cameras".into(), Act::Cameras));
             }
+            if self.unwatched(self.watch.as_ref()).len() > usize::from(self.watch.is_none()) {
+                v.push(("Watch all streams".into(), Act::WatchAll));
+            }
             if c.live {
                 v.push(("Show everyone".into(), Act::CallGrid));
             }

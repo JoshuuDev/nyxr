@@ -399,6 +399,13 @@ pub enum Act {
     StopSharing,
     /// Shows the screen that a connection shares.
     Watch(String),
+    /// The same, next to those already on show.
+    WatchToo(String),
+    WatchAll,
+    /// All of them again, after one was enlarged.
+    WatchGrid,
+    Unwatch(String),
+    StreamMenu(String),
     StopWatching,
     /// Whether it fills the window.
     WatchFull(bool),
@@ -4137,6 +4144,11 @@ impl App {
             Act::StopScreenSound => self.stop_screen_sound(),
             Act::StopSharing => self.stop_sharing(),
             Act::Watch(conn) => self.watch(&conn),
+            Act::WatchToo(conn) => self.watch_too(&conn),
+            Act::WatchAll => self.watch_all(),
+            Act::WatchGrid => self.watch_grid(),
+            Act::Unwatch(conn) => self.unwatch(&conn),
+            Act::StreamMenu(conn) => self.stream_menu(&conn),
             Act::StopWatching => self.stop_watching(),
             Act::WatchFull(on) => drop(self.watch_size(on)),
             Act::WatchFloat(on) => self.watch_float(on),

@@ -75,6 +75,8 @@ pub enum Sign {
     CameraOff,
     VideoOn,
     Cameras,
+    Streams,
+    AllStreams,
     CallGrid,
     ShareScreen,
     StopSharing,
@@ -280,6 +282,8 @@ const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
 const SHARE: &[S] =
     &[Line(MONITOR), Line(FOOT), Line(&[(8., 11.), (12., 7.), (16., 11.)]), Line(&[(12., 7.), (12., 14.)])];
 const SCREEN: &[S] = &[Line(MONITOR), Line(FOOT), Line(&[(12., 17.), (12., 20.)])];
+const SCREENS: &[S] =
+    &[Line(&[(7., 3.), (22., 3.), (22., 14.), (7., 14.), (7., 3.)]), Line(&[(3., 8.), (3., 19.), (18., 19.)])];
 const HANDSET: &[S] = &[Line(&[(7., 3.), (17., 3.), (17., 21.), (7., 21.), (7., 3.)]), Line(&[(11., 18.), (13., 18.)])];
 // Keep the upper right of private channel signs clear for the shackle.
 const SHACKLE: S = Arc(17.5, 6.5, 2.5, 180., 360.);
@@ -604,6 +608,8 @@ impl Sign {
             Sign::CameraOff => ("off", "Turn off camera", None, OFF),
             Sign::CallGrid => ("people", "Show everyone in the call", None, PEOPLE),
             Sign::Cameras => ("grid", "Watch cameras", None, GRID),
+            Sign::Streams => ("grid", "Show all streams", None, GRID),
+            Sign::AllStreams => ("all", "Watch all streams", None, SCREENS),
             Sign::ShareScreen => ("share", "Share screen", None, SHARE),
             Sign::ScreenSound => ("sound", "Stop sharing sound", None, SPEAKER),
             Sign::StopSharing => ("stop", "Stop sharing", None, END_SHARE),
@@ -988,7 +994,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 92] = [
+    const ALL: [Sign; 94] = [
         Sign::InboxUnread,
         Sign::InboxSaved,
         Sign::InboxMentions,
@@ -1054,6 +1060,8 @@ mod tests {
         Sign::CameraOff,
         Sign::VideoOn,
         Sign::Cameras,
+        Sign::Streams,
+        Sign::AllStreams,
         Sign::CallGrid,
         Sign::ShareScreen,
         Sign::StopSharing,

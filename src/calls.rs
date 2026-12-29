@@ -1202,7 +1202,7 @@ impl App {
             let stream = u | voice::SCREEN;
             v.push(("Stream volume".into(), Act::Volume(stream)));
             v.push((self.local_label(stream).into(), Act::LocalMute(stream)));
-            v.push(("Watch their screen".into(), Act::Watch(at.connection_id.clone())));
+            v.extend(self.watch_choices(&at.connection_id));
         }
         if g == 0 || u == self.d.me.id {
             return v;

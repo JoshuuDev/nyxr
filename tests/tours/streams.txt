@@ -1,0 +1,68 @@
+size 1180 820
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+press Voice(
+wait 900
+talking 1003
+press Watch("c1003
+screen 960 540
+feeds one
+type !streams
+key enter
+wait 800
+shot one-of-several.png
+check one of several
+press WatchAll
+wait 300
+tiles all
+feeds all
+wait 300
+shot four.png
+check four
+hover LocalMute(
+check hovered
+press LocalMute(
+wait 300
+shot four-muted.png
+check muted
+press-right StreamMenu(
+wait 200
+shot menu.png
+key esc
+press Tile(1)
+wait 300
+feeds enlarged
+shot enlarged.png
+check enlarged
+press WatchGrid
+wait 300
+press-right StreamMenu(
+press Unwatch(
+wait 300
+tiles three
+wait 300
+shot three.png
+check three
+theme dusk
+shot three-dusk.png
+theme page
+size 620 700
+shot narrow.png
+check narrow
+size 1180 820
+theme plain
+press WatchPop(true
+pop-size 960 540
+tiles popped
+pop-move 400 150
+feeds popped
+check pop streams
+pop-shot pop-streams.png
+press StopWatching
+watching stopped
+press Leave

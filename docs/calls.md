@@ -16,6 +16,20 @@ To watch a screen, click **live** next to a person's name. Click the speaker to 
 the stream or the percentage to change its volume. Scroll to zoom in and drag to
 move around the picture.
 
+### Several streams at once
+
+When more than one person shares, choose **Watch all streams** in the bar above the
+picture, or right-click the call. To add just one, right-click the person and
+choose **Watch it next to the other**. After that, **live** adds a stream too.
+
+You see up to four at a time, and the page button shows the next ones. Each picture has
+its own button to mute it. Right-click one for its volume or to stop only that stream.
+Click a picture to enlarge it, and **Show all streams** to go back.
+
+Each stream takes bandwidth and processor time. nyxr asks for smaller pictures while
+several share the room, and only loads those you see. While one is enlarged, the
+others pause, with their sound.
+
 ### On a second monitor
 
 Choose **Pop out** above a screen or grid, or right-click the picture and choose

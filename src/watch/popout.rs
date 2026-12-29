@@ -30,6 +30,11 @@ impl Pop {
         self.reveal();
     }
 
+    #[cfg(test)]
+    pub(super) fn mutes(&self) -> Vec<Id> {
+        self.hits.iter().filter_map(|h| if let Act::LocalMute(u) = h.act { Some(u) } else { None }).collect()
+    }
+
     fn reveal(&mut self) {
         self.dirty |= self.until.is_none();
         self.until = Some(Instant::now() + Duration::from_secs(2));
@@ -75,7 +80,13 @@ impl App {
 
     pub(super) fn video_name(&self, w: &Watch) -> String {
         if w.grid {
-            return if w.everyone { "Call".into() } else { "Cameras".into() };
+            return if w.streams {
+                format!("{} streams", w.tiles.len())
+            } else if w.everyone {
+                "Call".into()
+            } else {
+                "Cameras".into()
+            };
         }
         let name = self.d.user_name(w.screen.user, self.voice.call.as_ref().map_or(0, |c| c.guild));
         if w.screen.camera {
@@ -214,6 +225,8 @@ impl App {
             Act::CallGrid => self.call_grid(),
             Act::PageOfCameras(i) => self.camera_page(i),
             Act::Tile(i) => self.select_tile(i),
+            Act::WatchGrid => self.watch_grid(),
+            Act::WatchAll => self.watch_all(),
             _ => {}
         }
     }
@@ -292,7 +305,7 @@ impl App {
             let bar = Rect { h: self.px(BAR), ..room };
             cv.fill(bar, self.theme.colors.sidebar);
             self.watch_bar(cv, &w, bar);
-            if let Some(s) = w.shown().iter().find(|s| volume && !s.camera) {
+            if let Some(s) = w.heard().filter(|_| volume) {
                 let width = self.px(224.).min(room.w);
                 let row = Rect::new(room.right() - width, bar.bottom(), width, self.px(48.));
                 cv.fill(row, self.theme.colors.raised);

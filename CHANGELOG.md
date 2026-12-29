@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Watch several shared screens side by side, up to four at a time. Choose **Watch all
+  streams** above a stream, or right-click a person to add only theirs. Each has its own
+  volume, and it works in the pop-out window too.
+
 ## 0.8.2
 
 - Watching a stream over a bad connection stops far less. nyxr gave up on what got lost
