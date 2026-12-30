@@ -124,6 +124,8 @@ licence texts for a release, and says if one is missing.
 | `src/icons.rs` | Icons and their names |
 | `src/motion.rs` | Scrolling and popups that glide |
 | `src/watch.rs` | Screen and camera tiles, size, zoom and floating |
+| `src/watch/overview.rs`, `shots.rs`, `graph.rs` | The voice overview, previews of streams, the sound graph |
+| `src/view/profile.rs` | The profile card and page |
 | `src/os/camera.rs` | Linux camera names, format choice and capture |
 | `src/calls.rs` | Joining, ringing, and who is in which call |
 | `src/stage.rs` | Stage channels |

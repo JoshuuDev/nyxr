@@ -1,0 +1,126 @@
+size 1240 900
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+hover Watch("c1003
+wait 900
+shot glimpse.png
+check glimpse
+press Voice(
+wait 900
+talking 1003
+type !live 4
+key enter
+wait 600
+hover Watch("c1005
+wait 900
+shot glimpse-sealed.png
+press CallGrid
+wait 900
+graph 1000 1001 1003
+talking 1003 1001
+shot overview-wired.png
+check overview
+tiles offered
+feeds offered
+press WatchToo("c1001
+wait 300
+tiles one
+feeds one
+wait 200
+graph 1003 1005
+shot overview-one-wired.png
+check one
+theme dusk
+wait 200
+graph 1000 1001 1003 1005
+shot overview-dusk.png
+theme familiar-dark
+wait 200
+graph 1000 1001 1003 1005
+shot overview-familiar.png
+theme page
+wait 200
+graph 1000 1001 1003 1005
+shot overview-page.png
+check light
+theme wired
+press WatchToo("c1003
+wait 300
+hover Unwatch("c1003
+shot overview-two.png
+press Unwatch("c1003
+wait 300
+tiles given back
+feeds given back
+press OverviewMenu
+wait 200
+shot overview-menu.png
+press Overview(Show(Streams
+wait 300
+key esc
+tiles streams
+shot overview-streams.png
+check streams
+press OverviewMenu
+press Overview(Show(Video
+press Overview(Show(Everyone
+press Overview(Talkers
+key esc
+talking 1005
+wait 200
+shot overview-talkers.png
+check talkers
+press WatchFull(true
+wait 300
+shot overview-full.png
+check full
+key esc
+type !live 16
+key enter
+wait 1200
+shot overview-many.png
+check many
+press PageOfCameras(
+wait 300
+shot overview-page-2.png
+check page 2
+press ChooseStreams
+press WatchAll
+wait 600
+key esc
+toast most
+size 1920 1300
+press OverviewMenu
+press Overview(Show(Streams
+key esc
+wait 300
+tiles ten
+feeds ten
+wait 400
+shot overview-ten.png
+check ten
+size 620 760
+shot overview-narrow.png
+check narrow
+size 1240 900
+press ShareScreen
+press StartShare(false
+press OverviewMenu
+press Overview(Show(Everyone
+key esc
+wait 200
+shot overview-own.png
+check own
+press WatchPop(true
+pop-size 1280 720
+pop-move 400 150
+check pop overview
+pop-shot pop-overview.png
+press StopWatching
+watching stopped
+press Leave

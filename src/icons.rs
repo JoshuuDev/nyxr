@@ -80,6 +80,8 @@ pub enum Sign {
     Streams,
     ChooseStreams,
     CallGrid,
+    Overview,
+    Unwatch,
     ShareScreen,
     StopSharing,
     ScreenSound,
@@ -295,6 +297,14 @@ const GRID: &[S] = &[
     Line(&[(14., 4.), (20., 4.), (20., 10.), (14., 10.), (14., 4.)]),
     Line(&[(4., 14.), (10., 14.), (10., 20.), (4., 20.), (4., 14.)]),
     Line(&[(14., 14.), (20., 14.), (20., 20.), (14., 20.), (14., 14.)]),
+];
+const SLIDERS: &[S] = &[
+    Line(&[(3.5, 7.), (12.5, 7.)]),
+    Arc(15., 7., 2.5, 0., 360.),
+    Line(&[(17.5, 7.), (20.5, 7.)]),
+    Line(&[(3.5, 17.), (6.5, 17.)]),
+    Arc(9., 17., 2.5, 0., 360.),
+    Line(&[(11.5, 17.), (20.5, 17.)]),
 ];
 const MONITOR: &[(f32, f32)] = &[(3., 4.), (21., 4.), (21., 17.), (3., 17.), (3., 4.)];
 const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
@@ -632,7 +642,9 @@ impl Sign {
             Sign::Camera => ("cam", "Turn on camera", None, CAMERA),
             Sign::VideoOn => ("cam", "Camera on", None, CAMERA),
             Sign::CameraOff => ("off", "Turn off camera", None, OFF),
-            Sign::CallGrid => ("people", "Show everyone in the call", None, PEOPLE),
+            Sign::CallGrid => ("people", "Voice overview", None, PEOPLE),
+            Sign::Overview => ("view", "Change the overview", None, SLIDERS),
+            Sign::Unwatch => ("x", "Stop watching this stream", None, CROSS),
             Sign::Cameras => ("grid", "Watch cameras", None, GRID),
             Sign::Streams => ("grid", "Show all streams", None, GRID),
             Sign::ChooseStreams => ("streams", "Choose streams", None, SCREENS),
@@ -1033,7 +1045,7 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 102] = [
+    const ALL: [Sign; 104] = [
         Sign::Download,
         Sign::InboxUnread,
         Sign::InboxSaved,
@@ -1104,6 +1116,8 @@ mod tests {
         Sign::Streams,
         Sign::ChooseStreams,
         Sign::CallGrid,
+        Sign::Overview,
+        Sign::Unwatch,
         Sign::ShareScreen,
         Sign::StopSharing,
         Sign::ScreenSound,

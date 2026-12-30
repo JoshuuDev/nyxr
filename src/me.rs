@@ -708,6 +708,19 @@ impl App {
                 v.push(heading("What you hear"));
                 v.push(slide("Call volume", crate::talk::OUTPUT));
                 v.push(switch("Make quiet voices louder", self.cfg.lift, Act::Flip(Flip::Lift)));
+                v.push(heading("Voice overview"));
+                let look = |name: &str, c| (name.to_string(), self.cfg.overview.has(c), Act::Overview(c));
+                use crate::watch::Choice;
+                for ((name, on, act), about) in [
+                    (look("Sound graph", Choice::Graph), "Draws how loud each person talks behind their picture."),
+                    (look("Recent talkers first", Choice::Talkers), "Otherwise people are sorted by name."),
+                    (
+                        look("Previews of streams", Choice::Shots),
+                        "A picture of what someone shares, before you watch it.",
+                    ),
+                ] {
+                    v.push(hint(switch(&name, on, act), about));
+                }
                 for (title, mic, now) in [("Microphone", true, &self.cfg.mic), ("Speakers", false, &self.cfg.out)] {
                     v.push(heading(title));
                     let device = |id: &str, name: &str| {

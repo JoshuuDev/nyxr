@@ -35,6 +35,9 @@ wait 800
 tiles mixed
 feeds mixed
 shot everyone-video.png
+check video
+size 640 560
+wait 200
 press PageOfCameras(
 check next
 press StopWatching

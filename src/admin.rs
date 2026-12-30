@@ -697,6 +697,9 @@ impl App {
             v.push(crate::report::Target::User(u, g).item());
         }
         v.push(gap());
+        if let Some(known) = self.d.users.get(&u) {
+            v.push(("Copy username".into(), Act::CopyText(self.handle_of(known))));
+        }
         v.push(("Copy user ID".into(), Act::CopyText(u.to_string())));
         crate::view::menu::arranged(v)
     }

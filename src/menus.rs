@@ -320,7 +320,7 @@ impl App {
                 v.push(("Choose streams".into(), Act::ChooseStreams));
             }
             if c.live {
-                v.push(("Show everyone".into(), Act::CallGrid));
+                v.push(("Voice overview".into(), Act::CallGrid));
             }
             if self.may_share() {
                 v.push(c.camera_item());

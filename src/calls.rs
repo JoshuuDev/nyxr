@@ -168,6 +168,10 @@ impl InCall {
             ("Turn on camera".into(), Act::Camera)
         }
     }
+    /// Our own screen, as the others see it.
+    pub fn own_screen(&self) -> Option<Arc<voice::Screen>> {
+        self.own.clone()
+    }
     pub fn sharing(&self) -> bool {
         self.sending
     }
@@ -197,6 +201,11 @@ pub struct Voices {
     pub hidden: bool,
     /// Who is talking in our call.
     pub talking: Vec<Id>,
+    /// When someone began to talk after a pause, and when they were heard last.
+    pub spoke: std::collections::HashMap<Id, (Instant, Instant)>,
+    /// What streams show before they are watched, by connection.
+    pub shots: std::collections::HashMap<String, crate::watch::Shot>,
+    pub graph: crate::watch::Graph,
     /// A call that rings here, until when, and its sound.
     pub ring: Option<(Id, Instant, Option<voice::Chime>)>,
     alerted: Option<(Id, Id)>,
@@ -791,6 +800,7 @@ impl App {
             News::Picture => return self.watch_news(),
             News::Preview => {
                 self.dirty = self.dirty.union(&c.own_at);
+                self.own_box_news();
                 return;
             }
             News::Talking(mut who, own) => {
@@ -799,6 +809,7 @@ impl App {
                     who.push(me);
                 }
                 if who != self.voice.talking {
+                    self.heard(&who);
                     self.voice.talking = who;
                     self.speakers_changed();
                     self.dirty = self.dirty.union(&self.area_side);

@@ -1490,6 +1490,25 @@ fn profile_tabs_fit_above_the_buttons_at_high_scale() {
 }
 
 #[test]
+fn a_card_leads_to_what_is_in_common() {
+    let mut d = desk();
+    d.a.resize(1200, 900, 1.0);
+    d.a.act(Act::Profile(MIRA));
+    let profile = json!({"user": {"id": "2"}, "mutual_guilds": [{"id": TEA}], "mutual_friends": [{"id": "7", "username": "kim"}]});
+    d.on(Ev::Profile { user: MIRA, guild: TEA, res: Ok(Box::new(from(profile))) });
+    d.a.all();
+    d.paint();
+    for tab in [1, 2] {
+        assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::ProfileTab(n) if n == tab)));
+    }
+    d.a.act(Act::ProfileTab(2));
+    d.paint();
+    let Some(Popup::Profile(s)) = &d.a.popup else { panic!("the profile is gone") };
+    assert!(s.full && s.tab == 2 && s.data.is_some());
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::FullProfile(7))));
+}
+
+#[test]
 fn settings_actions_match_the_top_buttons() {
     let mut d = desk();
     for scale in [1.0, 1.5] {

@@ -1,9 +1,12 @@
 //! Watching someone's screen: where it is shown, and drawing it at the size there
 //! is room for. How it gets here is in voice/.
 
+mod graph;
+mod overview;
 mod people;
 mod popout;
 mod several;
+mod shots;
 
 use crate::app::{Act, App, Hit};
 use crate::canvas::{with_alpha, Canvas, Rect};
@@ -16,22 +19,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::window::CursorIcon;
 
+pub use graph::Graph;
+pub use overview::{Choice, Overview};
+pub use shots::{Glimpse, Shot};
+
 /// How high the bar over the picture is.
 const BAR: f32 = 30.0;
+/// What is between two boxes.
+const GAP: f32 = 6.0;
+/// Around pictures in their own window.
+const NIGHT: u32 = 0xff08080a;
 
 /// The screen on show.
 pub struct Watch {
     pub screen: Arc<Screen>,
-    /// The chosen picture and, in grid mode, up to four visible at once. Screens come first.
+    /// The chosen picture and, in grid mode, all of them. Screens come first, but in the
+    /// overview they are beside their owners.
     pub tiles: Vec<Arc<Screen>>,
     /// Only shared screens that were asked for. Cameras don't join by themselves.
     streams: bool,
     grid: bool,
     pub everyone: bool,
     page: usize,
+    /// How many there is room for at once.
+    per: usize,
+    /// The room changed which of them are in sight, and Fluxer doesn't know yet.
+    turned: bool,
     visible: Vec<(Arc<Screen>, u8)>,
     painted: bool,
-    cells: [Rect; 4],
+    cells: Vec<Rect>,
     pub changed: Option<Instant>,
     /// It has the whole window.
     full: bool,
@@ -112,7 +128,11 @@ impl App {
 
     /// Shows the screen of someone in our call.
     pub fn watch(&mut self, conn: &str) {
-        if self.watch.as_ref().is_some_and(|w| w.screens() > 1) {
+        // Asked for from a profile, which would lie over it.
+        if matches!(self.popup, Some(crate::app::Popup::Profile(_))) {
+            self.popup = None;
+        }
+        if self.watch.as_ref().is_some_and(|w| w.everyone || w.screens() > 1) {
             return self.watch_too(conn);
         }
         if self.watch.as_ref().is_some_and(|w| !w.screen.camera && w.screen.conn == conn && !w.grid) {
@@ -143,9 +163,11 @@ impl App {
             grid,
             everyone,
             page: 0,
+            per: 9,
+            turned: false,
             visible: vec![],
             painted: false,
-            cells: Default::default(),
+            cells: vec![],
             changed: None,
             full: false,
             pop,
@@ -183,7 +205,7 @@ impl App {
             w.everyone = everyone;
             w.streams = false;
             w.tiles = tiles;
-            let page = w.tiles.iter().position(|t| Arc::ptr_eq(t, &w.screen)).unwrap_or(0) / 4;
+            let page = w.tiles.iter().position(|t| Arc::ptr_eq(t, &w.screen)).unwrap_or(0) / w.per;
             self.camera_page(page);
         } else {
             self.open_video(tiles[0].clone(), tiles, true, everyone);
@@ -191,29 +213,26 @@ impl App {
     }
 
     fn camera_tiles(&self, everyone: bool) -> Vec<Arc<Screen>> {
+        if everyone {
+            return self.overview_tiles();
+        }
         let Some(c) = &self.voice.call else { return vec![] };
         let old = self.watch.as_ref().map_or(&[][..], |w| w.tiles.as_slice());
         let mut tiles = self.screen_tiles();
         tiles.extend(c.preview.clone());
         for v in self.d.in_voice(c.chan).into_iter().filter(|v| v.self_video && v.connection_id != c.conn) {
-            if everyone && tiles.iter().any(|t| t.camera && t.user == v.user_id) {
-                continue;
-            }
             let existing =
                 old.iter().find(|t| t.camera && !t.portrait && t.conn == v.connection_id && t.user == v.user_id);
             tiles.push(existing.cloned().unwrap_or_else(|| Screen::camera(&v.connection_id, v.user_id)));
-        }
-        if everyone {
-            self.include_people(&mut tiles, old);
         }
         tiles
     }
 
     pub fn camera_page(&mut self, page: usize) {
         let Some(w) = &mut self.watch else { return };
-        w.page = page.min((w.tiles.len() - 1) / 4);
+        w.page = page.min((w.tiles.len() - 1) / w.per);
         w.grid = true;
-        w.screen = w.tiles[w.page * 4].clone();
+        w.screen = w.tiles[w.page * w.per].clone();
         self.video_changed();
     }
 
@@ -270,7 +289,7 @@ impl App {
         let Some(w) = &self.watch else { return };
         // An individual share in its own window ends with the share, even
         // when there are still cameras to go back to in the call.
-        if !w.grid && !w.screen.camera && w.screens() < 2 && (w.pop.is_some() || w.streams) {
+        if !w.grid && !w.everyone && !w.screen.camera && w.screens() < 2 && (w.pop.is_some() || w.streams) {
             if self
                 .d
                 .voices
@@ -504,7 +523,7 @@ impl App {
         }
         if w.grid {
             // A new frame should cost only its own tile.
-            for (s, r) in w.shown().iter().zip(&w.cells) {
+            for (s, r) in w.shown().to_vec().iter().zip(&w.cells) {
                 if !s.portrait && (s.fresh() || s.state() != State::Playing) {
                     self.dirty = self.dirty.union(r);
                 }
@@ -555,7 +574,7 @@ impl App {
             items.insert(
                 0,
                 if w.everyone {
-                    ("Show everyone".into(), Act::CallGrid)
+                    ("Back to the overview".into(), Act::CallGrid)
                 } else {
                     ("Watch cameras".into(), Act::Cameras)
                 },
@@ -565,6 +584,9 @@ impl App {
         }
         if self.may_choose(Some(w)) {
             items.insert(0, ("Choose streams".into(), Act::ChooseStreams));
+        }
+        if w.everyone {
+            items.insert(0, ("Change the overview".into(), Act::OverviewMenu));
         }
         items
     }
@@ -584,9 +606,10 @@ impl App {
             return 0;
         }
         let bar = self.px(BAR);
-        w.read();
         // In the chat it leaves room for what is written.
         let most = if w.full { room.h } else { ((room.h as f32 * w.share) as i32).max(self.px(60.0) + bar) };
+        self.watch_fit_tiles(&mut w, (room.w, most - bar));
+        w.read();
         let all = Rect { h: if w.full { room.h } else { most.min(bar + tall(room.w, w.of)) }, ..room };
         self.watch_paint(cv, &mut w, all);
         if !w.full {
@@ -606,7 +629,8 @@ impl App {
             return;
         }
         let (size, bar) = (self.size, self.px(BAR));
-        let (Some(w), Some(f)) = (&mut self.watch, &mut self.floats) else { return };
+        let (Some(mut w), Some(mut f)) = (self.watch.take(), self.floats) else { return };
+        self.watch_fit_tiles(&mut w, (f.w, f.w * 9 / 16));
         w.read();
         // The window may have become smaller.
         f.w = f.w.min(size.0);
@@ -615,6 +639,7 @@ impl App {
         f.y = f.y.clamp(0, (size.1 - h.min(size.1)).max(0));
         w.all = Rect::new(f.x, f.y, f.w, h);
         self.cover = w.all;
+        (self.watch, self.floats) = (Some(w), Some(f));
     }
 
     /// Draws a floating screen over everything but windows and menus.
@@ -679,8 +704,11 @@ impl App {
         if self.may_choose(Some(w)) {
             signs.push((Sign::ChooseStreams, Act::ChooseStreams));
         }
+        if w.everyone && w.grid {
+            signs.push((Sign::Overview, Act::OverviewMenu));
+        }
         let x = all.x + self.px(EDGE);
-        let left = x + if w.grid && w.tiles.len() > 4 { self.px(88.) } else { 0 };
+        let left = x + if w.grid && w.tiles.len() > w.per { self.px(88.) } else { 0 };
         let audio = w.heard();
         let reserve = if audio.is_some() { self.px(48.) + self.tw("200%", Face::Small) } else { 0 };
         let compact =
@@ -743,8 +771,8 @@ impl App {
             self.on(r, Act::WatchFit);
         }
         if w.grid {
-            if w.tiles.len() > 4 {
-                let pages = w.tiles.len().div_ceil(4);
+            if w.tiles.len() > w.per {
+                let pages = w.tiles.len().div_ceil(w.per);
                 let label = format!("{} / {}  ›", w.page + 1, pages);
                 self.button(
                     cv,
@@ -776,7 +804,7 @@ impl App {
         if w.pop.is_some() {
             // The scaler overwrites every pixel in the picture. Only clear
             // the letterbox on the usual path, especially at full screen.
-            let bg = 0xff08080a;
+            let bg = NIGHT;
             if w.grid || w.screen.portrait || state != State::Playing {
                 cv.fill(room, bg);
             } else {
@@ -793,6 +821,8 @@ impl App {
             return;
         }
         if w.screen.portrait {
+            self.graph_start(w);
+            w.area = room;
             self.person_tile(cv, room, &w.screen, w.pop.is_some());
             self.tile_fade(cv, w);
             return;
@@ -843,6 +873,9 @@ impl App {
     /// Reconcile after layout, including the popup over the tiles. The
     /// damage clip alone says nothing about which pictures are visible.
     pub fn request_video(&mut self) {
+        if self.watch.as_mut().is_some_and(|w| std::mem::take(&mut w.turned)) {
+            self.tell_voice();
+        }
         let Some(w) = &mut self.watch else { return };
         let separate = w.pop.is_some();
         let hidden = w.pop.as_ref().map_or(self.voice.hidden, |p| p.hidden);
@@ -854,13 +887,13 @@ impl App {
         let covered = if !separate && self.popup.is_some() { self.motion.panel } else { Rect::default() };
         let visible = || {
             w.shown().iter().enumerate().filter_map(|(i, t)| {
-                let area = if w.grid { w.cells[i] } else { w.area };
+                let area = if w.grid { w.cells.get(i).copied().unwrap_or_default() } else { w.area };
                 let r = area.intersect(&window);
                 if t.portrait || hidden || !w.painted || r.empty() || r.intersect(&covered) == r {
                     return None;
                 }
                 let size = if w.grid { area } else { w.pic };
-                let quality = if !separate && !t.camera && !(w.grid && w.screens() > 1) {
+                let quality = if !separate && !t.camera && !(w.grid && (w.everyone || w.screens() > 1)) {
                     2
                 } else if size.w <= 360 || size.h <= 200 {
                     0
@@ -891,99 +924,6 @@ impl App {
             s.watch(wanted);
         }
     }
-
-    fn draw_tiles(&mut self, cv: &mut Canvas, w: &mut Watch, room: Rect) {
-        let count = w.shown().len();
-        let cols = if count == 1 { 1 } else { 2 };
-        let rows = if count <= 2 { 1 } else { 2 };
-        let gap = self.px(4.);
-        let width = (room.w - gap * (cols - 1)) / cols;
-        let height = (room.h - gap * (rows - 1)) / rows;
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let pad = self.px(EDGE);
-        let mut cells = [Rect::default(); 4];
-        for (i, s) in w.shown().iter().enumerate() {
-            let x = if i == 2 && count == 3 {
-                room.x + (room.w - width) / 2
-            } else {
-                room.x + i as i32 % cols * (width + gap)
-            };
-            let r = Rect::new(x, room.y + i as i32 / cols * (height + gap), width, height);
-            cells[i] = r;
-            let guild = self.voice.call.as_ref().map_or(0, |c| c.guild);
-            // Several streams each have their own sound.
-            let stream = (!s.camera && w.heard().is_none()).then_some(s.user | SCREEN);
-            let alt = match stream {
-                _ if s.camera => Act::PersonMenu(s.user, guild),
-                Some(_) => Act::StreamMenu(s.conn.clone()),
-                None => Act::WatchMenu,
-            };
-            self.hits.push(Hit { r, act: Act::Tile(w.page * 4 + i), alt: Some(alt) });
-            // The button on a stream is needed also when only something else is drawn.
-            if !cv.visible(&r) && stream.is_none() {
-                continue;
-            }
-            if s.portrait {
-                self.person_tile(cv, r, s, w.pop.is_some());
-                continue;
-            }
-            let name = self.d.user_name(s.user, self.voice.call.as_ref().map_or(0, |c| c.guild));
-            let name = if s.camera { name } else { format!("{name}'s screen") };
-            let state = s.state();
-            let p = s.pic.lock().unwrap();
-            let high = tall(r.w, (p.w, p.h)).min(r.h);
-            let wide = broad(high, (p.w, p.h)).min(r.w);
-            let dst = Rect::new(r.x + (width - wide) / 2, r.y + (height - high) / 2, wide, high);
-            cv.fill(r, c.bg);
-            if state == State::Playing {
-                cv.video(dst, &p);
-            } else {
-                let text = match state {
-                    State::Foreign => "Unsupported video format",
-                    State::Broken => "Can't show video",
-                    _ => "Waiting for video",
-                };
-                self.centre(cv, text, r, Face::Small, c.muted);
-            }
-            drop(p);
-            if state == State::Playing && cv.visible(&r) && s.drawn() {
-                if let Some(call) = self.sound() {
-                    call.seen();
-                }
-            }
-            if w.everyone && s.camera {
-                self.person_tile(cv, r, s, w.pop.is_some());
-                continue;
-            }
-            let h = self.px(24.);
-            let silent = stream.is_some_and(|u| self.volume(u) == 0);
-            let sign = if silent { Sign::UnmuteStream } else { Sign::MuteStream };
-            let sw = if stream.is_some() { self.sign_w(sign) } else { 0 };
-            let label = Rect::new(
-                dst.x + pad / 2,
-                dst.bottom() - h - pad / 2,
-                (self.tw(&name, Face::Small) + pad + sw).min(dst.w - pad),
-                h,
-            );
-            cv.rrect(label, self.px(t.shape.radius as f32), if self.hot(&r) { c.raised } else { c.sidebar });
-            self.txt(cv, &name, label.x + pad / 2, label.y + h / 2, label.w - pad - sw, Face::Small, c.bright);
-            if let Some(u) = stream {
-                let b = Rect::new(label.right() - sw, label.y, sw, h);
-                let col = if self.hot(&b) {
-                    c.bright
-                } else if silent {
-                    c.accent
-                } else {
-                    c.muted
-                };
-                self.sign(cv, sign, b, Face::Small, col);
-                self.on(b, Act::LocalMute(u));
-            }
-        }
-        w.cells = cells;
-        self.tile_fade(cv, w);
-    }
 }
 
 impl Watch {
@@ -1007,7 +947,7 @@ impl Watch {
 
     fn shown(&self) -> &[Arc<Screen>] {
         if self.grid {
-            &self.tiles[self.page * 4..self.tiles.len().min(self.page * 4 + 4)]
+            &self.tiles[self.page * self.per..self.tiles.len().min((self.page + 1) * self.per)]
         } else {
             std::slice::from_ref(&self.screen)
         }
@@ -1018,6 +958,9 @@ impl Watch {
     }
     /// The one stream in sight. The bar has its volume; of several, each has a button.
     fn heard(&self) -> Option<&Arc<Screen>> {
+        if self.grid && self.everyone {
+            return None;
+        }
         let mut screens = self.shown().iter().filter(|t| !t.camera);
         screens.next().filter(|_| screens.next().is_none())
     }
@@ -1027,7 +970,9 @@ impl Watch {
     /// Notes how large the picture is.
     fn read(&mut self) {
         if self.grid {
-            self.of = if self.shown().len() == 2 { (32, 9) } else { (16, 9) };
+            let n = self.shown().len();
+            let cols = (1..).find(|c| c * c >= n).unwrap_or(1);
+            self.of = (16 * cols, 9 * n.div_ceil(cols));
             return;
         }
         let p = self.screen.pic.lock().unwrap();

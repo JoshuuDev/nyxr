@@ -1,5 +1,6 @@
 //! Several shared screens next to each other, each with its own sound.
 
+use super::overview::STREAMS;
 use super::*;
 use crate::admin::gap;
 use crate::app::Popup;
@@ -73,8 +74,8 @@ impl App {
         self.all();
     }
 
-    /// Someone who shares, with a box that is ticked while they are watched.
-    pub fn stream_row(&mut self, cv: &mut Canvas, row: Rect, view: Rect, name: &str, conn: &str, on: bool) {
+    /// Something to choose, with a box that is ticked while it is chosen.
+    pub fn tick_row(&mut self, cv: &mut Canvas, row: Rect, view: Rect, name: &str, act: Act, on: bool) {
         let t = self.theme.clone();
         let c = &t.colors;
         let seen = row.intersect(&view);
@@ -91,7 +92,7 @@ impl App {
             cv.rrect(square.inset(self.px(3.)), corner / 2, if hot { col } else { c.accent });
         }
         self.txt(cv, name, row.x + pad, row.y + row.h / 2, square.x - row.x - 2 * pad, Face::Ui, col);
-        self.on(seen, Act::PickStream(conn.into()));
+        self.on(seen, act);
     }
 
     /// Those on show that are still shared.
@@ -119,25 +120,43 @@ impl App {
 
     fn watch_more(&mut self, conns: &[String]) {
         let mut new = vec![];
-        for conn in conns {
+        let room = STREAMS - self.watch.as_ref().map_or(0, |w| w.screens()).min(STREAMS);
+        if conns.len() > room {
+            self.say(format!("You can watch {STREAMS} streams at once. Stop one to see another."));
+        }
+        let full = conns.len() > room;
+        for conn in conns.iter().take(room) {
             let Some(s) = self.screen_of(conn) else { return };
             new.push(s);
         }
         let Some(first) = new.first().cloned() else { return };
-        self.toast = None;
+        if !full {
+            self.toast = None;
+        }
         let Some(w) = &mut self.watch else {
             let grid = new.len() > 1;
             return self.open_video(first, new, grid, false);
         };
+        if w.everyone {
+            // Each takes the place of what was offered.
+            w.tiles.extend(new);
+            let tiles = self.overview_tiles();
+            let Some(w) = &mut self.watch else { return };
+            w.tiles = tiles;
+            let page =
+                if w.grid { w.tiles.iter().position(|t| Arc::ptr_eq(t, &first)).unwrap_or(0) / w.per } else { 0 };
+            return if w.grid { self.camera_page(page) } else { self.video_changed() };
+        }
         let at = w.screens();
+        let page = at / w.per;
         w.tiles.splice(at..at, new);
-        self.camera_page(at / 4);
+        self.camera_page(page);
     }
 
     pub fn watch_grid(&mut self) {
         let Some(w) = &self.watch else { return };
         let at = w.tiles.iter().position(|t| Arc::ptr_eq(t, &w.screen));
-        self.camera_page(at.unwrap_or(0) / 4);
+        self.camera_page(at.unwrap_or(0) / w.per);
     }
 
     /// Stops watching one of several.
@@ -145,6 +164,11 @@ impl App {
         let Some(w) = &mut self.watch else { return };
         let Some(i) = w.place(conn) else { return };
         w.tiles.remove(i);
+        if w.everyone {
+            let tiles = self.overview_tiles();
+            self.watch.as_mut().unwrap().tiles = tiles;
+            return self.tiles_changed();
+        }
         if w.tiles.is_empty() {
             return self.stop_watching();
         }
@@ -171,7 +195,7 @@ impl App {
         let one = |s: &str, act: fn(String) -> Act| (s.to_string(), act(conn.into()));
         match &self.watch {
             Some(w) if w.place(conn).is_some() => vec![one("Stop watching their screen", Act::Unwatch)],
-            Some(w) if w.screens() == 1 => {
+            Some(w) if w.screens() == 1 && !w.everyone => {
                 vec![one("Watch their screen", Act::Watch), one("Watch it next to the other", Act::WatchToo)]
             }
             _ => vec![one("Watch their screen", Act::Watch)],
@@ -296,15 +320,118 @@ mod tests {
         assert!(a.watch.is_none());
     }
 
+    const MANY: [&str; 12] = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+
     #[test]
-    fn more_than_four_take_turns() {
-        let mut a = call(&["a", "b", "c", "d", "e"]);
+    fn up_to_ten_are_watched_at_once() {
+        let mut a = call(&MANY);
         a.watch_all();
-        assert_eq!((a.watch.as_ref().unwrap().tiles.len(), on(&a).len()), (5, 4));
+        assert_eq!(a.watch.as_ref().unwrap().screens(), 10);
+        assert_eq!(a.watch_keys().as_array().unwrap().len(), on(&a).len());
+        assert_eq!(a.unwatched(a.watch.as_ref()).len(), 2);
+        let toast = |a: &App| a.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+        assert!(toast(&a).starts_with("You can watch 10 streams at once"));
+        a.act(Act::PickStream("k".into()));
+        assert_eq!(a.watch.as_ref().unwrap().screens(), 10, "there is no room for it");
+        a.act(Act::PickStream("a".into()));
+        a.act(Act::PickStream("k".into()));
+        let w = a.watch.as_ref().unwrap();
+        assert!(w.screens() == 10 && w.place("a").is_none() && w.place("k").is_some());
+        assert!(toast(&a).is_empty());
+    }
+
+    #[test]
+    fn those_that_do_not_fit_take_turns() {
+        let mut a = call(&MANY[..5]);
+        a.watch_all();
+        a.watch.as_mut().unwrap().per = 4;
+        a.camera_page(0);
+        assert_eq!(on(&a).len(), 4);
         a.camera_page(1);
         assert_eq!(on(&a).len(), 1);
         assert_eq!(a.watch_keys().as_array().unwrap().len(), 1);
         assert!(a.unwatched(a.watch.as_ref()).is_empty());
+    }
+
+    /// The boxes of the overview: whose, and whether it is a person, an offer or a stream.
+    fn boxes(a: &App) -> Vec<(Id, char)> {
+        let kind = |t: &Arc<Screen>| match () {
+            _ if t.offer => 'o',
+            _ if t.portrait => 'p',
+            _ if t.camera => 'c',
+            _ => 's',
+        };
+        a.watch.iter().flat_map(|w| &w.tiles).map(|t| (t.user, kind(t))).collect()
+    }
+
+    #[test]
+    fn the_overview_offers_streams_and_watches_only_what_is_picked() {
+        let mut a = call(&["one", "two"]);
+        a.voice_state(peer("three", 52, false));
+        a.act(Act::CallGrid);
+        let all = [(42, 'p'), (50, 'p'), (50, 'o'), (51, 'p'), (51, 'o'), (52, 'p')];
+        assert_eq!(boxes(&a), all);
+        assert_eq!(a.watch_keys(), json!([]), "nothing is loaded unasked");
+        a.act(Act::WatchToo("two".into()));
+        assert_eq!(boxes(&a)[4], (51, 's'));
+        assert_eq!(a.watch_keys(), json!(["dm:7:two"]));
+        let two = a.watch.as_ref().unwrap().tiles[4].clone();
+        a.act(Act::WatchToo("one".into()));
+        assert!(Arc::ptr_eq(&a.watch.as_ref().unwrap().tiles[4], &two), "it goes on where it was");
+        a.act(Act::Unwatch("one".into()));
+        a.act(Act::Unwatch("two".into()));
+        assert_eq!(boxes(&a), all, "they are offered again");
+        a.voice_state(peer("one", 50, false));
+        assert_eq!(boxes(&a).len(), 5);
+    }
+
+    #[test]
+    fn the_overview_shows_what_was_chosen() {
+        use crate::watch::overview::{Choice, Show};
+        let mut a = call(&["one"]);
+        a.voice_state(VoiceState { self_video: true, ..peer("two", 51, false) });
+        a.act(Act::CallGrid);
+        assert_eq!(boxes(&a), [(42, 'p'), (50, 'p'), (50, 'o'), (51, 'c')]);
+        a.act(Act::Overview(Choice::Show(Show::Video)));
+        assert_eq!(boxes(&a), [(50, 'o'), (51, 'c')]);
+        a.act(Act::Overview(Choice::Show(Show::Streams)));
+        assert_eq!(boxes(&a), [(50, 'o')]);
+        // It stays open, and says that there is nothing.
+        a.voice_state(peer("one", 50, false));
+        assert_eq!(boxes(&a), [(0, 'p')]);
+        a.act(Act::Overview(Choice::Show(Show::Everyone)));
+        assert_eq!(boxes(&a).len(), 3);
+    }
+
+    #[test]
+    fn who_talked_last_comes_first_and_a_breath_changes_nothing() {
+        let mut a = call(&["one", "two"]);
+        a.act(Act::CallGrid);
+        let talks = |a: &mut App, who: &[Id]| {
+            a.heard(who);
+            a.voice.talking = who.to_vec();
+            a.arrange();
+        };
+        let first = |a: &App| boxes(a)[0].0;
+        talks(&mut a, &[51]);
+        assert_eq!(first(&a), 42, "only when it was chosen");
+        a.act(Act::Overview(crate::watch::overview::Choice::Talkers));
+        assert_eq!(boxes(&a)[..2], [(51, 'p'), (51, 'o')], "the stream comes along");
+        talks(&mut a, &[]);
+        talks(&mut a, &[50]);
+        assert_eq!(first(&a), 50);
+        talks(&mut a, &[51]);
+        assert_eq!(first(&a), 50, "a short pause is no new turn");
+    }
+
+    #[test]
+    fn a_stream_can_be_watched_from_a_profile() {
+        let mut a = call(&["one"]);
+        a.act(Act::Profile(50));
+        assert!(a.popup.is_some());
+        a.act(Act::Watch("one".into()));
+        assert!(a.popup.is_none());
+        assert_eq!(on(&a), ["one"]);
     }
 
     #[test]

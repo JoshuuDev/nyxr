@@ -45,6 +45,9 @@ use tungstenite::Message as Ws;
 use video::{Piece, Reel};
 use wire::{Leave, Person, Side, Signal, Track};
 
+/// The most pictures that are unpacked at once: ten streams, and the cameras beside them.
+pub const PICTURES: usize = 25;
+
 /// What it takes to get into a call.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Grant {
@@ -256,6 +259,10 @@ impl Call {
     /// The screen is seen again after it was not.
     pub fn seen(&self) {
         self.wake.ring();
+    }
+    /// How loud everyone was since this was asked last, with 0 for ourselves.
+    pub fn levels(&self) -> Vec<(u64, f32)> {
+        self.shared.levels()
     }
     /// The call goes on somewhere else: another channel, or another server.
     pub fn moved(&self, g: Grant) {
@@ -964,7 +971,7 @@ impl Run {
     fn tune(&self, s: &mut Session) {
         let mut want = vec![];
         let mut films = HashMap::new();
-        for (w, quality) in self.watching.iter().take(4) {
+        for (w, quality) in self.watching.iter().take(PICTURES) {
             let from = s.people.values().find(|p| match conn_of(&p.identity) {
                 "" => p.user == w.user,
                 conn => conn == w.conn,
@@ -1149,7 +1156,7 @@ impl Run {
                         if !lines.contains_key(track) {
                             let volume = self.volumes.get(&user).copied().unwrap_or(1.0);
                             let line = Line::new(self.opus, volume)?;
-                            lines.insert(track.clone(), Voice { user, line, heard: None });
+                            lines.insert(track.clone(), Voice { user, line, heard: None, peak: 0. });
                         }
                         if let Some(v) = lines.get_mut(track) {
                             v.line.push(d.time.numer(), !d.contiguous, data, d.network_time);

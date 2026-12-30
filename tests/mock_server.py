@@ -1044,6 +1044,10 @@ class H(BaseHTTPRequestHandler):
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
+            if text.startswith("!live "):
+                # How many of them share now, all in the Lounge.
+                for i, u in enumerate([USERS[1], USERS[2], USERS[3], USERS[5], *CROWD[:12]][:int(text[6:])]):
+                    emit("VOICE_STATE_UPDATE", in_voice(u, LOUNGE["id"], G0["id"], self_stream=True, self_mute=i % 5 == 1, member={"user": u, "nick": None, "roles": [], "joined_at": iso()}))
             if text == "!streams":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_stream=True))
@@ -1325,6 +1329,13 @@ class H(BaseHTTPRequestHandler):
             LOG.append(["GET", path, q])
             u = next((u for u in [STRANGER, LONER, *USERS] if u["id"] == m[1]), None)
             return self.out(u) if u else self.out({"code": "UNKNOWN_USER", "message": "Unknown user"}, 404)
+        if m := re.fullmatch(r"/streams/(\w+:\d+:.+)/preview", path):
+            # Mira's stream has a picture, Theo's has none yet and that of Sasha is encrypted.
+            LOG.append([method, path, q])
+            conn = m[1].split(":", 2)[2]
+            if conn == "c1002":
+                return self.out({"code": "UNKNOWN_STREAM", "message": "Unknown stream"}, 404)
+            return self.out(b"FXSP" + bytes(80) if conn == "c1005" else picture("/previews/" + conn, 640, 360, False), kind="image/jpeg")
         if m := re.fullmatch(r"/users/(\d+)/profile", path):
             u = next((u for u in USERS if u["id"] == m[1]), None)
             if not u:

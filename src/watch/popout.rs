@@ -15,6 +15,8 @@ pub(super) struct Pop {
     hits: Vec<Hit>,
     volume: bool,
     choosing: bool,
+    /// The list has what the overview shows instead of who shares.
+    looks: bool,
     slide: Option<(Id, Rect)>,
     down: Option<(i32, i32)>,
     last: Option<(Instant, i32, i32)>,
@@ -85,7 +87,7 @@ impl App {
             return if w.streams {
                 format!("{} streams", w.tiles.len())
             } else if w.everyone {
-                "Call".into()
+                "Voice overview".into()
             } else {
                 "Cameras".into()
             };
@@ -205,7 +207,7 @@ impl App {
             p.dirty = true;
             return;
         }
-        let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll)));
+        let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll | Act::Overview(_))));
         if p.choosing && !picks {
             p.choosing = false;
             p.dirty = true;
@@ -235,10 +237,14 @@ impl App {
             Act::Tile(i) => self.select_tile(i),
             Act::WatchGrid => self.watch_grid(),
             Act::WatchAll => self.watch_all(),
-            Act::ChooseStreams => {
+            Act::ChooseStreams | Act::OverviewMenu => {
+                p.looks = matches!(act, Act::OverviewMenu);
                 p.choosing = true;
                 p.dirty = true;
             }
+            Act::Overview(c) => self.overview_set(c),
+            Act::WatchToo(conn) => self.watch_too(&conn),
+            Act::Unwatch(conn) => self.unwatch(&conn),
             Act::PickStream(conn) => {
                 self.pick_stream(&conn);
                 if let Some(p) = self.pop_mut() {
@@ -297,15 +303,20 @@ impl App {
     /// Who to watch, below the bar.
     fn pop_list(&mut self, cv: &mut Canvas, w: &Watch, room: Rect) {
         let c = self.theme.colors.clone();
-        let items = self.stream_list(Some(w));
+        let looks = w.pop.as_ref().is_some_and(|p| p.looks);
+        let items = if looks { self.overview_items() } else { self.stream_list(Some(w)) };
         let lines = items.iter().filter(|(_, a)| !matches!(a, Act::Block)).count() as i32;
         let (width, h) = (self.px(224.).min(room.w), self.px(32.).min(room.h / lines.max(1)));
         let list = Rect::new(room.right() - width, room.y, width, lines * h);
         cv.fill(list, c.raised);
         let mut row = Rect { h, ..list };
         for (s, act) in &items {
+            if let Some(on) = self.ticked(act, Some(w)) {
+                self.tick_row(cv, row, list, s, act.clone(), on);
+                row.y += h;
+                continue;
+            }
             match act {
-                Act::PickStream(conn) => self.stream_row(cv, row, list, s, conn, w.place(conn).is_some()),
                 Act::WatchAll => {
                     cv.fill(Rect { h: self.px(1.), ..row }, c.border);
                     let col = if self.hot(&row) { c.bright } else { c.text };
@@ -342,6 +353,7 @@ impl App {
         let room = cv.clip;
         w.all = room;
         w.painted = true;
+        self.watch_fit_tiles(&mut w, (room.w, room.h));
         w.read();
         self.watch_picture(cv, &mut w, room);
         if controls {

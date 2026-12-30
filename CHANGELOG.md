@@ -33,6 +33,16 @@
 - Videos and other files have a download button.
 - A reaction of yours that a bot takes away at once no longer stays on show.
 
+**Profiles**
+
+- The card and the page have a new design. The parts stand in boxes, the page has two
+  columns where there is room, and badges, roles and things in common no longer look like
+  one long text.
+- The profile of someone who shares their screen shows a preview of it, and in the same call
+  you can watch it from there.
+- Servers and friends in common have their pictures on the card. Click them for the list.
+- Click a username to copy it. "Copy ID" and "Copy username" are now under More.
+
 **Voice**
 
 - Clicking another voice channel of the same server while in one goes there. It only ended
@@ -40,6 +50,13 @@
 - Cameras above 720p work on Linux and go out smaller, such as the virtual camera of OBS. If
   that one is off, nyxr says so.
 - Click the camera beside a name in your call to watch the cameras.
+- The voice overview has a box for each person and one for each stream. Pick the streams you
+  want to watch, up to 10 at once.
+- Streams have a preview before you watch them, in the overview, in profiles and while the
+  pointer rests on "live".
+- The overview can show only streams, or only cameras and streams, and put recent talkers first.
+- A graph behind each picture shows how loud someone talks. It can be turned off in Settings,
+  under Voice.
 - Someone who lost their connection and came back to a voice channel no longer stays listed
   there after they leave.
 

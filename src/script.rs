@@ -22,6 +22,7 @@
 //! field NAME (what the one-line field says and what is selected in it),
 //! account NAME (whose folder is in use, and all accounts),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
+//! graph ID ID (the overview shows as if these people had talked for a while),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
 use crate::app::{App, Config, KeyIn, Popup, Screen, K};
@@ -269,6 +270,7 @@ pub fn run(path: &str) {
                 a.hold_key(key, down == "1");
                 println!("log talk-key {arg}: held {}", a.holding());
             }
+            "graph" => a.graph_pretend(&arg.split(' ').filter_map(|s| s.parse().ok()).collect::<Vec<_>>()),
             "talking" => a.pretend(arg.split(' ').filter_map(|s| s.parse().ok()).collect()),
             "hold" => {
                 a.pointer(n[0], n[1]);

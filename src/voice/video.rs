@@ -405,6 +405,8 @@ pub struct Screen {
     pub conn: String,
     pub camera: bool,
     pub portrait: bool,
+    /// Stands for a stream that nobody asked to see yet, or for our own.
+    pub offer: bool,
     pub local: bool,
     pub user: u64,
     pub pic: Mutex<Picture>,
@@ -425,6 +427,7 @@ impl Screen {
             conn: conn.into(),
             camera: false,
             portrait: false,
+            offer: false,
             local: false,
             user,
             pic: Mutex::default(),
@@ -441,6 +444,10 @@ impl Screen {
     }
     pub fn portrait(conn: &str, user: u64) -> Arc<Self> {
         Arc::new(Self { camera: true, portrait: true, ..Self::new(conn, user) })
+    }
+    /// Like a portrait it needs no decoder.
+    pub fn offer(conn: &str, user: u64) -> Arc<Self> {
+        Arc::new(Self { camera: true, portrait: true, offer: true, ..Self::new(conn, user) })
     }
     pub fn camera(conn: &str, user: u64) -> Arc<Self> {
         Arc::new(Self { camera: true, ..Self::new(conn, user) })

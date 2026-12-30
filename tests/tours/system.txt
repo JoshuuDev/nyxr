@@ -18,6 +18,7 @@ wait 300
 press Profile(
 wait 500
 shot system-profile.png
+press PersonMenu(
 press CopyText("1
 wait 200
 key esc

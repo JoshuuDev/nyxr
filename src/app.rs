@@ -398,6 +398,9 @@ pub enum Act {
     CameraOff,
     Cameras,
     CallGrid,
+    /// What the overview of the call shows, and one change to that.
+    OverviewMenu,
+    Overview(crate::watch::Choice),
     Tile(usize),
     PageOfCameras(usize),
     ShareScreen,
@@ -970,6 +973,7 @@ pub struct Config {
     pub message_sounds: bool,
     pub movie_volume: i32,
     pub video_place: crate::film::Placement,
+    pub overview: crate::watch::Overview,
     pub sound_volume: i32,
     /// How loud people are, in percent, where that isn't 100.
     pub volumes: HashMap<Id, i32>,
@@ -1075,6 +1079,7 @@ impl Config {
             message_sounds: on("message_sounds"),
             movie_volume: loud("video_volume").min(100),
             video_place: crate::film::Placement::load(&t),
+            overview: crate::watch::Overview::load(&t),
             sound_volume: loud("sound_volume"),
             local_mutes: (t.get("local_mutes").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_str()?.parse().ok())
@@ -1218,6 +1223,7 @@ impl Config {
         t.insert("message_sounds".into(), self.message_sounds.into());
         t.insert("video_volume".into(), i64::from(self.movie_volume).into());
         self.video_place.save(&mut t);
+        self.overview.save(&mut t);
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
@@ -1453,6 +1459,7 @@ pub struct App {
     pub told: crate::mark::Told,
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
+    pub glimpse: Option<crate::watch::Glimpse>,
     /// Where icons are, their drawings by size, and the one whose name shows.
     pub signs: Vec<(Rect, crate::icons::Caption)>,
     pub drawn: HashMap<(crate::icons::Sign, i32), Vec<u8>>,
@@ -1631,6 +1638,7 @@ impl App {
             told: Default::default(),
             search_at: None,
             tip: None,
+            glimpse: None,
             signs: vec![],
             drawn: HashMap::new(),
             hint: None,
@@ -2954,6 +2962,7 @@ impl App {
             Ev::Stage(e) => self.stage_ev(e),
             Ev::Voice(no, n) => self.voice_news(no, n),
             Ev::Level(l) => self.level(l),
+            Ev::Shot { conn, img, sealed } => self.shot_came(conn, img, sealed),
             Ev::Devices(d) => self.devices_found(d),
             Ev::Update(mut p) => {
                 if let Some(text) = &p.content {
@@ -4194,7 +4203,8 @@ impl App {
         self.hint_drop();
         self.stop_wheel();
         self.menu_scroll = 0.0;
-        let closes = matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_));
+        let closes =
+            matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_) | Act::Overview(_));
         if closes {
             self.popup = None;
         }
@@ -4231,6 +4241,8 @@ impl App {
             Act::CameraOff => self.stop_camera(),
             Act::Cameras => self.show_cameras(),
             Act::CallGrid => self.call_grid(),
+            Act::OverviewMenu => self.overview_menu(),
+            Act::Overview(c) => self.overview_set(c),
             Act::Tile(i) => self.select_tile(i),
             Act::PageOfCameras(page) => self.camera_page(page),
             Act::ShareScreen => self.choose_share(),
@@ -4791,6 +4803,10 @@ impl App {
             Act::CancelPost => self.cancel_post(),
             Act::PostTitle => self.write_post(true),
             Act::ProfileTab(n) => {
+                // From the card it leads to the page.
+                if let Some(Popup::Profile(Sheet { user, full: false, .. })) = self.popup {
+                    self.act(Act::FullProfile(user));
+                }
                 if let Some(Popup::Profile(s)) = &mut self.popup {
                     (s.tab, s.scroll) = (n, 0.0);
                 }
@@ -5125,6 +5141,7 @@ impl App {
             self.dirty = self.dirty.union(&self.area_msgs);
         }
         self.tip_follow();
+        self.glimpse_follow();
         self.peek_follow();
         self.hint_follow();
         self.steer_on();
@@ -6024,6 +6041,8 @@ impl App {
             self.motion.at.filter(|_| !self.motion.paced),
             self.toast_wake(),
             self.voice_wake(),
+            self.shots_wake(),
+            self.graph_wake(),
             self.pop_deadline(),
             self.player.as_ref().map(|p| p.wake),
             self.recorder.as_ref().and_then(|r| r.wake),
@@ -6070,6 +6089,8 @@ impl App {
         self.count_people(now);
         self.mod_tick(now);
         self.voice_tick(now);
+        self.shots_tick(now);
+        self.graph_tick(now);
         self.pop_tick(now);
         self.audio_tick(now);
         self.record_tick(now);

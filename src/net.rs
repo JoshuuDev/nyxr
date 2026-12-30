@@ -127,6 +127,12 @@ pub enum Ev {
     Devices(Vec<crate::calls::Device>),
     /// How loud the microphone is that is being tried.
     Level(Result<f32, String>),
+    /// What a stream shows, before anyone watches it.
+    Shot {
+        conn: String,
+        img: Option<crate::canvas::Img>,
+        sealed: bool,
+    },
     ChannelDel(Id),
     GuildUp(Box<GuildIn>),
     GuildProps {

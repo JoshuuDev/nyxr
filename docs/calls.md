@@ -5,12 +5,36 @@ there is push to talk in Settings, under Voice. Its key works while the chat win
 has focus. Calls also work where a network blocks UDP, over TCP or through a relay with
 TLS, if the voice server offers that.
 
+## The voice overview
+
+Choose **Voice overview** on the call bar. Everyone in the call has a box with their
+picture or camera, and a second box for the screen they share. A box is outlined while
+its person talks, and shows when they are muted or deafened.
+
+Streams aren't watched by themselves. Their box shows a preview, a small picture that
+is renewed every minute. Choose **Watch stream** on the ones you want to see, up to 10 at
+once, and the cross in the corner of a box to stop. The preview also shows while the
+pointer rests on **live** beside a name, and in the profile of the one who shares.
+
+The first button above the boxes opens what you can choose:
+
+- **Show everyone**, **Only cameras and streams** or **Only streams**
+- **Recent talkers first** moves whoever began to talk last to the front, with their stream.
+- **Previews of streams**
+- **Sound graph behind pictures** shows how loud everyone has been in the last moments.
+
+The last three are also in Settings, under Voice. When not all boxes fit, the page button
+shows the next ones. Click a box to enlarge it.
+
+nyxr shows previews, but doesn't upload one of your own screen. Some previews are
+encrypted, and only the official app can open those.
+
 ## Watching
 
 When someone has a camera on, choose **Watch cameras** on the call bar, or click the camera
 beside their name.
 Click a picture to enlarge it, then the grid to see everyone again. The page
-button cycles through groups of four. A screen you watch can join the grid.
+button shows the next ones when not all of them fit. A screen you watch can join the grid.
 Use the same buttons to float the picture or fill the window.
 
 To watch a screen, click **live** next to a person's name. Click the speaker to mute
@@ -23,7 +47,7 @@ When more than one person shares, choose **Choose streams** in the bar above the
 picture, or right-click the call. Tick who you want to watch, or choose **Watch all
 streams**. While you watch several, clicking **live** beside a name adds a stream too.
 
-You see up to four at a time, and the page button shows the next ones. Each picture has
+You can watch up to 10 at once. The page button shows the ones that don't fit. Each picture has
 its own button to mute it. Right-click one for its volume or to stop only that stream.
 Click a picture to enlarge it, and **Show all streams** to go back.
 

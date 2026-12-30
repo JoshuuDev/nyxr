@@ -204,13 +204,17 @@ fn lay_over(cv: &mut Canvas, r: &Rect, was: &[u32], a: u32) {
 }
 
 impl App {
-    pub fn moves(&self) -> bool {
-        let reduced = match self.cfg.reduce {
+    /// Whether the user wants less to move.
+    pub fn reduced(&self) -> bool {
+        match self.cfg.reduce {
             Reduce::System => self.motion.reduced,
             Reduce::On => true,
             Reduce::Off => false,
-        };
-        !reduced && (!self.headless || self.motion.test)
+        }
+    }
+
+    pub fn moves(&self) -> bool {
+        !self.reduced() && (!self.headless || self.motion.test)
     }
 
     /// Check at startup and on return to the window. Never wait for the desktop.

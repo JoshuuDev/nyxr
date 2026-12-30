@@ -213,7 +213,7 @@ pub fn attached(name: String, data: Vec<u8>) -> Ev {
 
 /// The picture inside `bytes`, scaled to fit `w` by `h`, the way up it was
 /// taken, and its own size.
-fn shrink(bytes: &[u8], w: u32, h: u32) -> Option<(Img, u32, u32)> {
+pub(crate) fn shrink(bytes: &[u8], w: u32, h: u32) -> Option<(Img, u32, u32)> {
     use image::ImageDecoder;
     let mut rd = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok()?;
     rd.limits(crate::images::limits(crate::images::MOST));

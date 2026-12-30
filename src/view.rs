@@ -36,6 +36,7 @@ mod inbox;
 mod long;
 pub(crate) mod menu;
 mod metrics;
+mod profile;
 pub mod server;
 pub use metrics::Layout;
 mod sidebar;
@@ -114,6 +115,8 @@ pub(crate) enum Pk {
     Tool(Sign, String),
     /// An icon that does nothing by itself.
     Sign(Sign, Color),
+    /// What the stream of this connection shows, and the colour around it.
+    Shot(String, Color),
     /// How many reacted, the size of that, and with what. It rolls when it changes.
     Count(TextBlock, Color, f32, Box<Emoji>),
 }
@@ -638,6 +641,7 @@ impl App {
             self.link_view(cv);
         } else {
             self.tip_view(cv);
+            self.glimpse_view(cv);
             self.peek_view(cv);
             self.hint_view(cv);
         }
@@ -2894,6 +2898,16 @@ impl App {
                     }
                 }
                 Pk::Sign(s, col) => self.drawing(cv, *s, pr, pr.w.min(pr.h), *col),
+                Pk::Shot(conn, around) => {
+                    if let Some(why) = self.shot_view(cv, pr, conn) {
+                        self.centre(cv, why, pr, Face::Small, c.muted);
+                    }
+                    cv.corners(pr, self.px(self.theme.shape.radius as f32), *around);
+                    self.live_mark(cv, pr, conn);
+                    if p.act.is_some() && self.hot(&pr.intersect(&area)) {
+                        cv.rrect(pr, self.px(self.theme.shape.radius as f32), c.hover);
+                    }
+                }
                 Pk::Count(b, col, size, emoji) => match self.rolled(msg, emoji) {
                     None => self.block_view(cv, b, *col, pr, (msg, guild), area, &[]),
                     Some((was, part, up)) => {
@@ -4727,483 +4741,6 @@ impl App {
         p
     }
 
-    /// Lays out someone's profile, `w` wide, and says how tall it is.
-    /// `name` stands in for the name they go by, while it is being edited.
-    fn profile_parts(&mut self, s: &Sheet, w: i32, name: Option<(String, Id)>) -> (Vec<Part>, i32) {
-        let t = self.theme.clone();
-        let c = &t.colors;
-        let user = s.user;
-        let preview = name.is_some();
-        let guild = name.as_ref().map_or_else(|| self.guild_of(self.chan), |n| n.1);
-        let known = self.d.users.get(&user).cloned().unwrap_or(User { id: user, ..Default::default() });
-        let full = s.data.as_ref().and_then(|d| d.as_ref().ok());
-        let empty = ProfileData::default();
-        let own = full.and_then(|p| p.guild_member_profile.as_ref()).unwrap_or(&empty);
-        let base = full.map_or(&empty, |p| &p.user_profile);
-        let pick = |a: &str, b: &str| if a.is_empty() { b.to_string() } else { a.to_string() };
-
-        let p = self.px(if s.full { 24.0 } else { 16.0 });
-        let (ix, iw) = (p, w - 2 * p);
-        let rad = self.px(t.shape.radius as f32);
-        let mut out: Vec<Part> = Vec::new();
-        let edge = self.px(3.0);
-        // Leave the name, tabs and first lines in view on a short screen.
-        let bh = if s.full {
-            let write = if self.can_write_card(user) { self.card_field_height() } else { 0 };
-            let room = (self.size.1 - self.px(300.0) - write).clamp(self.px(48.0), self.px(230.0));
-            (w * 2 / 5).min(room)
-        } else {
-            self.px(96.0)
-        };
-        let accent = own.accent_color.or(base.accent_color).map_or(c.accent, |a| 0xff00_0000 | a);
-        let strip = Rect::new(edge, edge, w - 2 * edge, bh);
-        // On the card, the picture leads to the page; there, it opens large.
-        let open = |url: String, w, h| {
-            let big = url.replace("size=600", "size=2048").replace("size=128", "size=1024");
-            let anim = moving(&big);
-            let big = if anim { big.replace("animated=false", "animated=true") } else { big };
-            let z = Zoom { proxy: big.clone(), open: big, w, h, anim, ..Default::default() };
-            if s.full {
-                Act::Zoom(Box::new(z))
-            } else {
-                Act::FullProfile(user)
-            }
-        };
-        out.push(Part { r: strip, k: Pk::Box(accent, accent, rad), act: None });
-        let host = self.net.http.media.clone();
-        let banner = if !own.banner.is_empty() {
-            Some(format!("{host}/guilds/{guild}/users/{user}/banners/{}.webp?size=600&animated=false", own.banner))
-        } else {
-            (!base.banner.is_empty())
-                .then(|| format!("{host}/banners/{user}/{}.webp?size=600&animated=false", base.banner))
-        };
-        if let Some(url) = banner {
-            let animate = moving(&url);
-            let shown = if animate { url.replace("animated=false", "animated=true") } else { url.clone() };
-            let req = ImgReq { url: shown, w: strip.w as u32, h: strip.h as u32, animate };
-            let act = name.is_none().then(|| open(url, 1500, 600));
-            out.push(Part { r: strip, k: Pk::Pic(req, rad), act });
-        }
-        let av = if s.full { bh.clamp(self.px(76.0), self.px(120.0)) } else { self.px(76.0) };
-        let ar = Rect::new(ix, bh - av / 2, av, av);
-        let ring = self.px(4.0);
-        let arad = (av + 2 * ring) * self.round() / 100;
-        let bg = if t.shape.rule == Rule::Double { c.bg } else { c.raised };
-        out.push(Part { r: ar.inset(-ring), k: Pk::Box(bg, bg, arad), act: None });
-        let act = match self.avatar_url(&known, guild, 128) {
-            _ if name.is_some() => None,
-            Some(url) => Some(open(url, 1024, 1024)),
-            None => (!s.full).then_some(Act::FullProfile(user)),
-        };
-        out.push(Part { r: ar, k: Pk::Avatar(Box::new(known.clone())), act });
-        if !preview {
-            out.push(Part { r: ar, k: Pk::Here(self.standing(s), bg), act: None });
-        }
-
-        let mut y = ar.bottom() + self.px(10.0);
-        let line = self.px(20.0);
-        let col = self.d.guild(guild).and_then(|g| g.color_of(user)).map(|r| t.readable(r)).unwrap_or(c.bright);
-        let name = name.map(|n| n.0).unwrap_or_else(|| self.d.user_name(user, guild));
-        let (face, nh) = if s.full { (Face::Big, self.px(36.0)) } else { (Face::Name, line) };
-        let nw = self.tw(&name, face).min(if known.bot { iw - self.px(60.0) } else { iw });
-        out.push(Part { r: Rect::new(ix, y, nw + 1, nh), k: Pk::Label(name, face, col), act: None });
-        if known.bot {
-            self.tag(&mut out, "BOT", ix + nw + self.px(8.0), y + nh / 2);
-        }
-        y += nh;
-        let under = self.handle_of(&known);
-        let pronouns = pick(&own.pronouns, &base.pronouns);
-        out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(under, Face::Small, c.muted), act: None });
-        y += line;
-        if !pronouns.is_empty() {
-            let s = self.veil(&pronouns).into_owned();
-            out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(s, Face::Small, c.text), act: None });
-            y += line;
-        }
-        if !preview {
-            let here = self.standing(s);
-            if let Standing::Asked(Some(at)) = here {
-                self.minute = Some(self.minute.map_or(at, |t| t.min(at)));
-            }
-            out.push(Part {
-                r: Rect::new(ix, y, iw, line),
-                k: Pk::Label(here.words().into(), Face::Small, c.text),
-                act: None,
-            });
-            y += line;
-            if let Some(status) = self.d.friend_status(user) {
-                let s = self.veil(&status).into_owned();
-                out.push(Part { r: Rect::new(ix, y, iw, line), k: Pk::Label(s, Face::Ui, c.text), act: None });
-                y += line;
-            }
-        }
-        let badges: Vec<&str> = full
-            .map_or(vec![], |p| p.profile_badges.iter().map(|b| b.label.as_str()).filter(|l| !l.is_empty()).collect());
-        if !badges.is_empty() {
-            let runs = [Run { text: badges.join(", "), st: 0, span: None }];
-            let tb = self.rich(&runs, t.fonts.size * 0.82, c.accent, iw, guild, false);
-            let (tw, th) = (tb.w, tb.h);
-            out.push(Part { r: Rect::new(ix, y, tw, th), k: Pk::Text(tb, c.accent), act: None });
-            y += th;
-        }
-        y += self.px(8.0);
-        let head = |out: &mut Vec<Part>, y: &mut i32, s: &str| {
-            out.push(Part { r: Rect::new(ix, *y, iw, line), k: Pk::Label(s.into(), Face::Small, c.muted), act: None });
-            *y += line;
-        };
-        let none = Profile::default();
-        let pr = match &s.data {
-            // What is known without asking is shown at once.
-            None => &none,
-            Some(Err(e)) => {
-                head(&mut out, &mut y, &format!("Couldn't load this profile: {e}"));
-                return (out, y);
-            }
-            Some(Ok(pr)) => pr,
-        };
-        // Things in common, which make no sense for oneself.
-        let mut servers: Vec<&MutualGuild> = Vec::new();
-        let mut friends: Vec<&User> = Vec::new();
-        if user != self.d.me.id {
-            servers.extend(pr.mutual_guilds.iter().filter(|g| self.d.guild(g.id).is_some()));
-            friends.extend(&pr.mutual_friends);
-        }
-        if s.full && !(servers.is_empty() && friends.is_empty()) {
-            let mut x = ix;
-            let h = self.px(30.0);
-            for (n, label, many) in [
-                (0, "About".to_string(), 1),
-                (1, format!("Servers in common {}", servers.len()), servers.len()),
-                (2, format!("Friends in common {}", friends.len()), friends.len()),
-            ] {
-                if many == 0 {
-                    continue;
-                }
-                let tw = self.tw(&label, Face::Ui) + self.px(20.0);
-                if x + tw > ix + iw && x > ix {
-                    x = ix;
-                    y += h;
-                }
-                let r = Rect::new(x, y, tw, h);
-                let on = n == s.tab;
-                let (fill, col, act) = match on {
-                    true => (c.selected, c.selected_text, None),
-                    _ => (bg, c.muted, Some(Act::ProfileTab(n))),
-                };
-                out.push(Part { r, k: Pk::Box(fill, fill, rad), act });
-                out.push(Part { r, k: Pk::Centre(label, Face::Ui, col), act: None });
-                x += tw + self.px(4.0);
-            }
-            y += h + self.px(10.0);
-        }
-        if s.full && s.tab > 0 {
-            let (rh, sz) = (self.px(40.0), self.px(32.0));
-            let mut rows: Vec<(Pk, String, String, Act)> = Vec::new();
-            if s.tab == 1 {
-                for m in servers {
-                    let Some(g) = self.d.guild(m.id) else { continue };
-                    let url = (!g.icon.is_empty())
-                        .then(|| format!("{host}/icons/{}/{}.webp?size=128&animated=false", g.id, g.icon));
-                    let sub = if m.nick.is_empty() { String::new() } else { format!("as {}", m.nick) };
-                    let act = self.first_channel(g.id).map_or(Act::Block, Act::Open);
-                    rows.push((Pk::Icon(url, g.name.clone(), g.id), g.name.clone(), sub, act));
-                }
-            } else {
-                rows.extend(friends.into_iter().map(|u| {
-                    let act = Act::FullProfile(u.id);
-                    (Pk::Avatar(Box::new(u.clone())), self.d.direct_name(u).to_string(), self.handle_of(u), act)
-                }));
-            }
-            for (icon, name, sub, act) in rows {
-                // The light reaches out on both sides, so that the pictures stay in line.
-                let r = Rect::new(ix - self.px(8.0), y, iw + self.px(16.0), rh);
-                out.push(Part { r, k: Pk::Hover(rad), act: Some(act) });
-                out.push(Part { r: Rect::new(ix, y + (rh - sz) / 2, sz, sz), k: icon, act: None });
-                let x = ix + sz + self.px(10.0);
-                let nw = self.tw(&name, Face::Name).min(iw / 2) + 1;
-                out.push(Part { r: Rect::new(x, y, nw, rh), k: Pk::Label(name, Face::Name, c.text), act: None });
-                let sx = x + nw + self.px(10.0);
-                let sr = Rect::new(sx, y, ix + iw - sx, rh);
-                out.push(Part { r: sr, k: Pk::Label(sub, Face::Small, c.muted), act: None });
-                y += rh;
-            }
-            return (out, y);
-        }
-        if !preview && !pr.profile_limited {
-            y += self.profile_activity(&mut out, user, guild, Rect::new(ix, y, iw, 0));
-        }
-        let bio = pick(&own.bio, &base.bio);
-        if !bio.is_empty() {
-            y = self.markup(&mut out, &bio, ix, y, iw, guild, None) + self.px(10.0);
-        }
-        if pr.profile_limited {
-            head(&mut out, &mut y, "They only show the rest of their profile to people they know.");
-        }
-        if let Some(o) = pr.timezone_offset {
-            let there = self.cfg.display.utc_clock(crate::now() + o as i64 * 60);
-            head(&mut out, &mut y, &format!("Local time {there}"));
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-            let interval = if self.cfg.display.seconds { 1_000 } else { 60_000 };
-            let left = interval - now.as_millis() as u64 % interval;
-            let wake = Instant::now() + Duration::from_millis(left);
-            self.minute = Some(self.minute.map_or(wake, |t| t.min(wake)));
-        }
-        head(&mut out, &mut y, &format!("On Fluxer since {}", crate::date(unix_secs(user))));
-        if let Some(j) = pr.guild_member.as_ref().and_then(|m| iso_secs(&m.joined_at)) {
-            head(&mut out, &mut y, &format!("Joined this server {}", crate::date(j)));
-        }
-        if !s.full {
-            let names = |v: Vec<String>| {
-                let more = v.len().saturating_sub(4);
-                let s = v.into_iter().take(4).collect::<Vec<_>>().join(", ");
-                if more > 0 {
-                    format!("{s} and {more} more")
-                } else {
-                    s
-                }
-            };
-            let gs = servers.iter().filter_map(|g| self.d.guild(g.id)).map(|g| g.name.clone()).collect::<Vec<_>>();
-            let fs = friends.iter().map(|u| self.d.direct_name(u).to_string()).collect::<Vec<_>>();
-            for (title, v) in [("Servers in common", gs), ("Friends in common", fs)] {
-                if v.is_empty() {
-                    continue;
-                }
-                y += self.px(6.0);
-                head(&mut out, &mut y, title);
-                let runs = [Run { text: names(v), st: 0, span: None }];
-                let tb = self.rich(&runs, t.fonts.size, c.text, iw, guild, false);
-                let (tw, th) = (tb.w, tb.h);
-                out.push(Part { r: Rect::new(ix, y, tw, th), k: Pk::Text(tb, c.text), act: None });
-                y += th;
-            }
-        }
-        if !pr.connected_accounts.is_empty() && !self.cfg.streamer {
-            y += self.px(6.0);
-            head(&mut out, &mut y, "Elsewhere");
-            for a in &pr.connected_accounts {
-                let link = !a.url.is_empty();
-                let tw = self.tw(&a.name, Face::Ui).min(iw) + 1;
-                let k = Pk::Label(a.name.clone(), Face::Ui, if link { c.link } else { c.text });
-                let act = link.then(|| self.leads(crate::links::plain(&a.name, &a.url), &a.url));
-                out.push(Part { r: Rect::new(ix, y, tw, self.px(24.0)), k, act });
-                y += self.px(24.0);
-            }
-        }
-        // Roles, highest first, each in its own colour.
-        let mut roles: Vec<(i32, String, u32)> = Vec::new();
-        if let Some(g) = self.d.guild(guild) {
-            let ids = g.members.get(&user).map(|m| m.roles.clone()).unwrap_or_default();
-            let all = ids.iter().filter_map(|r| g.roles.get(r));
-            roles.extend(all.map(|r| (-r.position, r.name.clone(), r.color)));
-        }
-        roles.sort();
-        if !roles.is_empty() {
-            y += self.px(6.0);
-            head(&mut out, &mut y, "Roles");
-            let (h, gap) = (self.px(22.0), self.px(5.0));
-            let mut rx = ix;
-            for (_, name, color) in roles {
-                let col = if color == 0 { c.text } else { t.readable(color) };
-                let rw = (self.tw(&name, Face::Small) + self.px(14.0)).min(iw);
-                if rx + rw > ix + iw && rx > ix {
-                    rx = ix;
-                    y += h + gap;
-                }
-                let r = Rect::new(rx, y, rw, h);
-                out.push(Part { r, k: Pk::Box(c.border, bg, rad.min(h / 2)), act: None });
-                out.push(Part { r: r.inset(self.px(2.0)), k: Pk::Centre(name, Face::Small, col), act: None });
-                rx += rw + gap;
-            }
-            y += h + gap;
-        }
-        if !preview && !self.cfg.streamer {
-            y += self.px(6.0);
-            let act = Some(Act::EditNote(user));
-            match self.d.notes.get(&user).cloned() {
-                Some(note) => {
-                    head(&mut out, &mut y, "Private note");
-                    let runs = [Run { text: note, st: 0, span: None }];
-                    let tb = self.rich(&runs, t.fonts.size, c.text, iw, guild, false);
-                    let (tw, th) = (tb.w, tb.h);
-                    out.push(Part { r: Rect::new(ix, y, tw, th), k: Pk::Text(tb, c.text), act });
-                    y += th;
-                }
-                None => {
-                    let s = "Add a private note";
-                    let r = Rect::new(ix, y, self.tw(s, Face::Small) + 1, line);
-                    out.push(Part { r, k: Pk::Label(s.into(), Face::Small, c.link), act });
-                    y += line;
-                }
-            }
-        }
-        (out, y)
-    }
-
-    fn copy_handle(&self, user: Id) -> Act {
-        Act::CopyText(self.d.users.get(&user).map(|u| self.handle_of(u)).unwrap_or_default())
-    }
-
-    fn profile_view(&mut self, cv: &mut Canvas, s: &mut Sheet) -> f32 {
-        let user = s.user;
-        let m = self.px(8.0);
-        let (sw, sh) = self.size;
-        let w = self.px(if s.full { 620.0 } else { 330.0 }).min(sw - if s.full { 4 * m } else { 0 });
-        let (out, y) = self.profile_parts(s, w, None);
-        let y = y + self.px(8.0);
-        // The two that copy go on a line of their own when all don't fit on one.
-        let copy = [("Copy ID", Act::CopyText(user.to_string())), ("Copy username", self.copy_handle(user))];
-        let two = !s.full && {
-            let mut all = vec!["Full profile", "Copy ID", "Copy username"];
-            if user == self.d.me.id {
-                all.push("Edit profile");
-            } else if self.can_message(user) {
-                all.push("Open chat");
-            }
-            let words: i32 = all.iter().map(|s| self.tw(s, Face::Ui)).sum();
-            words + all.len() as i32 * self.px(12.0) > w - self.px(32.0) && w >= self.px(260.0)
-        };
-        let second = if two { self.px(36.0) } else { 0 };
-        let buttons = self.px(if s.full { 56.0 } else { 52.0 }) + second;
-        let quick = self.can_write_card(user);
-        let write = self.card_field_height() + m;
-        let foot = buttons + if quick { write } else { 0 };
-        let (at, full) = (s.at, s.full);
-        // A page has a steady height, so switching tabs doesn't move it.
-        let steady = self.px(720.0).min(sh - 4 * m);
-        let place = |y: i32| {
-            if full {
-                return Rect::new((sw - w) / 2, (sh - steady) / 2, w, steady);
-            }
-            let h = (y + foot).min(sh - 2 * m);
-            Rect::new((at.0 + m).min(sw - w - m).max(0), at.1.min(sh - h - m).max(m), w, h)
-        };
-        // While the rest of a profile comes in, how it looked before and how far that is.
-        let before = self.card_filled().map(|part| {
-            let data = s.data.take();
-            let (out, y) = self.profile_parts(s, w, None);
-            s.data = data;
-            (out, y + self.px(8.0), part)
-        });
-        let r = match &before {
-            Some((_, was, part)) => {
-                self.motion.card = place(*was).union(&place(y));
-                place(was + ((y - was) as f32 * part) as i32)
-            }
-            None => place(y),
-        };
-        self.panel(cv, r);
-        let edge = self.px(3.0);
-        let body = Rect::new(r.x, r.y + edge, r.w, r.h - foot - edge);
-        let scroll = s.scroll.min((y - (r.h - foot)).max(0) as f32);
-        let guild = self.guild_of(self.chan);
-        let old = cv.push_clip(body);
-        self.lively = true;
-        let from = before.map(|(was, _, part)| {
-            let n = self.hits.len();
-            self.parts_view(cv, &was, (r.x, r.y - scroll as i32), body, 0, guild);
-            self.hits.truncate(n);
-            let was = cv.copy(cv.clip);
-            let inner = Rect::new(body.x + edge, body.y, body.w - 2 * edge, body.h);
-            cv.fill(
-                inner,
-                if self.theme.shape.rule == Rule::Double { self.theme.colors.bg } else { self.theme.colors.raised },
-            );
-            (was, part)
-        });
-        self.parts_view(cv, &out, (r.x, r.y - scroll as i32), body, 0, guild);
-        self.lively = false;
-        if let Some((was, part)) = from {
-            cv.blend_from(cv.clip, &was, part);
-        }
-        cv.clip = old;
-        let mut acts: Vec<(&str, Act)> = Vec::new();
-        if user == self.d.me.id {
-            acts.push(("Edit profile", Act::Settings(crate::me::Page::Profile)));
-        } else if self.can_message(user) {
-            if quick {
-                let pad = self.px(if s.full { 24.0 } else { 16.0 });
-                let field = Rect::new(r.x + pad, r.bottom() - foot + m, r.w - 2 * pad, write - m);
-                self.card_field(cv, s, field);
-            }
-            acts.push(("Open chat", Act::Message(user)));
-        }
-        if !s.full {
-            acts.push(("Full profile", Act::FullProfile(user)));
-        }
-        let below = if two { copy.to_vec() } else { Vec::new() };
-        if !two {
-            acts.extend(copy);
-        }
-        if s.full {
-            // Asking, or answering, is worth a button. The rest is in the menu.
-            let first = self.bond_items(user).into_iter().next();
-            acts.extend(first.and_then(|(label, act)| match label.as_str() {
-                "Add friend" => Some(("Add friend", act)),
-                "Accept friend request" => Some(("Accept request", act)),
-                "Unblock" => Some(("Unblock", act)),
-                _ => None,
-            }));
-        }
-        if s.full && user != self.d.me.id {
-            if !self.cfg.streamer
-                && !self.hits.iter().any(|h| matches!(h.act, Act::EditNote(_)) && h.r.h >= self.px(16.0))
-            {
-                acts.push(("Private note", Act::EditNote(user)));
-            }
-            acts.push(("More", Act::PersonMenu(user, self.guild_of(self.chan))));
-        }
-        if y > r.h - foot {
-            // More is below than fits.
-            let inner = Rect::new(body.x + edge, body.bottom(), body.w - 2 * edge, self.px(1.0));
-            cv.fill(inner, self.theme.colors.border);
-        }
-        let gap = self.px(4.0);
-        let k = self.px(32.0);
-        let mut b = Rect::new(r.x + self.px(if s.full { 24.0 } else { 16.0 }), r.bottom() - buttons + m, 0, k);
-        let end = r.right() - 2 * m - if s.full { k + gap } else { 0 };
-        let labels: i32 = acts.iter().map(|(label, _)| self.tw(label, Face::Ui)).sum();
-        let mut pad = ((end - b.x + gap - labels) / acts.len() as i32 - gap).min(self.px(20.0));
-        if pad < self.px(6.0) {
-            // The person's menu also has their profile, ID and friend actions.
-            b.x = r.x + m;
-            acts.truncate(1);
-            acts.push(("More", Act::PersonMenu(user, self.guild_of(self.chan))));
-            let labels = self.tw(acts[0].0, Face::Ui) + self.tw("More", Face::Ui);
-            pad = self.px(20.0).min(((end - b.x - gap - labels) / 2).max(0));
-        }
-        for (i, (label, act)) in acts.into_iter().enumerate() {
-            b.w = (self.tw(label, Face::Ui) + pad).min(end - b.x);
-            self.button(cv, b, label, act, i == 0);
-            b.x += b.w + gap;
-        }
-        b = Rect { x: r.x + self.px(16.0), y: b.y + second, ..b };
-        for (label, act) in below {
-            b.w = (self.tw(label, Face::Ui) + pad).min(end - b.x);
-            self.button(cv, b, label, act, false);
-            b.x += b.w + gap;
-        }
-        if s.full {
-            let x = Rect::new(r.right() - k - 2 * m, b.y, k, k);
-            self.cross(cv, x, Act::Close);
-        }
-        scroll
-    }
-
-    /// The card inside `r`, only to look at.
-    pub fn preview_card(&mut self, cv: &mut Canvas, r: Rect, s: &Sheet, name: Option<(String, Id)>) {
-        let guild = name.as_ref().map_or(0, |n| n.1);
-        let (out, y) = self.profile_parts(s, r.w, name);
-        let r = Rect::new(r.x, r.y, r.w, (y + self.px(12.0)).min(r.h));
-        self.panel(cv, r);
-        let old = cv.push_clip(r.inset(self.px(3.0)));
-        let n = self.hits.len();
-        self.lively = true;
-        self.parts_view(cv, &out, (r.x, r.y), r, 0, guild);
-        self.lively = false;
-        self.hits.truncate(n);
-        cv.clip = old;
-    }
-
     fn menu_view(&mut self, cv: &mut Canvas, x: i32, y: i32, items: &[(String, Act)]) {
         let t = self.theme.clone();
         let c = &t.colors;
@@ -5227,7 +4764,7 @@ impl App {
             // A volume has its percentage behind it.
             let more = match a {
                 Act::Volume(_) => self.tw("100%", Face::Small) + self.px(8.0),
-                Act::PickStream(_) => self.px(24.0),
+                Act::PickStream(_) | Act::Overview(_) => self.px(24.0),
                 _ => 0,
             };
             w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0) + tail);
@@ -5275,8 +4812,8 @@ impl App {
                 self.hits.last_mut().unwrap().r = seen;
                 continue;
             }
-            if let Act::PickStream(conn) = a {
-                self.stream_row(cv, row, view, s, conn, self.watches(conn));
+            if let Some(on) = self.ticked(a, self.watch.as_ref()) {
+                self.tick_row(cv, row, view, s, a.clone(), on);
                 continue;
             }
             if let Act::Quicks(id) = a {
