@@ -268,14 +268,14 @@ fn decode(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
         let mut all = frames(&file)?;
         // A broken file can give the same error without an end.
         let (first, wait) =
-            all.by_ref().take(9).find_map(|f| f.ok()).map(|f| (fit(f.buffer(), r.w, r.h), delay(&f)))?;
+            all.by_ref().take(9).find_map(|f| f.ok()).map(|f| (fit_rgba(f.buffer(), r.w, r.h), delay(&f)))?;
         // Many a GIF is only a picture.
         if all.next().is_none() {
             return Some(Decoded::Still(first));
         }
         return Some(Decoded::Anim(Moving { file, first, wait, canvas: canvas as usize, step: step as usize }));
     }
-    still(&bytes, kind, moves, u64::MAX, |im| Some(Decoded::Still(fit(&im, r.w, r.h))))
+    still(&bytes, kind, moves, u64::MAX, |im| Some(Decoded::Still(fit_dyn(&im, r.w, r.h))))
 }
 
 fn film(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
@@ -385,36 +385,250 @@ fn progressive(b: &[u8]) -> bool {
 }
 
 /// Scales to exactly w by h, cropping the longer side, and premultiplies.
-fn fit(im: &impl GenericImageView<Pixel = Rgba<u8>>, w: u32, h: u32) -> Img {
-    let (iw, ih) = im.dimensions();
-    let (w, h) = (w.max(1), h.max(1));
+fn crop_box(iw: u32, ih: u32, w: u32, h: u32) -> (u32, u32, u32, u32) {
     let (cw, ch) = if iw as u64 * h as u64 > ih as u64 * w as u64 {
         (((ih as u64 * w as u64) / h as u64).max(1) as u32, ih)
     } else {
         (iw, ((iw as u64 * h as u64) / w as u64).clamp(1, ih as u64) as u32)
     };
-    let view = imageops::crop_imm(im, (iw - cw) / 2, (ih - ch) / 2, cw, ch);
+    ((iw - cw) / 2, (ih - ch) / 2, cw, ch)
+}
+
+#[inline]
+fn pack_rgba(r: u32, g: u32, b: u32, a: u32, opaque: &mut bool) -> u32 {
+    if a == 255 {
+        0xff00_0000 | (r << 16) | (g << 8) | b
+    } else if a == 0 {
+        *opaque = false;
+        0
+    } else {
+        *opaque = false;
+        (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
+    }
+}
+
+/// Crops an RGBA8 slice and premultiplies without intermediate buffers.
+fn premul_rgba_crop(raw: &[u8], iw: u32, x0: u32, y0: u32, cw: u32, ch: u32) -> Img {
+    let stride = iw as usize * 4;
+    let x_off = x0 as usize * 4;
+    let row_bytes = cw as usize * 4;
+    let mut px = Vec::with_capacity(cw as usize * ch as usize);
+    let mut opaque = true;
+    for y in y0 as usize..(y0 + ch) as usize {
+        let row = &raw[y * stride + x_off..][..row_bytes];
+        for p in row.as_chunks::<4>().0 {
+            px.push(pack_rgba(p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32, &mut opaque));
+        }
+    }
+    Img { w: cw, h: ch, px, opaque }
+}
+
+/// Crops an RGB8 slice into an opaque premultiplied Img.
+fn premul_rgb_crop(raw: &[u8], iw: u32, x0: u32, y0: u32, cw: u32, ch: u32) -> Img {
+    let stride = iw as usize * 3;
+    let x_off = x0 as usize * 3;
+    let row_bytes = cw as usize * 3;
+    let mut px = Vec::with_capacity(cw as usize * ch as usize);
+    for y in y0 as usize..(y0 + ch) as usize {
+        let row = &raw[y * stride + x_off..][..row_bytes];
+        for p in row.as_chunks::<3>().0 {
+            px.push(0xff00_0000 | ((p[0] as u32) << 16) | ((p[1] as u32) << 8) | p[2] as u32);
+        }
+    }
+    Img { w: cw, h: ch, px, opaque: true }
+}
+
+/// Exact box bounds matching `image::imageops::thumbnail` (`ceil`-aligned windows).
+fn thumbnail_bounds(src: u32, dst: u32) -> Option<Vec<(usize, usize)>> {
+    let ratio = src as f32 / dst as f32;
+    let mut out = Vec::with_capacity(dst as usize);
+    for o in 0..dst {
+        let lo_f = o as f32 * ratio;
+        let hi_f = lo_f + ratio;
+        let lo = (lo_f.ceil() as u32).clamp(0, src - 1);
+        let hi = (hi_f.ceil() as u32).clamp(lo, src);
+        if lo == hi {
+            return None;
+        }
+        out.push((lo as usize, hi as usize));
+    }
+    Some(out)
+}
+
+/// Single-pass box downscale + premultiply directly from RGBA8 rows, bit-exact with `thumbnail`.
+fn shrink_rgba(
+    raw: &[u8],
+    iw: u32,
+    (x0, y0, cw, _ch): (u32, u32, u32, u32),
+    xs: &[(usize, usize)],
+    ys: &[(usize, usize)],
+) -> Img {
+    let stride = iw as usize * 4;
+    let x_off = x0 as usize * 4;
+    let cw_u = cw as usize;
+    let mut col_sum = vec![[0u32; 4]; cw_u];
+    let mut px = Vec::with_capacity(xs.len() * ys.len());
+    let mut opaque = true;
+    for &(y_lo_rel, y_hi_rel) in ys {
+        let (y_lo, y_hi) = (y0 as usize + y_lo_rel, y0 as usize + y_hi_rel);
+        let rows = (y_hi - y_lo) as u64;
+        for (slot, p) in col_sum.iter_mut().zip(raw[y_lo * stride + x_off..][..cw_u * 4].as_chunks::<4>().0) {
+            *slot = [p[0] as u32, p[1] as u32, p[2] as u32, p[3] as u32];
+        }
+        for y in y_lo + 1..y_hi {
+            for (slot, p) in col_sum.iter_mut().zip(raw[y * stride + x_off..][..cw_u * 4].as_chunks::<4>().0) {
+                slot[0] += p[0] as u32;
+                slot[1] += p[1] as u32;
+                slot[2] += p[2] as u32;
+                slot[3] += p[3] as u32;
+            }
+        }
+        for &(lo, hi) in xs {
+            let (mut r, mut g, mut b, mut a) = (0u64, 0u64, 0u64, 0u64);
+            for s in &col_sum[lo..hi] {
+                r += s[0] as u64;
+                g += s[1] as u64;
+                b += s[2] as u64;
+                a += s[3] as u64;
+            }
+            let n = rows * (hi - lo) as u64;
+            let half = n / 2;
+            px.push(pack_rgba(
+                ((r + half) / n) as u32,
+                ((g + half) / n) as u32,
+                ((b + half) / n) as u32,
+                ((a + half) / n) as u32,
+                &mut opaque,
+            ));
+        }
+    }
+    Img { w: xs.len() as u32, h: ys.len() as u32, px, opaque }
+}
+
+/// Single-pass box downscale directly from RGB8 rows into an opaque Img, bit-exact with `thumbnail`.
+fn shrink_rgb(
+    raw: &[u8],
+    iw: u32,
+    (x0, y0, cw, _ch): (u32, u32, u32, u32),
+    xs: &[(usize, usize)],
+    ys: &[(usize, usize)],
+) -> Img {
+    let stride = iw as usize * 3;
+    let x_off = x0 as usize * 3;
+    let cw_u = cw as usize;
+    let mut col_sum = vec![[0u32; 3]; cw_u];
+    let mut px = Vec::with_capacity(xs.len() * ys.len());
+    for &(y_lo_rel, y_hi_rel) in ys {
+        let (y_lo, y_hi) = (y0 as usize + y_lo_rel, y0 as usize + y_hi_rel);
+        let rows = (y_hi - y_lo) as u64;
+        for (slot, p) in col_sum.iter_mut().zip(raw[y_lo * stride + x_off..][..cw_u * 3].as_chunks::<3>().0) {
+            *slot = [p[0] as u32, p[1] as u32, p[2] as u32];
+        }
+        for y in y_lo + 1..y_hi {
+            for (slot, p) in col_sum.iter_mut().zip(raw[y * stride + x_off..][..cw_u * 3].as_chunks::<3>().0) {
+                slot[0] += p[0] as u32;
+                slot[1] += p[1] as u32;
+                slot[2] += p[2] as u32;
+            }
+        }
+        for &(lo, hi) in xs {
+            let (mut r, mut g, mut b) = (0u64, 0u64, 0u64);
+            for s in &col_sum[lo..hi] {
+                r += s[0] as u64;
+                g += s[1] as u64;
+                b += s[2] as u64;
+            }
+            let n = rows * (hi - lo) as u64;
+            let half = n / 2;
+            px.push(
+                0xff00_0000
+                    | ((((r + half) / n) as u32) << 16)
+                    | ((((g + half) / n) as u32) << 8)
+                    | ((b + half) / n) as u32,
+            );
+        }
+    }
+    Img { w: xs.len() as u32, h: ys.len() as u32, px, opaque: true }
+}
+
+pub(super) fn fit_rgba(im: &image::RgbaImage, w: u32, h: u32) -> Img {
+    let (iw, ih) = im.dimensions();
+    let (w, h) = (w.max(1), h.max(1));
+    let crop @ (x0, y0, cw, ch) = crop_box(iw, ih, w, h);
     if (cw, ch) == (w, h) {
-        premul(&*view)
+        premul_rgba_crop(im.as_raw(), iw, x0, y0, cw, ch)
+    } else if w < cw {
+        if let (Some(xs), Some(ys)) = (thumbnail_bounds(cw, w), thumbnail_bounds(ch, h)) {
+            shrink_rgba(im.as_raw(), iw, crop, &xs, &ys)
+        } else {
+            let view = imageops::crop_imm(im, x0, y0, cw, ch);
+            premul(&imageops::thumbnail(&*view, w, h))
+        }
+    } else if w as u64 * h as u64 > 1 << 20 {
+        // Enlarging it well takes four times the memory. Drawing it does that too.
+        premul_rgba_crop(im.as_raw(), iw, x0, y0, cw, ch)
+    } else {
+        let view = imageops::crop_imm(im, x0, y0, cw, ch);
+        premul(&imageops::resize(&*view, w, h, imageops::FilterType::Triangle))
+    }
+}
+
+fn premul_view(v: &impl GenericImageView<Pixel = Rgba<u8>>) -> Img {
+    let mut px = Vec::with_capacity(v.width() as usize * v.height() as usize);
+    let mut opaque = true;
+    px.extend(v.pixels().map(|(_, _, p)| {
+        let [r, g, b, a] = p.0.map(|v| v as u32);
+        pack_rgba(r, g, b, a, &mut opaque)
+    }));
+    Img { w: v.width(), h: v.height(), px, opaque }
+}
+
+fn fit_generic(im: &impl GenericImageView<Pixel = Rgba<u8>>, w: u32, h: u32) -> Img {
+    let (iw, ih) = im.dimensions();
+    let (x0, y0, cw, ch) = crop_box(iw, ih, w, h);
+    let view = imageops::crop_imm(im, x0, y0, cw, ch);
+    if (cw, ch) == (w, h) {
+        premul_view(&*view)
     } else if w < cw {
         premul(&imageops::thumbnail(&*view, w, h))
     } else if w as u64 * h as u64 > 1 << 20 {
-        // Enlarging it well takes four times the memory. Drawing it does that too.
-        premul(&*view)
+        premul_view(&*view)
     } else {
         premul(&imageops::resize(&*view, w, h, imageops::FilterType::Triangle))
     }
 }
 
-pub(crate) fn premul(im: &impl GenericImageView<Pixel = Rgba<u8>>) -> Img {
-    let mut px = Vec::with_capacity(im.width() as usize * im.height() as usize);
-    let mut opaque = true;
-    px.extend(im.pixels().map(|(_, _, p)| {
-        let [r, g, b, a] = p.0.map(|v| v as u32);
-        opaque &= a == 255;
-        (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
-    }));
-    Img { w: im.width(), h: im.height(), px, opaque }
+fn fit_dyn(im: &DynamicImage, w: u32, h: u32) -> Img {
+    let (w, h) = (w.max(1), h.max(1));
+    match im {
+        DynamicImage::ImageRgba8(buf) => fit_rgba(buf, w, h),
+        DynamicImage::ImageRgb8(buf) => {
+            let (iw, ih) = buf.dimensions();
+            let crop @ (x0, y0, cw, ch) = crop_box(iw, ih, w, h);
+            if (cw, ch) == (w, h) {
+                premul_rgb_crop(buf.as_raw(), iw, x0, y0, cw, ch)
+            } else if w < cw {
+                if let (Some(xs), Some(ys)) = (thumbnail_bounds(cw, w), thumbnail_bounds(ch, h)) {
+                    shrink_rgb(buf.as_raw(), iw, crop, &xs, &ys)
+                } else {
+                    let view = imageops::crop_imm(buf, x0, y0, cw, ch);
+                    let resized = imageops::thumbnail(&*view, w, h);
+                    premul_rgb_crop(resized.as_raw(), w, 0, 0, w, h)
+                }
+            } else if w as u64 * h as u64 > 1 << 20 {
+                premul_rgb_crop(buf.as_raw(), iw, x0, y0, cw, ch)
+            } else {
+                let view = imageops::crop_imm(buf, x0, y0, cw, ch);
+                let resized = imageops::resize(&*view, w, h, imageops::FilterType::Triangle);
+                premul_rgb_crop(resized.as_raw(), w, 0, 0, w, h)
+            }
+        }
+        _ => fit_generic(im, w, h),
+    }
+}
+
+pub(crate) fn premul(im: &image::RgbaImage) -> Img {
+    premul_rgba_crop(im.as_raw(), im.width(), 0, 0, im.width(), im.height())
 }
 
 pub struct Anim {
@@ -1239,5 +1453,38 @@ mod tests {
 
         let (d, most, _) = weigh(|| open(&stretched(8000, 8000, 1), &req(420, 420, false)));
         assert!(d.is_none() && most < 2, "{most} MB");
+    }
+
+    #[test]
+    fn fast_downscale_and_premul_match_reference_bit_for_bit() {
+        for ((iw, ih), (w, h)) in
+            [((40, 20), (16, 8)), ((128, 128), (40, 40)), ((100, 73), (37, 27)), ((96, 54), (42, 24))]
+        {
+            let rgba = RgbaImage::from_fn(iw, ih, |x, y| {
+                Rgba([
+                    ((x * 17 + y * 31) % 256) as u8,
+                    ((x * 53 + y * 7) % 256) as u8,
+                    ((x * 11 + y * 43) % 256) as u8,
+                    ((x * 29 + y * 13) % 256) as u8,
+                ])
+            });
+            let fast = fit_rgba(&rgba, w, h);
+            let ref_img = fit_generic(&DynamicImage::ImageRgba8(rgba), w, h);
+            assert_eq!((fast.w, fast.h, fast.opaque), (ref_img.w, ref_img.h, ref_img.opaque));
+            assert_eq!(fast.px, ref_img.px, "mismatch at ({iw}x{ih} -> {w}x{h})");
+
+            let rgb = image::RgbImage::from_fn(iw, ih, |x, y| {
+                image::Rgb([
+                    ((x * 19 + y * 23) % 256) as u8,
+                    ((x * 41 + y * 5) % 256) as u8,
+                    ((x + y * 37) % 256) as u8,
+                ])
+            });
+            let dyn_rgb = DynamicImage::ImageRgb8(rgb);
+            let fast_rgb = fit_dyn(&dyn_rgb, w, h);
+            let ref_rgb = fit_generic(&dyn_rgb, w, h);
+            assert_eq!((fast_rgb.w, fast_rgb.h, fast_rgb.opaque), (ref_rgb.w, ref_rgb.h, ref_rgb.opaque));
+            assert_eq!(fast_rgb.px, ref_rgb.px, "rgb mismatch at ({iw}x{ih} -> {w}x{h})");
+        }
     }
 }
