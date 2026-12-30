@@ -1167,9 +1167,14 @@ fn plane(r: &mut Rows, data: &[u8], w: usize, y: usize, down: &Mix, across: &Mix
 }
 
 #[inline(always)]
-fn paint(to: &mut [u32], rows: &[Rows; 3], full: bool) {
-    // BT.601, as browsers send screens, in 1/256.
-    let (black, light, rv, gu, gv, bu) = if full { (0, 256, 359, 88, 183, 454) } else { (16, 298, 409, 100, 208, 516) };
+fn paint(to: &mut [u32], rows: &[Rows; 3], full: bool, hd: bool) {
+    // In 1/256. Browsers send screens as BT.601, and say so when it is BT.709.
+    let (black, light, rv, gu, gv, bu) = match (full, hd) {
+        (false, false) => (16, 298, 409, 100, 208, 516),
+        (true, false) => (0, 256, 359, 88, 183, 454),
+        (false, true) => (16, 298, 459, 55, 136, 541),
+        (true, true) => (0, 256, 403, 48, 120, 475),
+    };
     let [y, u, v] = rows.each_ref().map(|r| &r.out);
     for (((to, y), u), v) in to.iter_mut().zip(y).zip(u).zip(v) {
         let (l, u, v) = ((y - black) * light + 128, u - 128, v - 128);
@@ -1191,7 +1196,7 @@ fn draw(lines: &mut [u32], wide: usize, x: usize, top: usize, p: &Picture, mix: 
             let (w, n) = if i == 0 { (p.w, 0) } else { (half, 2) };
             plane(&mut rows[i], data, w, y, &mix[n], &mix[n + 1]);
         }
-        paint(&mut line[x..][..len], &rows, p.full);
+        paint(&mut line[x..][..len], &rows, p.full, p.hd);
     }
 }
 
@@ -1254,7 +1259,7 @@ impl Picture {
             (0..w * h).map(|i| if (i / w).is_multiple_of(8) { 235 } else { 60 + (i % w * 120 / w) as u8 }).collect();
         let u = (0..hw * hh).map(|i| (60 + i % hw * 8 / hw * 18) as u8).collect();
         let v = (0..hw * hh).map(|i| (200 - i % hw * 8 / hw * 16) as u8).collect();
-        Picture { w, h, planes: [y, u, v], full: false }
+        Picture { w, h, planes: [y, u, v], ..Picture::default() }
     }
 }
 
@@ -1264,7 +1269,7 @@ mod tests {
 
     fn flat(w: usize, h: usize, yuv: [u8; 3], full: bool) -> Picture {
         let n = w.div_ceil(2) * h.div_ceil(2);
-        Picture { w, h, planes: [vec![yuv[0]; w * h], vec![yuv[1]; n], vec![yuv[2]; n]], full }
+        Picture { w, h, planes: [vec![yuv[0]; w * h], vec![yuv[1]; n], vec![yuv[2]; n]], full, hd: false }
     }
 
     #[test]
@@ -1313,19 +1318,26 @@ mod tests {
 
     #[test]
     fn colours_come_out_right_at_every_size() {
-        for (yuv, full, rgb) in [
-            ([16, 128, 128], false, 0x000000),
-            ([235, 128, 128], false, 0xffffff),
-            ([82, 90, 240], false, 0xff0000),
-            ([145, 54, 34], false, 0x00ff00),
-            ([41, 240, 110], false, 0x0000ff),
-            ([255, 128, 128], true, 0xffffff),
-            ([0, 128, 128], true, 0x000000),
+        for (yuv, (full, hd), rgb) in [
+            ([16, 128, 128], (false, false), 0x000000),
+            ([235, 128, 128], (false, false), 0xffffff),
+            ([82, 90, 240], (false, false), 0xff0000),
+            ([145, 54, 34], (false, false), 0x00ff00),
+            ([41, 240, 110], (false, false), 0x0000ff),
+            ([255, 128, 128], (true, false), 0xffffff),
+            ([0, 128, 128], (true, false), 0x000000),
+            ([235, 128, 128], (false, true), 0xffffff),
+            ([63, 102, 240], (false, true), 0xff0000),
+            ([173, 42, 26], (false, true), 0x00ff00),
+            ([32, 240, 118], (false, true), 0x0000ff),
+            ([54, 99, 255], (true, true), 0xff0000),
+            ([182, 30, 12], (true, true), 0x00ff00),
+            ([18, 255, 116], (true, true), 0x0000ff),
         ] {
             for (w, h) in [(64, 36), (33, 17), (200, 113), (1, 1), (7, 90)] {
                 let mut buf = vec![0u32; (w * h) as usize];
                 let clip = Rect::new(0, 0, w, h);
-                Canvas { buf: &mut buf, w, clip }.video(clip, &flat(65, 35, yuv, full));
+                Canvas { buf: &mut buf, w, clip }.video(clip, &Picture { hd, ..flat(65, 35, yuv, full) });
                 for p in buf {
                     for s in [16, 8, 0] {
                         let (a, b) = ((p >> s & 255) as i32, rgb >> s & 255);

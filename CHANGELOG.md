@@ -26,6 +26,14 @@
 
 **Voice**
 
+- Streams run much more smoothly. nyxr drew at most about 40 pictures a second and showed each
+  one the moment it came. Now it shows all 60, evenly, and waits just as long as the
+  connection needs: hardly at all on a good one, up to a quarter of a second on a bad one.
+- Pictures that get lost on the way are asked for sooner, so that a stream no longer stops.
+- On Linux nyxr shows AV1, H.265 and VP9 too, also encrypted. Before, everyone in the call got
+  H.264 or VP8 because of nyxr, which is less sharp. A computer that is too slow for one of
+  them goes back to those by itself.
+- The colours of streams in BT.709 are right.
 - Someone who lost their connection and came back to a voice channel no longer stays listed
   there after they leave.
 

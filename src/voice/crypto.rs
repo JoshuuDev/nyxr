@@ -350,12 +350,46 @@ impl Secret {
                 let whole = frame.first()? & 1 == 0;
                 self.open_after(frame, if whole { 10 } else { 3 })
             }
-            Codec::H264 => {
-                let head = slice_at(frame)? + 2;
+            Codec::H264 | Codec::H265 => {
+                let head = slice_at(codec, frame)? + if codec == Codec::H264 { 2 } else { 3 };
                 let (head, rest) = frame.split_at_checked(head)?;
                 self.open_after(&[head, &unescape(rest)].concat(), head.len())
             }
+            Codec::Vp9 => self.open_after(frame, 0),
+            Codec::Av1 => self.open_av1(frame),
         }
+    }
+
+    /// AV1 is a row of parts (OBUs). Their heads stay readable, and the last one has what the
+    /// others end with: the number of the key, the nonce and the tag.
+    fn open_av1(&self, frame: &[u8]) -> Option<Vec<u8>> {
+        const NOTE: usize = 34;
+        let (body, note) = frame.split_at_checked(frame.len().checked_sub(NOTE)?)?;
+        let note = note.strip_prefix(&[0x2a, 32, 0x4c, 0x4b, 1])?;
+        let (mut clear, mut locked, mut hidden) = (vec![], vec![], vec![]);
+        let mut at = 0;
+        while at < body.len() {
+            let (head, len) = obu(&body[at..])?;
+            let end = at + head + len;
+            // A frame or its header begins with a byte that the server reads.
+            let head = at + head + usize::from(matches!(body[at] >> 3 & 15, 3 | 6)).min(len);
+            clear.extend(&body[at..head]);
+            locked.extend(&body[head..end]);
+            hidden.push(head..end);
+            at = end;
+        }
+        locked.extend(&note[13..]);
+        let nonce = note[1..13].try_into().ok()?;
+        let mut open = vec![0; locked.len() - 16];
+        // Encoders begin with a mark that is locked too, but never sent.
+        [&[][..], &[0x12, 0]].iter().find_map(|mark| self.gcm.open(nonce, &[mark, &clear], &locked, &mut open).ok())?;
+        let (mut out, mut from) = (body.to_vec(), &open[..]);
+        for r in hidden {
+            let (part, rest) = from.split_at(r.len());
+            out[r].copy_from_slice(part);
+            from = rest;
+        }
+        Some(out)
     }
 
     fn open_after(&self, frame: &[u8], head: usize) -> Option<Vec<u8>> {
@@ -371,10 +405,28 @@ impl Secret {
     }
 }
 
-/// Where the first part of an H.264 frame begins that holds a bit of the picture.
-fn slice_at(frame: &[u8]) -> Option<usize> {
+/// How long the head of a part of an AV1 frame is, and what follows it.
+fn obu(b: &[u8]) -> Option<(usize, usize)> {
+    let first = *b.first()?;
+    // The top and the bottom bit are never set, and each has its size here.
+    if first & 0x83 != 2 {
+        return None;
+    }
+    let at = 1 + usize::from(first >> 2 & 1);
+    let size = b.get(at..)?;
+    let n = size.iter().take(4).position(|v| v & 0x80 == 0)? + 1;
+    let len = size[..n].iter().rev().fold(0, |len, v| len << 7 | (v & 0x7f) as usize);
+    (len <= b.len() - at - n).then_some((at + n, len))
+}
+
+/// Where the first part of an H.264 or H.265 frame begins that holds a bit of the picture.
+fn slice_at(codec: Codec, frame: &[u8]) -> Option<usize> {
+    let slice = |b: u8| match codec {
+        Codec::H265 => matches!(b >> 1 & 63, 0..=9 | 16..=21),
+        _ => matches!(b & 31, 1 | 5),
+    };
     let mut at = frame.windows(4).enumerate().filter(|(_, w)| w[..3] == [0, 0, 1]);
-    at.find(|(_, w)| matches!(w[3] & 31, 1 | 5)).map(|(i, _)| i + 3)
+    at.find(|(_, w)| slice(w[3])).map(|(i, _)| i + 3)
 }
 
 /// Takes out the bytes that keep encrypted data from looking like a start of a part.
@@ -467,12 +519,23 @@ pub mod tests {
             for cut in 0..sealed.len() {
                 assert!(ours.open_picture(codec, &sealed[..cut]).is_none());
             }
-            // All but the last byte, the number of the key: there is only one key.
-            for i in 0..sealed.len() - 1 {
+            // All but the number of the key: there is only one key.
+            let number = sealed.len() - if codec == Codec::Av1 { 29 } else { 1 };
+            for i in (0..sealed.len()).filter(|i| *i != number) {
                 let mut bad = sealed.clone();
                 bad[i] ^= 1;
                 assert!(ours.open_picture(codec, &bad).is_none(), "{codec:?} with byte {i} changed");
             }
+        }
+    }
+
+    /// The mark at the beginning of a frame is locked with it, and then not sent.
+    #[test]
+    fn av1_opens_without_its_mark() {
+        let ours = Secret::new("the key");
+        for (_, _, plain, sealed) in frames().into_iter().filter(|f| f.0 == Codec::Av1) {
+            assert_eq!(plain[..2], [0x12, 0]);
+            assert_eq!(ours.open_picture(Codec::Av1, &sealed[2..]).as_deref(), Some(&plain[2..]));
         }
     }
 
@@ -483,7 +546,8 @@ pub mod tests {
             let b = noise(n, n as usize % 200);
             Codec::ALL.iter().for_each(|c| assert!(s.open_picture(*c, &b).is_none()));
             assert!(unescape(&b).len() <= b.len());
-            if let Some(at) = slice_at(&b) {
+            assert!(obu(&b).is_none_or(|(head, len)| head + len <= b.len()));
+            if let Some(at) = slice_at(Codec::H264, &b) {
                 assert!(at >= 3 && at < b.len() && b[at - 3..at] == [0, 0, 1] && matches!(b[at] & 31, 1 | 5));
             }
         }
@@ -510,7 +574,7 @@ pub mod tests {
             assert!(!e.windows(3).any(|w| matches!(w, [0, 0, 0..=2])), "a start code is left");
             assert_eq!(unescape(&e), b);
         }
-        assert_eq!(slice_at(&[0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x65]), Some(9));
-        assert_eq!(slice_at(&[0, 0, 0, 1, 0x67, 9, 0, 0, 1]), None);
+        assert_eq!(slice_at(Codec::H264, &[0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x65]), Some(9));
+        assert_eq!(slice_at(Codec::H264, &[0, 0, 0, 1, 0x67, 9, 0, 0, 1]), None);
     }
 }
