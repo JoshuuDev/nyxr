@@ -87,6 +87,8 @@ pub struct Desk {
     pub pictures: Pictures,
     /// How many people have each role.
     pub counts: HashMap<Id, u32>,
+    /// Who was just given a role or lost it. Fluxer's search only learns of it later.
+    given: HashMap<(Id, Id), bool>,
     /// Who has the open role.
     pub holders: Option<(Id, Result<Vec<User>, String>)>,
     /// Who fits what is searched for.
@@ -116,6 +118,8 @@ pub enum News {
     Channel(Result<Box<Channel>, String>),
     Picked(Of, &'static str, u64, String, Vec<u8>),
     Shown(Of, String, Option<(Img, u32, u32)>),
+    /// A role was given to someone, or taken away.
+    Gave(Id, Id, bool),
     /// Someone whose name was asked for.
     Known(Box<User>),
 }
@@ -175,6 +179,22 @@ impl Desk {
 
     pub fn has(&self, of: Of, key: &str) -> bool {
         self.new.get(&of).is_some_and(|f| f.contains_key(key))
+    }
+
+    /// Who has a role, once that is known.
+    pub fn holding(&self, role: Id) -> Option<Vec<User>> {
+        let (_, Ok(all)) = self.holders.as_ref().filter(|h| h.0 == role)? else { return None };
+        let now = |u: Id| self.given.get(&(role, u)).copied();
+        let new = self.given.iter().filter(|(k, on)| k.0 == role && **on).map(|(k, _)| k.1);
+        let new = new.filter(|u| !all.iter().any(|x| x.id == *u)).filter_map(|u| self.known(u));
+        Some(new.chain(all.iter().filter(|u| now(u.id) != Some(false))).cloned().collect())
+    }
+
+    /// How many people have a role.
+    pub fn count(&self, role: Id) -> Option<u32> {
+        // The list is exact as long as it isn't cut off.
+        let listed = self.holding(role).map(|v| v.len() as u32).filter(|n| *n < 100);
+        listed.or_else(|| self.counts.get(&role).copied())
     }
 
     pub fn known(&self, u: Id) -> Option<&User> {
@@ -845,7 +865,17 @@ impl App {
                         a.desk.counts = v.into_iter().filter_map(|(k, n)| Some((k.parse().ok()?, n))).collect();
                     }
                     News::Known(u) => drop(a.desk.known.insert(u.id, *u)),
-                    News::Holders(role, r) => a.desk.holders = Some((role, r)),
+                    News::Gave(role, user, on) => {
+                        a.desk.given.insert((role, user), on);
+                    }
+                    News::Holders(role, r) => {
+                        if let Ok(v) = &r {
+                            // What it knows by now needs no reminder.
+                            let has = |u| v.iter().any(|x| x.id == u);
+                            a.desk.given.retain(|(r, u), on| *r != role || has(*u) != *on);
+                        }
+                        a.desk.holders = Some((role, r));
+                    }
                     News::Found(q, r) => {
                         if a.desk.look("people").trim() == q {
                             match r {
@@ -1211,5 +1241,18 @@ mod tests {
         // The first rule for someone.
         let new = [("3".to_string(), rule_value(false, 1, 0))];
         assert_eq!(with_rules(vec![], &new, |_| Value::Null).unwrap()[0]["type"], json!(1));
+    }
+
+    #[test]
+    fn a_role_just_given_shows_before_the_search_knows() {
+        let user = |id| User { id, ..Default::default() };
+        let mut d = Desk { holders: Some((9, Ok(vec![user(1), user(2)]))), ..Default::default() };
+        d.known.insert(3, user(3));
+        d.given.extend([((9, 3), true), ((9, 1), false), ((8, 2), false)]);
+        let ids: Vec<Id> = d.holding(9).unwrap().iter().map(|u| u.id).collect();
+        assert_eq!(ids, [3, 2]);
+        assert_eq!((d.count(9), d.count(8)), (Some(2), None));
+        assert_eq!(role_given("/guilds/1/members/2/roles/3"), Some((1, 2, 3)));
+        assert_eq!(role_given("/guilds/1/members/@me/roles/3"), None);
     }
 }

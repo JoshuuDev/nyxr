@@ -67,6 +67,13 @@ pub struct Req {
     pub(crate) change: Option<Box<Change>>,
 }
 
+/// The server, person and role of a request that gives a role or takes it away.
+fn role_given(path: &str) -> Option<(Id, Id, Id)> {
+    let (guild, rest) = path.strip_prefix("/guilds/")?.split_once("/members/")?;
+    let (user, role) = rest.split_once("/roles/")?;
+    Some((guild.parse().ok()?, user.parse().ok()?, role.parse().ok()?))
+}
+
 pub fn req(method: &'static str, path: String, body: Value, done: &'static str) -> Req {
     Req { method, path, body, done, why: String::new(), open: false, change: None }
 }
@@ -765,10 +772,14 @@ impl App {
         if let Some(change) = r.change.take() {
             return self.net.job(move |h| Some(Ev::Done(page, change.send(r, h))));
         }
-        let from = self.chan;
+        let (from, tx) = (self.chan, self.net.tx.clone());
         self.net.side(move |h| {
             let body = (!r.body.is_null()).then_some(r.body);
             let res = h.call(r.method, &r.path, body);
+            if let (Ok(_), Some((guild, user, role))) = (&res, role_given(&r.path)) {
+                let on = r.method == "PUT";
+                tx(Ev::Desk(guild, Box::new(desk::News::Gave(role, user, on))));
+            }
             if let (true, Ok(c)) = (r.open, res.as_ref().map(|b| serde_json::from_slice(b).unwrap_or_default())) {
                 return Some(Ev::Fetched(Box::new(c), 0, from));
             }

@@ -88,7 +88,7 @@ impl App {
         };
         v.push(Item::Text(note));
         for r in Self::ranked(g).into_iter().filter(|r| r.id != id && r.name.to_lowercase().contains(&q)) {
-            let n = a.desk.counts.get(&r.id).copied();
+            let n = a.desk.count(r.id);
             let locked = !self.rules(g, r);
             let sub = match (locked, r.managed) {
                 (true, _) => "Above your own",
@@ -138,7 +138,7 @@ impl App {
                 face: None,
                 text: if r.id == id { "Default permissions".into() } else { r.name.clone() },
                 sub: if r.id == id { "@everyone".into() } else { String::new() },
-                end: a.desk.counts.get(&r.id).map(|n| n.to_string()).unwrap_or_default(),
+                end: a.desk.count(r.id).map(|n| n.to_string()).unwrap_or_default(),
                 act: Act::Admin(id, Page::Role(r.id)),
                 alt: Some(Act::Order(crate::order::Do::Role(id, r.id))),
                 on: r.id == open,
@@ -159,7 +159,7 @@ impl App {
         let mut v = Vec::new();
         if !everyone {
             let tab = |s: &str, n: u8| {
-                let s = match (n, a.desk.counts.get(&id)) {
+                let s = match (n, a.desk.count(id)) {
                     (2, Some(c)) => format!("{s} ({c})"),
                     _ => s.to_string(),
                 };
@@ -324,10 +324,8 @@ impl App {
         if live {
             v.push(self.field_item(a, Of::Look, "people", "Add someone", "", "Find someone to give this role", true));
             if !a.desk.look("people").trim().is_empty() {
-                let held = |u: &User| match &a.desk.holders {
-                    Some((role, Ok(all))) if *role == r.id => all.iter().any(|x| x.id == u.id),
-                    _ => false,
-                };
+                let now = a.desk.holding(r.id).unwrap_or_default();
+                let held = |u: &User| now.iter().any(|x| x.id == u.id);
                 v.extend(self.people_items(a, |u| {
                     let act = Act::Do(Box::new(req("PUT", path(u.id), Value::Null, "Role added.")));
                     (!held(u)).then_some(("Add", act))
@@ -336,8 +334,9 @@ impl App {
         }
         v.push(Item::head("Members with this role"));
         match &a.desk.holders {
-            Some((role, Ok(all))) if *role == r.id => {
-                for u in all {
+            Some((role, Ok(_))) if *role == r.id => {
+                let all = a.desk.holding(r.id).unwrap_or_default();
+                for u in &all {
                     let mut acts = Vec::new();
                     if live {
                         let what = format!("Remove {} from {}?", r.name, self.name_in(Some(a), id, u.id));
