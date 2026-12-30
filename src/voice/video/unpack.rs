@@ -130,7 +130,8 @@ mod tests {
         let secret = Arc::new(Secret::new("the key"));
         for screen in [Arc::new(Screen::new("a", 1)), Screen::camera("b", 2)] {
             let (tx, rx) = mpsc::channel();
-            let mut reel = Reel::start(screen.clone(), Some(secret.clone()), move || tx.send(()).unwrap(), || {});
+            let mut reel =
+                Reel::start(screen.clone(), Some(secret.clone()), Arc::default(), move || tx.send(()).unwrap(), || {});
             reel.push(Piece {
                 codec,
                 data: sealed.clone().into(),

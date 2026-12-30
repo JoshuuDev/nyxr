@@ -169,6 +169,7 @@ impl Call {
                 talking,
                 blocked: false,
                 watching: vec![],
+                able: Arc::default(),
             };
             if let Some(why) = run.keep(grant) {
                 (run.tell)(News::Failed(why));
@@ -293,6 +294,7 @@ struct Run {
     blocked: bool,
     /// The screen on show.
     watching: Vec<(Arc<Screen>, u8)>,
+    able: Arc<video::Able>,
 }
 
 /// One of the two WebRTC connections.
@@ -1024,8 +1026,8 @@ impl Run {
     }
 
     fn film(&self, s: &mut Session) -> Result<(), String> {
-        if s.refused != video::refused() {
-            s.refused = video::refused();
+        if s.refused != self.able.refused() {
+            s.refused = self.able.refused();
             s.greet(Duration::ZERO);
         }
         for (sid, f) in &mut s.films {
@@ -1040,7 +1042,8 @@ impl Run {
                 s.out.push(wire::picture(sid, true, f.quality));
                 let (tell, nudge) = (self.tell.clone(), self.nudge.again());
                 let ring = move || nudge.iter().for_each(Wake::ring);
-                f.reel = Some(Reel::start(w.clone(), s.secret.clone(), move || tell(News::Picture), ring));
+                let shown = move || tell(News::Picture);
+                f.reel = Some(Reel::start(w.clone(), s.secret.clone(), self.able.clone(), shown, ring));
                 w.lost.store(true, Relaxed);
             }
             if w.lost.swap(false, Relaxed) {
@@ -1287,7 +1290,7 @@ impl Session {
             channel: None,
             open: false,
             hello: None,
-            refused: video::refused(),
+            refused: 0,
             begged: false,
             subs: vec![],
             films: HashMap::new(),
@@ -1488,7 +1491,8 @@ mod tests {
 
     /// Watches a stream of tests/stream.py as a window would, and notes when each picture was
     /// drawn and when it was sent, which the picture says in stripes at its top. NYXR_WATCH holds
-    /// the address, token, secret, connection, seconds, width and height of the window, and a file.
+    /// the address, token, secret, connections with commas between, seconds, width and height of
+    /// the window, and a file. Several streams share the window.
     #[test]
     #[cfg(target_os = "linux")]
     #[ignore = "needs a voice server"]
@@ -1506,12 +1510,16 @@ mod tests {
         let call = Call::start(grant, choice, HashMap::new(), Arc::default(), tell).unwrap();
         // LiveKit's command line tool sends everything as a camera.
         let camera = std::env::var_os("NYXR_CAMERA").is_some();
-        let screen = if camera { Screen::camera(v[3], 77) } else { Arc::new(Screen::new(v[3], 77)) };
-        call.watch(vec![(screen.clone(), 2)]);
-        let (w, h): (i32, i32) = (v[5].parse().unwrap(), v[6].parse().unwrap());
+        let screen = |conn| if camera { Screen::camera(conn, 77) } else { Arc::new(Screen::new(conn, 77)) };
+        let screens: Vec<_> = v[3].split(',').map(screen).collect();
+        call.watch(screens.iter().map(|s| (s.clone(), 2)).collect());
+        let across = (screens.len() as f32).sqrt().ceil() as i32;
+        let (w, h): (i32, i32) = (v[5].parse::<i32>().unwrap() / across, v[6].parse::<i32>().unwrap() / across);
         let mut buf = vec![0; (w * h) as usize];
         let mut out = std::io::BufWriter::new(std::fs::File::create(v[7]).unwrap());
-        let until = Instant::now() + Duration::from_secs(v[4].parse().unwrap());
+        let (mut drawn, mut spent) = (0u32, Duration::ZERO);
+        let began = Instant::now();
+        let until = began + Duration::from_secs(v[4].parse().unwrap());
         while Instant::now() < until {
             match news.recv_timeout(Duration::from_millis(100)) {
                 Ok(News::Picture) => {}
@@ -1523,23 +1531,52 @@ mod tests {
                 }
                 Err(_) => continue,
             }
-            let p = screen.pic.lock().unwrap();
-            let bit = |i: usize| p.planes[0].get(16 * p.w + i * 32 + 16).is_some_and(|v| *v > 128);
-            let stamp = (0..32).fold(0u32, |n, i| n << 1 | bit(i) as u32);
-            let clip = Rect::new(0, 0, w, h);
-            Canvas { buf: &mut buf, w, clip }.video(clip, &p);
-            let size = (p.w, p.h);
-            drop(p);
-            if screen.drawn() {
-                call.seen();
+            for (n, screen) in screens.iter().enumerate().filter(|(_, s)| s.fresh()) {
+                let p = screen.pic.lock().unwrap();
+                let bit = |i: usize| p.planes[0].get(16 * p.w + i * 32 + 16).is_some_and(|v| *v > 128);
+                let stamp = (0..32).fold(0u32, |n, i| n << 1 | bit(i) as u32);
+                let clip = Rect::new(0, 0, w, h);
+                let drawing = Instant::now();
+                Canvas { buf: &mut buf, w, clip }.video(clip, &p);
+                (drawn, spent) = (drawn + 1, spent + drawing.elapsed());
+                let size = (p.w, p.h);
+                drop(p);
+                if screen.drawn() {
+                    call.seen();
+                }
+                let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                // SAFETY: a valid clock and room for its time.
+                unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+                let us = t.tv_sec * 1_000_000 + t.tv_nsec / 1000;
+                writeln!(out, "{us} {stamp} {} {} {:?} {n}", size.0, size.1, screen.state()).unwrap();
             }
-            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-            // SAFETY: a valid clock and room for its time.
-            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-            let us = t.tv_sec * 1_000_000 + t.tv_nsec / 1000;
-            writeln!(out, "{us} {stamp} {} {} {:?}", size.0, size.1, screen.state()).unwrap();
         }
-        println!("ended {:?}", screen.state());
+        // How much of this computer it took, and what it sent: the voice, and requests.
+        // SAFETY: a struct of numbers, filled by the system.
+        let used = unsafe {
+            let mut used = std::mem::zeroed::<libc::rusage>();
+            libc::getrusage(libc::RUSAGE_SELF, &mut used);
+            used
+        };
+        let cpu = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        let net = std::fs::read_to_string("/proc/net/dev").unwrap();
+        let sent: Vec<f64> = net
+            .lines()
+            .filter(|l| l.contains("vethc"))
+            .flat_map(|l| l.split_whitespace())
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let secs = began.elapsed().as_secs_f64();
+        let (bytes, packets) = (sent.get(8).unwrap_or(&0.), sent.get(9).unwrap_or(&0.));
+        println!(
+            "used: {:.2} cores, {} MB, {:.2} Mbit/s and {:.0} packets a second sent, {:.1} ms to draw each",
+            (cpu(used.ru_utime) + cpu(used.ru_stime)) / secs,
+            used.ru_maxrss / 1024,
+            bytes * 8e-6 / secs,
+            packets / secs,
+            spent.as_secs_f64() * 1000. / drawn.max(1) as f64
+        );
+        println!("ended {:?}", screens[0].state());
     }
 
     /// Twenty seconds of a shared screen, on a clock of its own. One in `rare` packets is lost, and

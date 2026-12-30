@@ -149,11 +149,19 @@ pub fn look() -> Vec<Codec> {
 
 // ---- libavcodec ----
 
-/// The ones that turned out to be of no use on this computer, a bit for each.
-static REFUSED: AtomicU8 = AtomicU8::new(0);
+/// What the players of one call know about this computer. The next call tries everything anew.
+#[derive(Default)]
+pub struct Able {
+    /// The formats that turned out to be of no use, a bit for each.
+    refused: AtomicU8,
+    /// How many streams and cameras are being unpacked.
+    players: AtomicUsize,
+}
 
-pub fn refused() -> u8 {
-    REFUSED.load(Relaxed)
+impl Able {
+    pub fn refused(&self) -> u8 {
+        self.refused.load(Relaxed)
+    }
 }
 
 /// What to tell others that we can show.
@@ -577,6 +585,7 @@ impl Reel {
     pub fn start(
         screen: Arc<Screen>,
         secret: Option<Arc<Secret>>,
+        able: Arc<Able>,
         tell: impl Fn() + Send + 'static,
         nudge: impl Fn() + Send + 'static,
     ) -> Reel {
@@ -586,9 +595,11 @@ impl Reel {
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         crate::net::spawn("screen", move || {
+            able.players.fetch_add(1, Relaxed);
             let mut p = Player {
                 screen,
                 secret,
+                able,
                 tell,
                 nudge,
                 dec: None,
@@ -597,6 +608,7 @@ impl Reel {
                 need: true,
                 asked: None,
                 bad: 0,
+                unfit: 0,
                 told: None,
                 next: Picture::default(),
                 hard: 0,
@@ -604,6 +616,7 @@ impl Reel {
                 tally: Tally::default(),
             };
             p.run(&rx, &left, &done);
+            p.able.players.fetch_sub(1, Relaxed);
             // What it took goes back to the system.
             drop(p);
             crate::give_back_memory();
@@ -646,6 +659,7 @@ struct Tally {
 struct Player<T, N> {
     screen: Arc<Screen>,
     secret: Option<Arc<Secret>>,
+    able: Arc<Able>,
     tell: T,
     nudge: N,
     dec: Option<Decoder>,
@@ -657,6 +671,8 @@ struct Player<T, N> {
     asked: Option<Instant>,
     /// Whole pictures in a row that were of no use.
     bad: u32,
+    /// The same, of those that were unlocked: the format is to blame.
+    unfit: u32,
     /// When the window was told of a picture that it hasn't drawn.
     told: Option<Instant>,
     /// Room for the next one, so that the window never waits while it is copied.
@@ -699,20 +715,9 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             };
             waiting.fetch_sub(p.cost(), Relaxed);
             let began = Instant::now();
-            match self.take(&p) {
-                Ok(new) => held |= new,
-                Err(e) => {
-                    self.stuck(&e, p.key);
-                    if self.bad > 2 {
-                        self.refuse(p.codec);
-                    }
-                    // What follows builds on it, up to the next whole picture.
-                    let useless = self.queue.iter().position(|(p, _)| p.key).unwrap_or(self.queue.len());
-                    let cost = self.queue.drain(..useless).map(|(p, _)| p.cost()).sum();
-                    waiting.fetch_sub(cost, Relaxed);
-                    self.need = self.queue.is_empty();
-                }
-            }
+            let (new, cost) = self.unpack(&p);
+            held |= new;
+            waiting.fetch_sub(cost, Relaxed);
             let now = Instant::now();
             // Longer at once, shorter bit by bit, so that few are late.
             self.work = (now - began).max(self.work.mul_f32(0.98));
@@ -721,7 +726,7 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             let behind = self.queue.front().is_some_and(|(_, due)| *due <= now) && now < last + SOMETHING;
             if held && !behind {
                 held = false;
-                if self.ready() {
+                if self.ready(p.codec) {
                     std::thread::sleep(due.saturating_duration_since(Instant::now()));
                     last = Instant::now();
                     self.publish(stop);
@@ -729,6 +734,34 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             }
             self.note(p.codec);
         }
+    }
+
+    /// Says whether there is a new picture, and how much left the line because it is of no use.
+    fn unpack(&mut self, p: &Piece) -> (bool, usize) {
+        let open = match &self.secret {
+            Some(s) => s.open_picture(p.codec, &p.data),
+            None => Some(p.data.to_vec()),
+        };
+        let Some(open) = open else { return (false, self.failed("it is locked with another key", p.key)) };
+        match self.decode(p.codec, &open) {
+            Ok(new) => (new, 0),
+            Err(e) => {
+                self.unfit += p.key as u32;
+                self.refuse_unfit(p.codec);
+                (false, self.failed(&e, p.key))
+            }
+        }
+    }
+
+    /// Drops what builds on a frame that was of no use, up to the next whole picture.
+    fn failed(&mut self, why: &str, key: bool) -> usize {
+        // Something later is missing as well, and what comes now builds on that.
+        let need = self.need;
+        self.stuck(why, key);
+        let useless = self.queue.iter().position(|(p, _)| p.key).unwrap_or(self.queue.len());
+        let cost = self.queue.drain(..useless).map(|(p, _)| p.cost()).sum();
+        self.need = need || self.queue.is_empty();
+        cost
     }
 
     /// Puts a piece in line. Says whether it is of any use.
@@ -757,7 +790,9 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
         }
         let t = std::mem::replace(&mut self.tally, Tally { since: Some(Instant::now()), ..Tally::default() });
         let wait = self.pace.wait().as_millis();
-        self.hard = if t.work.as_secs_f32() > HARD * secs { self.hard + 1 } else { 0 };
+        // Of several, all are slow because there are so many. Another format wouldn't help.
+        let alone = self.able.players.load(Relaxed) == 1;
+        self.hard = if alone && t.work.as_secs_f32() > HARD * secs { self.hard + 1 } else { 0 };
         if self.hard > 1 {
             self.refuse(codec);
         }
@@ -780,40 +815,45 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
         crate::trace::note(text);
     }
 
-    fn take(&mut self, p: &Piece) -> Res<bool> {
-        let open = match &self.secret {
-            Some(s) => s.open_picture(p.codec, &p.data).ok_or("it is locked with another key")?,
-            None => p.data.to_vec(),
-        };
+    fn decode(&mut self, codec: Codec, data: &[u8]) -> Res<bool> {
         #[cfg(not(any(windows, target_os = "macos")))]
-        let codec = Some(p.codec);
+        let same = self.dec.as_ref().is_some_and(|d| d.codec == Some(codec));
         #[cfg(any(windows, target_os = "macos"))]
-        let codec = p.codec;
-        if self.dec.as_ref().is_none_or(|d| d.codec != codec) {
+        let same = self.dec.as_ref().is_some_and(|d| d.codec == codec);
+        if !same {
             self.dec = None;
             #[cfg(not(any(windows, target_os = "macos")))]
-            let d = Decoder::new(Av::load()?, p.codec)?;
+            let d = Decoder::new(Av::load()?, codec)?;
             #[cfg(any(windows, target_os = "macos"))]
-            let d = Decoder::new(p.codec)?;
+            let d = Decoder::new(codec)?;
             self.dec = Some(d);
         }
-        self.dec.as_mut().map_or(Ok(false), |d| d.decode(&open))
+        self.dec.as_mut().map_or(Ok(false), |d| d.decode(data))
+    }
+
+    fn refuse_unfit(&self, codec: Codec) {
+        if self.unfit > 2 {
+            self.refuse(codec);
+        }
     }
 
     /// Asks for something else than this, if every client has something else.
     fn refuse(&self, codec: Codec) {
         let bit = 1 << codec as u8;
-        if !codec.common() && REFUSED.fetch_or(bit, Relaxed) & bit == 0 {
+        if !codec.common() && self.able.refused.fetch_or(bit, Relaxed) & bit == 0 {
             crate::trace::note(|| format!("stream: no more {} on this computer", codec.name()));
             (self.nudge)();
         }
     }
 
     /// Copies the picture out of the decoder.
-    fn ready(&mut self) -> bool {
+    fn ready(&mut self, codec: Codec) -> bool {
         let Some(d) = &mut self.dec else { return false };
         let given = d.give(&mut self.next);
         if let Err(e) = &given {
+            // More colour or finer steps than can be shown here. That is up to whoever shares it.
+            self.unfit += 1;
+            self.refuse_unfit(codec);
             self.stuck(e, true);
         }
         given.is_ok()
@@ -829,7 +869,7 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             self.screen.set(State::Playing);
             !self.screen.fresh.swap(true, Relaxed)
         };
-        self.bad = 0;
+        (self.bad, self.unfit) = (0, 0);
         self.tally.shown += 1;
         // One word about it is enough until it has been drawn.
         if given {
@@ -1014,27 +1054,76 @@ mod tests {
         }
     }
 
+    fn piece(codec: Codec, data: &[u8], key: bool, gap: bool) -> Piece {
+        Piece { codec, data: data.into(), at: Instant::now(), time: 0, key, gap }
+    }
+
+    /// What is refused after four times this, as a whole picture each.
+    fn refused_after(codec: Codec, data: &[u8], key: Option<&str>) -> Vec<Codec> {
+        let able = Arc::default();
+        // Far enough apart that each is shown.
+        let nth = |i: u64| {
+            let p = piece(codec, data, true, false);
+            Piece { at: p.at + Duration::from_millis(i * 40), time: i as i64 * 40_000, ..p }
+        };
+        play_with(&able, (0..4).map(nth).collect(), key);
+        let left = offered(able.refused());
+        formats().iter().copied().filter(|c| !left.contains(c)).collect()
+    }
+
     #[test]
-    fn a_new_codec_that_is_of_no_use_is_not_offered_again() {
-        if av().is_none() || !look().contains(&Codec::Vp9) {
+    fn only_a_format_that_is_of_no_use_is_refused() {
+        if av().is_none() || !formats().contains(&Codec::Vp9) {
             return;
         }
-        let bad = |codec| {
-            (0..4).map(move |_| Piece {
-                codec,
-                data: vec![0; 99].into(),
-                at: Instant::now(),
-                time: 0,
-                key: true,
-                gap: false,
-            })
+        assert_eq!(refused_after(Codec::H264, &[0; 99], None), [], "there is always something that everyone can show");
+        assert_eq!(refused_after(Codec::Vp9, &[0; 99], None), [Codec::Vp9]);
+        // It has as much colour as brightness, which is unpacked but can't be shown.
+        let rich = crate::prefs::unbase64("okmDQgAAggBiwAcEg4MJQAAGYAAAZz//HS/////kmF////85MOomoAA=").unwrap();
+        assert_eq!(refused_after(Codec::Vp9, &rich, None), [Codec::Vp9]);
+        // Another key says nothing about the format.
+        let sealed = frames().into_iter().find(|f| f.0 == Codec::Vp9).unwrap().3;
+        assert_eq!(refused_after(Codec::Vp9, &sealed, Some("another")), []);
+        assert_eq!(refused_after(Codec::Vp9, &sealed, Some("the key")), []);
+    }
+
+    #[test]
+    fn a_later_hole_is_remembered_when_something_before_it_fails() {
+        if av().is_none() {
+            return;
+        }
+        let mut p = Player {
+            screen: Arc::new(Screen::new("a", 77)),
+            secret: None,
+            able: Arc::default(),
+            tell: || {},
+            nudge: || {},
+            dec: None,
+            queue: VecDeque::new(),
+            pace: Pace::default(),
+            need: false,
+            asked: None,
+            bad: 0,
+            unfit: 0,
+            told: None,
+            next: Picture::default(),
+            hard: 0,
+            work: Duration::ZERO,
+            tally: Tally::default(),
         };
-        play(bad(Codec::H264).collect(), None);
-        assert_eq!(refused(), 0, "there is always something that everyone can show");
-        play(bad(Codec::Vp9).collect(), None);
-        assert_eq!(refused(), 1 << Codec::Vp9 as u8);
-        let left = offered(refused());
-        assert!(!left.contains(&Codec::Vp9) && left.contains(&Codec::H264) && left.contains(&Codec::Vp8));
+        let vp8: Vec<_> = frames().into_iter().filter(|f| f.0 == Codec::Vp8).map(|f| f.2).collect();
+        let next = |i: usize, key, gap| piece(Codec::Vp8, &vp8[i], key, gap);
+        // The first is broken, a whole one and what follows it are in line, and then one is missing.
+        let broken = piece(Codec::Vp8, &[0; 99], false, false);
+        assert!(p.admit(next(0, true, false)) && p.admit(next(1, false, false)));
+        assert!(!p.admit(next(3, false, true)));
+        p.unpack(&broken);
+        assert_eq!(p.queue.len(), 2, "the whole one stays");
+        assert!(!p.admit(next(4, false, false)), "this builds on the one that is missing");
+        assert!(p.admit(next(0, true, false)));
+        // Without a hole, what follows the whole one is of use.
+        p.unpack(&broken);
+        assert!(p.admit(next(1, false, false)));
     }
 
     #[test]
@@ -1101,11 +1190,15 @@ mod tests {
 
     /// Sends frames through the thread, and says how the screen ends up.
     fn play(pieces: Vec<Piece>, key: Option<&str>) -> (State, usize, bool) {
+        play_with(&Arc::default(), pieces, key)
+    }
+
+    fn play_with(able: &Arc<Able>, pieces: Vec<Piece>, key: Option<&str>) -> (State, usize, bool) {
         let screen = Arc::new(Screen::new("a", 77));
         let (over, done) = mpsc::channel();
         let over = Mutex::new(over);
         let tell = move || over.lock().unwrap().send(()).unwrap_or_default();
-        let mut r = Reel::start(screen.clone(), key.map(|k| Arc::new(Secret::new(k))), tell, || {});
+        let mut r = Reel::start(screen.clone(), key.map(|k| Arc::new(Secret::new(k))), able.clone(), tell, || {});
         pieces.into_iter().for_each(|p| r.push(p));
         // The thread is done when it has let go of the other end.
         let until = Instant::now() + Duration::from_secs(5);
