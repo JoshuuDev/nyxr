@@ -89,9 +89,12 @@ fn place(at: i32, room: i32, size: i32, mid: f32) -> (i32, f32) {
     if size <= room {
         return (at + (room - size) / 2, 0.5);
     }
-    let x = (at as f32 + room as f32 / 2.0 - mid * size as f32) as i32;
-    let x = x.clamp(at + room - size, at);
-    (x, (at + room / 2 - x) as f32 / size as f32)
+    // This runs for every picture. With `mid` taken from the whole pixels below,
+    // the view would creep a little further each time.
+    let half = room as f32 / 2.0 / size as f32;
+    let mid = mid.max(half).min(1.0 - half);
+    let x = (at as f32 + room as f32 / 2.0 - mid * size as f32).round() as i32;
+    (x.clamp(at + room - size, at), mid)
 }
 
 /// Fluxer's name for someone's screen.
@@ -1265,6 +1268,21 @@ mod tests {
     fn flat(w: usize, h: usize, yuv: [u8; 3], full: bool) -> Picture {
         let n = w.div_ceil(2) * h.div_ceil(2);
         Picture { w, h, planes: [vec![yuv[0]; w * h], vec![yuv[1]; n], vec![yuv[2]; n]], full }
+    }
+
+    #[test]
+    fn an_enlarged_picture_stays_where_it_is() {
+        for room in [853, 854, 1279, 1440] {
+            for mid in [0.0, 0.31, 0.5, 0.68, 1.0] {
+                let (x, first) = place(292, room, room * 3 + 1, mid);
+                let mut now = (x, first);
+                for _ in 0..300 {
+                    now = place(292, room, room * 3 + 1, now.1);
+                }
+                assert_eq!(now, (x, first), "{mid} of {room}");
+                assert!(x <= 292 && x + room * 3 + 1 >= 292 + room, "no empty space beside it");
+            }
+        }
     }
 
     #[test]

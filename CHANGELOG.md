@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An enlarged stream stays where you put it. In some window sizes it crept towards a
+  corner by itself.
+
 ## 0.9.0
 
 - Watch several shared screens side by side, up to four at a time. Press **Choose
