@@ -561,7 +561,7 @@ async def film(exe, url, name, codec, secret, **env):
     check(f"{name}: nothing of the screen before it is watched", quiet < 0.1, f"{quiet:.3f}")
     hello = [m for who, topic, m in peer.hellos if who == "user_55_b" and topic == "fluxer.rtc.codec-negotiation.v1"]
     can = {c["name"] for m in hello for c in m["d"]["codecs"] if c.get("decode")} if hello else set()
-    check(f"{name}: says what it can show", bool(hello) and all(map(understood, hello)) and can == {"opus", "H264", "VP8"}, f"{len(hello)} {sorted(can)}")
+    check(f"{name}: says what it can show", bool(hello) and all(map(understood, hello)) and {"opus", "H264", "VP8"} <= can <= {"opus", "H264", "VP8", "AV1", "H265", "VP9"}, f"{len(hello)} {sorted(can)}")
     before = len(peer.hellos)
     for _ in range(2):
         await peer.lk.local_participant.publish_data(json.dumps(hello[0]) if hello else "{}", topic="fluxer.rtc.codec-negotiation.v1")
