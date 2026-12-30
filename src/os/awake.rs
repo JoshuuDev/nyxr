@@ -241,7 +241,7 @@ mod system {
     }
 
     pub fn hold(p: Part) -> Option<Hold> {
-        let mut words = crate::os::wide(&format!("{WHO}: {}", why(p)));
+        let mut words = crate::os::wide(format!("{WHO}: {}", why(p)));
         let context = REASON_CONTEXT {
             // POWER_REQUEST_CONTEXT_VERSION
             Version: 0,

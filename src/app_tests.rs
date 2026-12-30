@@ -3655,6 +3655,33 @@ fn an_empty_field_brings_nothing_back_from_another() {
     d.a.act(Act::Switcher);
     ctrl(&mut d.a, "z");
     assert!(matches!(&d.a.popup, Some(Popup::Switcher { q, .. }) if q.is_empty()));
+    d.a.act(Act::Close);
+    // The same question about two things, and the same place on two pages.
+    let ask = |path: &str| {
+        let r = crate::admin::req("POST", path.into(), Value::Null, "");
+        let Act::Ask(a) = crate::admin::ask("Name".into(), "", "", "name", r) else { panic!() };
+        Popup::Ask(*a)
+    };
+    d.a.popup = Some(ask("/one"));
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    d.a.popup = Some(ask("/two"));
+    ctrl(&mut d.a, "z");
+    assert!(matches!(&d.a.popup, Some(Popup::Ask(a)) if a.q.is_empty()));
+}
+
+#[test]
+fn a_filter_that_was_clicked_can_be_undone() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("a draft");
+    d.a.key(KeyIn { k: K::Left, text: String::new(), ctrl: false, shift: false, alt: false });
+    d.a.act(Act::Search);
+    d.a.act(Act::SearchTool(crate::find::Tool::Add("from:")));
+    assert_eq!(d.a.search.as_ref().unwrap().q, "from:");
+    d.a.key(KeyIn { k: K::Char, text: "z".into(), ctrl: true, shift: false, alt: false });
+    assert_eq!(d.a.search.as_ref().unwrap().q, "");
 }
 
 #[test]

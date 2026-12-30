@@ -6,7 +6,7 @@ use super::*;
 use crate::canvas::Canvas;
 use crate::net::{enc, Ev, Http};
 use crate::voice::Picture;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 
 /// How often to look for a first picture, how many times, and how long one stays good.
 const FIRST: Duration = Duration::from_secs(1);
@@ -16,8 +16,8 @@ const AGAIN: Duration = Duration::from_secs(4 * 60);
 /// How long one may take, and its removal.
 const SEND: Duration = Duration::from_secs(10);
 const REMOVE: Duration = Duration::from_secs(3);
-/// When to try the removal again if no answer comes.
-const AFTER: [u64; 5] = [0, 3, 10, 30, 60];
+/// How long to wait before each try to remove one. Nobody leaves before the second.
+const TRY: [u64; 6] = [0, 1, 3, 10, 30, 60];
 
 /// The stream that has a picture at Fluxer, or gets one.
 pub struct Sent {
@@ -27,11 +27,11 @@ pub struct Sent {
     /// A new picture was asked for, which takes a moment while the window is hidden.
     asked: bool,
     tries: u8,
-    /// Whoever sends them. There from the first one on, and has to remove the last.
-    to: Option<Sender<Say>>,
+    /// Whether one was sent, so that it has to go when the sharing ends.
+    there: bool,
 }
 
-enum Say {
+pub enum Say {
     Show(Vec<u8>),
     /// Remove it, and say when that was tried.
     End(Box<dyn FnOnce() + Send>),
@@ -49,31 +49,48 @@ pub struct Going {
 /// session it began with, so that signing out or another account can't get between.
 fn show(http: &Http, token: &str, key: &str, chan: Id, rx: Receiver<Say>) {
     let path = format!("/streams/{}/preview", enc(key));
-    for s in rx {
+    let (mut next, mut there) = (None, false);
+    while let Some(s) = next.take().or_else(|| rx.recv().ok()) {
         match s {
             Say::Show(photo) => {
                 let photo = crate::prefs::base64(&photo);
                 let body = json!({"channel_id": chan.to_string(), "thumbnail": photo, "content_type": "image/jpeg"});
                 http.once(token, "POST", &path, Some(&body), SEND);
+                there = true;
             }
-            Say::End(said) => return remove(http, token, &path, said),
+            Say::End(said) => (next, there) = (remove(http, token, &path, said, &rx), false),
         }
     }
-    remove(http, token, &path, Box::new(|| ()));
+    if there {
+        remove(http, token, &path, Box::new(|| ()), &rx);
+    }
 }
 
-fn remove(http: &Http, token: &str, path: &str, said: Box<dyn FnOnce() + Send>) {
+/// Gives what came meanwhile. The same stream may be shared again by then, and its new
+/// picture takes the place of the old one.
+fn remove(http: &Http, token: &str, path: &str, said: Box<dyn FnOnce() + Send>, rx: &Receiver<Say>) -> Option<Say> {
     let mut said = Some(said);
-    for wait in AFTER {
-        std::thread::sleep(Duration::from_secs(wait));
-        let got = http.once(token, "DELETE", path, None, REMOVE);
-        if let Some(said) = said.take() {
-            said();
+    let mut say = || said.take().map(|said| said());
+    for (i, wait) in TRY.into_iter().enumerate() {
+        let wait = Duration::from_secs(wait);
+        match rx.recv_timeout(wait) {
+            Ok(next) => {
+                say();
+                return Some(next);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(wait),
         }
-        if got.is_some_and(|s| s != 429 && s < 500) {
-            return;
+        let got = http.once(token, "DELETE", path, None, REMOVE);
+        let done = got.is_some_and(|s| s != 429 && s < 500);
+        if done || i > 0 {
+            say();
+        }
+        if done {
+            break;
         }
     }
+    None
 }
 
 /// A JPEG of it.
@@ -109,7 +126,10 @@ impl App {
     /// Removes the picture. What tells Fluxer that we leave has to come after this, and
     /// waits until it is gone.
     pub fn upload_end(&mut self) {
-        let Some(to) = self.voice.sent.take().and_then(|s| s.to) else { return };
+        if !self.voice.sent.take().is_some_and(|s| s.there) {
+            return;
+        }
+        let Some((_, to)) = &self.voice.sender else { return };
         self.voice.goings += 1;
         let (no, tx) = (self.voice.goings, self.net.tx.clone());
         let (did, done) = channel();
@@ -143,10 +163,14 @@ impl App {
         if let Some(no) = self.voice.going.as_ref().filter(|g| g.until <= now).map(|g| g.no) {
             self.upload_gone(no);
         }
+        if self.voice.call.is_none() {
+            // It ends once it is done.
+            self.voice.sender = None;
+        }
         let own = self.own_stream();
         if self.voice.sent.as_ref().map(|s| &s.key) != own.as_ref().map(|o| &o.0) {
             self.upload_end();
-            let new = |(key, chan)| Sent { key, chan, due: now + FIRST, asked: false, tries: 0, to: None };
+            let new = |(key, chan)| Sent { key, chan, due: now + FIRST, asked: false, tries: 0, there: false };
             self.voice.sent = own.map(new);
         }
         let Some(s) = self.voice.sent.as_mut().filter(|s| s.due <= now) else { return };
@@ -166,15 +190,17 @@ impl App {
             s.due = now + if s.tries < TRIES { FIRST } else { AGAIN };
             return;
         };
-        s.due = now + AGAIN;
-        let to = s.to.get_or_insert_with(|| {
+        (s.there, s.due) = (true, now + AGAIN);
+        if self.voice.sender.as_ref().is_none_or(|t| t.0 != s.key) {
             let (to, rx) = channel();
             let (http, token) = (self.net.http.clone(), self.net.http.token());
             let (key, chan) = (s.key.clone(), s.chan);
             crate::net::spawn("preview", move || show(&http, &token, &key, chan, rx));
-            to
-        });
-        let _ = to.send(Say::Show(photo));
+            self.voice.sender = Some((s.key.clone(), to));
+        }
+        if let Some((_, to)) = &self.voice.sender {
+            let _ = to.send(Say::Show(photo));
+        }
     }
 }
 

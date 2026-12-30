@@ -208,6 +208,8 @@ pub struct Voices {
     pub shots: std::collections::HashMap<String, crate::watch::Shot>,
     /// The picture of our own stream that Fluxer has.
     pub sent: Option<crate::watch::Sent>,
+    /// Whoever sends those of a stream, by its name.
+    pub sender: Option<(String, std::sync::mpsc::Sender<crate::watch::Say>)>,
     /// One that is being removed, and how many there were.
     pub going: Option<crate::watch::Going>,
     pub goings: u64,
@@ -1717,8 +1719,9 @@ mod tests {
         (a, ev, sent)
     }
 
-    /// Notes what is asked of it, with whose session. The removal of a picture takes a while.
-    fn api() -> (String, std::sync::mpsc::Receiver<String>) {
+    /// Notes what is asked of it, with whose session. The removal of a picture takes a while,
+    /// and the first ones may fail.
+    fn api(mut failures: usize) -> (String, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = format!("http://{}", l.local_addr().unwrap());
@@ -1741,7 +1744,10 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(150));
                 }
                 let _ = tx.send(format!("{} {who}", text.split(' ').take(2).collect::<Vec<_>>().join(" ")));
-                let _ = write!(s, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                let fails = text.starts_with("delete") && failures > 0;
+                failures -= usize::from(fails);
+                let status = if fails { "503 Busy" } else { "204 No Content" };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             }
         });
         (at, rx)
@@ -1775,7 +1781,7 @@ mod tests {
             ("the setting", |a| a.cfg.overview.mine = false),
         ];
         for (what, end) in ends {
-            let (at, asked) = api();
+            let (at, asked) = api(0);
             let (mut a, ev, sent) = sharing_at(at);
             let mut got = vec![];
             pass(&mut a, &ev, |_| {
@@ -1801,10 +1807,43 @@ mod tests {
     }
 
     #[test]
+    fn leaving_waits_for_a_second_try() {
+        let (at, asked) = api(1);
+        let (mut a, ev, sent) = sharing_at(at);
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        sent.try_iter().for_each(drop);
+        a.leave();
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        assert!(sent.try_iter().next().is_none());
+        pass(&mut a, &ev, |a| a.voice.going.is_none());
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [format!("delete {PICTURE}")]);
+        assert_eq!(sent.try_iter().filter(|v| v["op"] == 4).count(), 1);
+    }
+
+    #[test]
+    fn a_late_removal_spares_the_picture_of_the_next_share() {
+        // It fails twice, so the next try would come after the new picture.
+        let (at, asked) = api(2);
+        let (mut a, ev, _sent) = sharing_at(at);
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        a.stop_sharing();
+        pass(&mut a, &ev, |a| a.voice.going.is_none());
+        a.choose_and_share();
+        let mut got = vec![];
+        pass(&mut a, &ev, |_| {
+            got.extend(asked.try_iter());
+            got.last().is_some_and(|g| g.starts_with("post"))
+        });
+        let end = Instant::now() + Duration::from_secs(4);
+        pass(&mut a, &ev, |_| Instant::now() > end);
+        assert_eq!(asked.try_iter().count(), 0, "removed although it is shared again");
+    }
+
+    #[test]
     fn signing_out_and_quitting_wait_for_the_picture_to_go() {
         let ends: [fn(&mut App); 2] = [|a| a.act(Act::Logout), |a| a.upload_finish()];
         for end in ends {
-            let (at, asked) = api();
+            let (at, asked) = api(0);
             let (mut a, ev, _sent) = sharing_at(at);
             pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
             end(&mut a);

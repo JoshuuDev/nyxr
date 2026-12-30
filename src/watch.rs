@@ -25,7 +25,7 @@ pub use graph::Graph;
 pub use overview::{Choice, Overview};
 pub use shots::{Glimpse, Shot};
 pub use tones::Tones;
-pub use upload::{Going, Sent};
+pub use upload::{Going, Say, Sent};
 
 /// How high the bar over the picture is.
 const BAR: f32 = 30.0;

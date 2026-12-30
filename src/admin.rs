@@ -85,7 +85,7 @@ pub struct Ask {
     pub q: String,
     pub hint: &'static str,
     field: &'static str,
-    req: Req,
+    pub(crate) req: Req,
 }
 
 impl Ask {

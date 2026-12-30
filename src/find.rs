@@ -461,6 +461,10 @@ impl App {
 
     /// Takes a line of the list.
     pub fn take_offer(&mut self, i: usize) {
+        if let Some(s) = &mut self.search {
+            s.focus = true;
+        }
+        self.same_field();
         let Some(s) = &mut self.search else { return };
         let Some(o) = s.offers.get(i) else { return };
         if o.recent {
@@ -478,7 +482,6 @@ impl App {
         let keep = s.q.len() - words(&s.q).pop().map_or(0, str::len);
         let to = format!("{}{}", &s.q[..keep], o.put);
         self.line.set(&mut s.q, to);
-        s.focus = true;
         self.offer();
         self.all();
     }

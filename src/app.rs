@@ -6222,6 +6222,7 @@ impl App {
     pub fn settled(&mut self) {
         self.upload_tick(Instant::now());
         self.stay_awake();
+        self.ask_trouble();
     }
 
     pub fn tick(&mut self) {
@@ -6248,7 +6249,6 @@ impl App {
             self.motion_step(now);
         }
         self.poll_tick(now);
-        self.ask_trouble();
         self.status_tick(now);
         if self.updates.at.is_some_and(|t| t <= now) {
             self.check_updates(false);

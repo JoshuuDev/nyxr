@@ -125,6 +125,8 @@ impl App {
                     return self.say("Close the quote first.");
                 }
                 s.focus = true;
+                self.same_field();
+                let Some(s) = &mut self.search else { return };
                 let to = change(&s.q, action);
                 self.line.set(&mut s.q, to);
                 if s.q.is_empty() {
