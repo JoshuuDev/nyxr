@@ -16,6 +16,8 @@ pub enum Pane {
     Posts,
     /// The list of the window on top.
     Page,
+    /// The one on the left of the server settings.
+    Side,
     /// The same, for what is wider than its window.
     Sideways,
     /// A text file in a message. True for sideways.
@@ -174,6 +176,12 @@ impl App {
             }
             Pane::File(msg, file, across) => {
                 self.file_text.scroll_to(msg, file, across, at);
+                return self.all();
+            }
+            Pane::Side => {
+                if let Some(Popup::Admin(a)) = &mut self.popup {
+                    a.desk.side = at;
+                }
                 return self.all();
             }
             Pane::Page => {

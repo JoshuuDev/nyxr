@@ -1,6 +1,6 @@
 //! Where channels and roles stand, and who may use a channel.
 
-use crate::admin::{ask, gap, heading, req, sure, Admin, Line, Listing, Page, PERMS};
+use crate::admin::{desk, gap, req, sure, Page};
 use crate::app::*;
 use crate::haul::Old;
 use crate::model::*;
@@ -9,10 +9,9 @@ use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Do {
-    /// Menus: for a channel or a role in the settings, and for making a channel.
+    /// Menus for a channel or a role in the settings.
     Channel(Id),
     Role(Id, Id),
-    New(Id),
     /// One place up or down.
     Step(Id, bool),
     RoleStep(Id, Id, bool),
@@ -109,16 +108,6 @@ impl Data {
             }
         }
         old
-    }
-}
-
-/// What an overwrite says about one permission.
-fn says(o: Option<&Overwrite>, bit: u8) -> Option<bool> {
-    let o = o?;
-    if o.allow & (1 << bit) != 0 {
-        Some(true)
-    } else {
-        (o.deny & (1 << bit) != 0).then_some(false)
     }
 }
 
@@ -233,13 +222,12 @@ impl App {
                 v
             }
             Do::Role(g, id) => {
-                let mut v = vec![("Permissions".into(), Act::Admin(g, Page::Role(id)))];
+                let mut v = vec![("Edit role".into(), Act::Admin(g, Page::Role(id)))];
                 let all = self.my_roles(g);
                 if let (Some(i), Some(r)) =
                     (all.iter().position(|r| *r == id), self.d.guild(g).and_then(|x| x.roles.get(&id)))
                 {
-                    let edit = req("PATCH", format!("/guilds/{g}/roles/{id}"), json!({}), "");
-                    v.push(("Rename".into(), ask(format!("Rename {}", r.name), &r.name, "Role name", "name", edit)));
+                    v.push(("Duplicate role".into(), Act::Desk(desk::Do::CopyRole(id))));
                     v.push(gap());
                     if i > 0 {
                         v.push(("Move up".into(), Act::Order(Do::RoleStep(g, id, true))));
@@ -256,23 +244,6 @@ impl App {
                 v.push(("Copy role ID".into(), Act::CopyText(id.to_string())));
                 v
             }
-            Do::New(g) => {
-                let make = |kind: u8| req("POST", format!("/guilds/{g}/channels"), json!({"type": kind}), "");
-                let one = |s: &str, kind, what: &str, hint| {
-                    (s.to_string(), ask(format!("New {what}"), "", hint, "name", make(kind)))
-                };
-                let mut v = vec![
-                    one("Text channel", 0, "text channel", "Channel name"),
-                    one("Voice channel", 2, "voice channel", "Channel name"),
-                    one("Stage", 13, "stage", "Channel name"),
-                ];
-                if self.d.guild(g).is_some_and(|x| x.threads) {
-                    v.insert(1, one("Forum", 15, "forum", "Forum name"));
-                }
-                v.push(gap());
-                v.push(one("Category", 4, "category", "Category name"));
-                v
-            }
         };
         self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
     }
@@ -283,102 +254,6 @@ impl App {
             self.popup = self.under.take().map(|p| *p);
         }
     }
-
-    /// Whom a channel treats differently from the rest of the server.
-    pub fn access_lines(&self, a: &Admin, chan: Id, who: Id) -> Listing {
-        let gone = || ("This channel is gone.".into(), vec![], vec![]);
-        let (Some(c), Some(guild)) = (self.d.channels.get(&chan), self.d.guild(a.guild)) else { return gone() };
-        let g = guild.id;
-        if c.guild_id != g || !self.d.edits_access(chan) {
-            return ("You can't manage permissions here.".into(), vec![], vec![]);
-        }
-        let over = |id: Id| c.permission_overwrites.iter().find(|o| o.id == id);
-        if who == 0 {
-            let mut roles: Vec<&Role> = guild.roles.values().collect();
-            roles.sort_by_key(|r| (r.id != g, -r.position, r.id));
-            let line = |id: Id, text: String, color: u32| {
-                let n = over(id).map_or(0, |o| (o.allow | o.deny).count_ones());
-                let sub = match n {
-                    0 => String::new(),
-                    1 => "1 permission differs".into(),
-                    n => format!("{n} permissions differ"),
-                };
-                let col = (color != 0).then(|| self.theme.readable(color));
-                Line { text, sub, col, main: Some(Act::Admin(g, Page::Access(chan, id))), ..Default::default() }
-            };
-            let mut rows: Vec<Line> = roles.iter().map(|r| line(r.id, r.name.clone(), r.color)).collect();
-            let people = c.permission_overwrites.iter().filter(|o| !guild.roles.contains_key(&o.id));
-            rows.extend(people.map(|o| line(o.id, self.d.user_name(o.id, g), 0)));
-            return (
-                format!("Who can use {}{}", c.mark(), c.name),
-                vec![("Back", Act::Admin(g, Page::Channels))],
-                rows,
-            );
-        }
-        let role = guild.roles.get(&who);
-        let name = role.map_or_else(|| self.d.user_name(who, g), |r| r.name.clone());
-        let path = format!("/channels/{chan}/permissions/{who}");
-        let mut top = vec![("Back", Act::Admin(g, Page::Access(chan, 0)))];
-        let now = over(who);
-        if role.is_some() {
-            top.push(("Copy from", Act::Admin(g, Page::CopyAccess(chan, who))));
-        }
-        if now.is_some() && self.d.may_replace(c, &Overwrite { id: who, ..Default::default() }) {
-            let what = format!("Reset {name} in {}{}", c.mark(), c.name);
-            top.push(("Reset", sure(what, req("DELETE", path.clone(), Value::Null, "").overwrite(c, who))));
-        }
-        let outcome = guild.outcome(c, who);
-        let (allow, deny) = now.map_or((0, 0), |o| (o.allow, o.deny));
-        let put = |allow: u64, deny: u64| {
-            if !self.d.may_replace(c, &Overwrite { id: who, allow, deny }) {
-                return Act::Block;
-            }
-            let kind = u8::from(role.is_none());
-            let b = json!({"type": kind, "allow": allow.to_string(), "deny": deny.to_string()});
-            Act::Do(Box::new(req("PUT", path.clone(), b, "").overwrite(c, who)))
-        };
-        let mut rows = Vec::new();
-        for (title, all) in PERMS {
-            let all: Vec<_> = all.iter().filter(|p| applies(c, p.0)).collect();
-            if !all.is_empty() {
-                rows.push(heading(title));
-            }
-            for (bit, text) in all {
-                let b = 1u64 << bit;
-                let mut acts = Vec::new();
-                let is = says(now, *bit);
-                for (label, want, act) in [
-                    ("Deny", Some(false), put(allow & !b, deny | b)),
-                    ("Default", None, put(allow & !b, deny & !b)),
-                    ("Allow", Some(true), put(allow | b, deny & !b)),
-                ] {
-                    // Nobody can hand out what they don't have themselves.
-                    let may = is != want && self.d.can_in(chan, *bit);
-                    acts.push((label, if may { act } else { Act::Block }));
-                }
-                let on = [Some(false), None, Some(true)].iter().position(|w| *w == is);
-                let sub = outcome.map(|p| crate::admin::access::result(p, *bit)).unwrap_or("Unknown");
-                rows.push(Line { text: (*text).into(), sub: sub.into(), acts, chosen: on, ..Default::default() });
-            }
-        }
-        (format!("{name} in {}{}", c.mark(), c.name), top, rows)
-    }
-}
-
-/// Whether a permission means anything in one channel.
-fn applies(c: &Channel, bit: u8) -> bool {
-    use crate::admin::*;
-    let server = matches!(bit, ADMIN | KICK | BAN | GUILD | AUDIT | NICKS | OWN_NICK | TIMEOUT | EXPRESSIONS | 43);
-    let voice = matches!(bit, 8 | 9 | 20..=25);
-    let stage = matches!(bit, 32 | 55);
-    !server
-        && match c.kind {
-            2 => !stage,
-            4 => true,
-            // Whether someone may speak there is not a permission.
-            13 => !matches!(bit, 8 | 21 | 23 | 25),
-            _ => !voice && !stage,
-        }
 }
 
 #[cfg(test)]

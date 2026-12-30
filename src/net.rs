@@ -254,7 +254,10 @@ pub enum Ev {
     },
     Invited(String),
     Expression(u64, bool, bool, String, Vec<u8>),
-    ServerArt(u64, crate::server::Art, String, Vec<u8>),
+    /// Something about the settings of a server that are open.
+    Desk(Id, Box<crate::admin::desk::News>),
+    /// People for a new private channel, and what they were searched for with.
+    Guests(Id, String, Res<Vec<User>>),
     HookPicture(u64, Id, String, Vec<u8>),
     /// A picture chosen for the profile: which one, and the file.
     NewPicture(&'static str, String, Vec<u8>),

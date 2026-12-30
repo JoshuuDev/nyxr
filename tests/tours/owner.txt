@@ -1,0 +1,51 @@
+size 1180 800
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+# What only the owner can do asks who they are.
+right 30 182
+press Admin(*Overview)
+wait 600
+press Admin(*Moderation)
+wait 600
+move 700 400
+wheel -3000
+press Guard(
+wait 100
+shot owner-guard.png
+press EndDevice(Continue
+wait 600
+type 153682
+press EndDevice(Submit
+wait 900
+check guard
+press Admin(*Overview)
+wait 600
+move 700 400
+wheel -9000
+press Admin(*Owner)
+wait 600
+type mir
+wait 700
+shot owner-choose.png
+press GiveServer(
+wait 100
+theme dusk
+shot owner-give.png
+key esc
+press Admin(*Overview)
+press EraseServer(
+wait 100
+shot owner-delete.png
+press EndDevice(Continue
+wait 600
+type 153682
+shot owner-code.png
+press EndDevice(Submit
+wait 900
+shot owner-gone.png
+check gone

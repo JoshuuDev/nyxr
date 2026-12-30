@@ -12,6 +12,13 @@ fn messages(label: &str, g: Id, bots: bool, restricted: &[Id], disabled: bool) -
     Line { text: label.into(), sub: sub.into(), main, on: Some(allowed), mark: Mark::Many, ..Default::default() }
 }
 
+const LEVELS: [&str; 4] = [
+    "Anyone",
+    "Those with a verified email address",
+    "Verified, with an account at least 5 minutes old",
+    "Verified, and a member for at least 10 minutes",
+];
+
 impl App {
     pub(crate) fn server_info(&self, a: &Admin) -> Listing {
         let g = a.guild;
@@ -40,7 +47,8 @@ impl App {
                 ..Default::default()
             });
         }
-        let level = o.verification_level.max(u8::from(has("DISCOVERABLE")));
+        let level = (desk::number(&o.raw["verification_level"]).clamp(0, 3).unsigned_abs() as u8)
+            .max(u8::from(has("DISCOVERABLE")));
         if let Some(label) = LEVELS.get(usize::from(level)) {
             rows.push(Line { text: "Who may write".into(), now: (*label).into(), ..Default::default() });
         }

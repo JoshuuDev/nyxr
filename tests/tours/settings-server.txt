@@ -36,6 +36,7 @@ wait 50
 shot server-narrow-role.png
 check role
 size 1360 900
+press Admin(*Roles)
 press Admin(*Webhooks(
 wait 700
 shot server-plain-webhooks.png
@@ -58,18 +59,22 @@ size 470 760
 wait 50
 shot server-narrow-log.png
 size 1360 900
-press Admin(*Overview)
+press Admin(*Moderation)
 wait 600
-press Admin(*Appearance)
-wait 600
+press Desk(Set(*verification_level*Number(3)
 size 470 760
 wait 50
-shot server-narrow-appearance.png
-check appearance
+shot server-narrow-moderation.png
+key esc
+shot server-narrow-held.png
+check moderation
+press Desk(Reset
 size 1360 900
 key esc
 right 110 124
 press Admin(*Access(
+press Admin(*AddRule(
+wait 500
 press Admin(*Access(*, 8000))
 wait 200
 theme page

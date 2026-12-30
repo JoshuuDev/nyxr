@@ -147,7 +147,7 @@ struct Found {
 
 /// Which members to ask for: those a text fits, or else the ones who joined last. Fluxer
 /// refuses a text that is empty.
-fn wanted(text: &str, skip: usize) -> Value {
+pub(crate) fn wanted(text: &str, skip: usize) -> Value {
     if text.is_empty() {
         json!({"limit": PAGE, "offset": skip, "sort_by": "joinedAt", "sort_order": "desc"})
     } else {
@@ -1083,10 +1083,13 @@ impl App {
     /// Something was typed into the search field of a settings page.
     pub fn admin_key(&mut self, e: &KeyIn) {
         let Some(Popup::Admin(a)) = &mut self.popup else { return };
-        if !a.page.searches() || !self.line.edit(&mut a.q, e) {
+        if !a.page.searches() {
+            self.desk_key(e);
             return;
         }
-        self.admin_typed();
+        if self.line.edit(&mut a.q, e) {
+            self.admin_typed();
+        }
     }
 
     pub fn admin_typed(&mut self) {

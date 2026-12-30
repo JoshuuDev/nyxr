@@ -186,6 +186,7 @@ fn kind(p: &Popup) -> String {
         Popup::Who(_) => "who reacted",
         Popup::Way(_) => "opening a link",
         Popup::Admin(a) => return format!("server settings {:?}", a.page),
+        Popup::Make(_) => "making a channel",
         Popup::Case(_) => "moderating someone",
         Popup::Report(_) => "reporting to Fluxer",
         Popup::Threads(_) => "threads",

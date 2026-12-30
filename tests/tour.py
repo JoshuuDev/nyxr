@@ -107,9 +107,9 @@ EXPECT = {
     "inviting": [r'log where invited: Robin', r'POST /channels/\d+/invites .*"max_age": 1800, "max_uses": 5, "temporary": true',
                  r'POST /users/@me/channels .*"recipient_id": "1500"', r'POST /channels/\d+/messages .*"content": "https://fluxer\.example/relay0"'],
     "admin": [r'POST /guilds/\d+/emojis .*"name": "sky"', r'PATCH /guilds/\d+/emojis/\d+ .*"name": "sky_blue"',
-              r'PATCH /guilds/\d+/roles/8000 \{"permissions": "18014398777917447"\}',
-              r'DELETE /guilds/\d+/members/1004/roles/8000 ', r'PUT /guilds/\d+/members/1004/roles/8001 ', r'POST /guilds/\d+/roles .*"Night watch"', r'PATCH /guilds/\d+/roles/80\d+ .*"mentionable": true',
-              r'PATCH /guilds/\d+/roles/80\d+ .*"color": 16746496', r'POST /guilds/\d+/channels .*"field-notes", "type": 0', r'DELETE /channels/\d+ ',
+              r'PATCH /guilds/\d+/roles/8000 \{"color": 16746496, "mentionable": true, "permissions": "268566535"\}', r'PATCH /guilds/\d+/roles/\d+ \{"name": "Night watch"\}', r'PUT /guilds/\d+/members/1001/roles/8000 ',
+              r'DELETE /guilds/\d+/members/1004/roles/8000 ', r'PUT /guilds/\d+/members/1004/roles/8001 ', r'POST /guilds/\d+/roles .*"New role"',
+              r'POST /guilds/\d+/channels .*"field-notes", "type": 0', r'DELETE /channels/\d+ ',
               r'copied "https://fluxer\.example/relay0"', r'DELETE /invites/relay0', r'PATCH /guilds/\d+/members/1003 .*"communication_disabled_until": "20',
               r'PUT /guilds/\d+/bans/1004', r'DELETE /guilds/\d+/bans/1004', r'PUT /channels/\d+/pins/\d+'],
     "dragging": [r'PATCH /guilds/\d+/channels .*"preceding_sibling_id": null', r'PATCH /guilds/\d+/channels .*"parent_id": "\d+"', r'PATCH /guilds/\d+/roles ', r'PATCH /users/@me/settings .*"guild_folders": .*"id": 1,',
@@ -297,8 +297,14 @@ EXPECT = {
                  r'log slow immune: Some\(\("slow mode, one message every 6 seconds \(you\'re immune\)", false\)\)'],
     "friends": [r'POST /users/@me/relationships .*"discriminator": "0005", "username": "sasha"|POST /users/@me/relationships .*"username": "sasha", "discriminator": "0005"', r'DELETE /users/@me/relationships/1005 ', r'PATCH /users/@me/relationships/1001 .*"nickname": "Mimi"',
                 r'PUT /users/@me/relationships/1003 .*"type": 1', r'PUT /users/@me/relationships/1004 .*"type": 2', r'DELETE /users/@me/relationships/1004 ', r'POST /users/@me/relationships/1006 '],
-    "order": [r'PATCH /guilds/\d+/channels .*"lock_permissions": false', r'PATCH /guilds/\d+/roles .*"id": "8001", "position": 2|PATCH /guilds/\d+/roles .*"position": 2, "id": "8001"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "0", "deny": "2048", "type": 0',
-              r'PUT /channels/\d+/permissions/\d+ .*"allow": "2048", "deny": "0"', r'DELETE /channels/\d+/permissions/\d+ '],
+    "order": [r'PATCH /guilds/\d+/channels .*"lock_permissions": false', r'PATCH /guilds/\d+/roles .*"id": "8001", "position": 2|PATCH /guilds/\d+/roles .*"position": 2, "id": "8001"', r'PATCH /channels/\d+ \{"permission_overwrites": \[\{"allow": "0", "deny": "2048", "id": "8000", "type": 0\}\]\}',
+              r'PATCH /channels/\d+ .*"allow": "2048", "deny": "0", "id": "8000"', r'PATCH /channels/\d+ \{"permission_overwrites": \[\]\}', r'PUT /channels/\d+/permissions/8000 .*"deny": "2048"'],
+    "channel-settings": [r'PATCH /channels/\d+ .*"content_warning_level": 1, "name": "lobby", "rate_limit_per_user": [1-9]\d*, "topic": "First line\\nsecond line"\}', r'PATCH /channels/\d+ .*"rtc_region": "north", "user_limit": [45]\d\}',
+                         r'PATCH /channels/\d+ .*"allow": "5243904", "deny": "0", "id": "1050", "type": 1\}, .*"deny": "1024", "id": "\d+", "type": 0\}\]', r'PATCH /channels/\d+ \{"permission_overwrites": \[\]\}', r'POST /guilds/\d+/channels .*"parent_id": "\d+"'],
+    "create-channel": [r'POST /guilds/\d+/channels \{"name": "Workshop", "type": 4\}', r'POST /guilds/\d+/channels \{"name": "Guide", "type": 998, "url": "https://fluxer.example/guide"\}',
+                       r'POST /guilds/\d+/channels .*"Quiet corner", "permission_overwrites": \[\{"allow": "0", "deny": "1024".*"allow": "1049600", "deny": "0", "id": "8001", "type": 0\}, .*"id": "1050", "type": 1\}\], "type": 2',
+                       r'log where made: notes from the field'],
+    "owner": [r'PATCH /guilds/\d+ \{"mfa_level": 1\}', r'POST /guilds/\d+/delete \{\}'],
     "forums": [r'GET /channels/\d+/threads/search .*"name": "ridge"', r'POST /channels/\d+/threads .*"Hut roof".*note\.txt', r'PATCH /channels/\d+ .*"applied_tags": \["9000", "9001"\]',
                r'POST /channels/\d+/tags .*"solar"', r'PUT /channels/\d+/tags/9000 .*"moderated": true', r'POST /guilds/\d+/channels .*"trades", "type": 15'],
     "threads": [r'PATCH /channels/\d+ .*"auto_archive_duration": 1440', r'PATCH /channels/\d+ .*"rate_limit_per_user": 15',
@@ -334,16 +340,14 @@ EXPECT = {
     "role-sections": [r'PUT /guilds/\d+/self-assignable-roles .*"content": "Team news".*"id": "3000".*"max_roles": 1.*"required_role_ids": \["8000"\].*"description": "Events on the air"',
                       r'PUT /guilds/\d+/self-assignable-roles .*"content": "On duty"', r'PATCH /guilds/\d+ .*"features": \["VANITY_URL", "CHANNEL_THREADS", "SELF_ASSIGNABLE_ROLES", "BANNER", "INVITE_SPLASH"\]'],
     "choose-roles": [r'PUT /guilds/\d+/members/@me/roles/8011 ', r'DELETE /guilds/\d+/members/@me/roles/8011 '],
-    "advanced-server": [r'PATCH /guilds/\d+ .*"features": .*"INVITES_DISABLED", "MEMBER_DMS_DISABLED"',
-                        r'PATCH /guilds/\d+ .*"content_warning_level": 1', r'PATCH /guilds/\d+ .*"content_warning_text": "Flashing lights"',
-                        r'PATCH /guilds/\d+ .*"message_history_cutoff": "20', r'PATCH /guilds/\d+ .*"message_history_cutoff": null',
-                        r'PATCH /guilds/\d+ .*"TEXT_CHANNEL_FLEXIBLE_NAMES".*"HIDE_OWNER_CROWN".*"CLONE_EMOJI_ENABLED".*"CLONE_STICKER_ENABLED"'],
-    "server-art": [r'PATCH /guilds/\d+ .*"icon": "data:image/png', r'PATCH /guilds/\d+ .*"banner": "data:image/png',
-                   r'PATCH /guilds/\d+ .*"splash": "data:image/png', r'PATCH /guilds/\d+ .*"embed_splash": "data:image/png',
-                   r'PATCH /guilds/\d+ .*"splash_card_alignment": 2', r'PATCH /guilds/\d+ .*"banner": null'],
+    "advanced-server": [r'PATCH /guilds/\d+ .*"content_warning_level": 1, "content_warning_text": "Flashing lights".*"INVITES_DISABLED".*"MEMBER_DMS_DISABLED".*"message_history_cutoff": "20',
+                        r'PATCH /guilds/\d+ .*"features": .*"HIDE_OWNER_CROWN".*"TEXT_CHANNEL_FLEXIBLE_NAMES"', r'PATCH /guilds/\d+ \{"message_history_cutoff": null\}',
+                        r'PATCH /guilds/\d+ .*"TEXT_CHANNEL_FLEXIBLE_NAMES".*"CLONE_EMOJI_ENABLED".*"CLONE_STICKER_ENABLED"'],
+    "server-art": [r'PATCH /guilds/\d+ \{"banner": "data:image/png[^"]*", "embed_splash": "data:image/png[^"]*", "icon": "data:image/png[^"]*", "splash": "data:image/png[^"]*", "splash_card_alignment": 2\}',
+                   r'PATCH /guilds/\d+ \{"banner": null\}'],
     "server": [r'PATCH /users/@me/settings .*"bot_restricted_guilds": \["\d+"\]', r'log where rules: welcome',
-               r'PATCH /guilds/\d+ \{"system_channel_id": "\d+"\}', r'PATCH /guilds/\d+ \{"system_channel_flags": 1\}', r'PATCH /guilds/\d+ \{"default_message_notifications": 1\}',
-               r'PATCH /guilds/\d+ \{"verification_level": 3\}', r'PATCH /guilds/\d+ \{"explicit_content_filter": 2\}', r'PATCH /guilds/\d+/vanity-url \{"code": "night-relay"\}',
+               r'PATCH /guilds/\d+ \{"afk_channel_id": "\d+", "afk_timeout": 900, "default_message_notifications": 1, "explicit_content_filter": 2, "system_channel_flags": 1, "system_channel_id": "\d+", "verification_level": 3\}',
+               r'PATCH /guilds/\d+/vanity-url \{"code": "night-relay"\}',
                r'PATCH /guilds/\d+/vanity-url \{"code": null\}', r'POST /guilds/\d+/stickers .*"name": "pickedup", "tags": \[\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"name": "Big wave"', r'PATCH /guilds/\d+/stickers/\d+ .*"tags": \["sea", "swell"\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"description": "Said at dawn"', r'DELETE /guilds/\d+/stickers/\d+ '],
@@ -646,8 +650,11 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append("expected one edit, one new section and one deletion")
     if tour.stem == "advanced-server" and any('"nsfw":' in s for s in sent if s.startswith('PATCH /guilds/')):
         bad.append("a cancelled age restriction was submitted")
-    if tour.stem == "order" and sum(bool(re.match(r"DELETE /channels/\d+/permissions/", s)) for s in sent) != 1:
-        bad.append("expected one confirmed reset and no request on cancel")
+    if tour.stem == "order" and sum(s.endswith('{"permission_overwrites": []}') for s in sent) != 1:
+        bad.append("expected one saved reset and no request for the one taken back")
+    if tour.stem == "owner":
+        if sum(s.startswith("OWNER_CONFIRM ") for s in sent) != 2 or any("transfer-ownership" in s for s in sent):
+            bad.append("expected two proofs and no request on cancel")
     if tour.stem == "commands" and any('"content": "/msg' in s or "/bans/" in s for s in sent):
         bad.append("a private command went to chat or a cancelled ban was submitted")
     if tour.stem.startswith("modview"):

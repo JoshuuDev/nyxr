@@ -43,6 +43,27 @@
 - Servers and friends in common have their pictures on the card. Click them for the list.
 - Click a username to copy it. "Copy ID" and "Copy username" are now under More.
 
+**Server settings**
+
+- The settings of a server look and work like Fluxer's: pages with icons on the left, and
+  switches, sliders and pictures on the right. Nothing is sent until you press "Save
+  changes". What you changed stays while you look at other pages, and the window doesn't
+  close before you save or reset.
+- Overview has the name, all pictures with a preview, where joins are announced, default
+  notifications and the voice channel for people who went quiet. Moderation has who may write,
+  the media filter, 18+, content warnings and two-factor authentication for moderators.
+- Roles show how many people have them. A role has pages for its look, with colours, a picture
+  or an emoji and an example, for its permissions, each explained and with a search, and for
+  its members, where you can add people. You can duplicate a role.
+- Every channel and category has settings of its own: name, topic, slow mode, threads, age
+  restriction and content warning, and for voice the sound quality, room, region and devices.
+- Permissions of a channel list everyone who has some of their own. Deny, leave open or allow
+  each one, make a channel private with one switch, or use what its category says.
+- "Create channel" and "Create category" are in the menu of a server. Choose the kind, and who
+  gets into a private one. A channel can also be a link to a website. You can duplicate a channel.
+- Pause invites, see the invites of one channel, transfer a server to someone else or delete
+  it. The last two ask who you are first.
+
 **Voice**
 
 - Clicking another voice channel of the same server while in one goes there. It only ended

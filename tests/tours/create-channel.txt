@@ -1,0 +1,59 @@
+size 1180 800
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+right 30 182
+wait 100
+press NewChan(Open(*, 0, true
+type Workshop
+theme dusk
+shot create-category.png
+press NewChan(Create
+wait 600
+right 30 182
+wait 100
+press NewChan(Open(*, 0, false
+press NewChan(Kind(998
+type Guide
+key tab
+type fluxer.example
+key enter
+shot create-refused.png
+key ctrl+a
+type https://fluxer.example/guide
+key enter
+wait 600
+right 30 182
+wait 100
+press NewChan(Open(*, 0, false
+press NewChan(Kind(2
+type Quiet corner
+press NewChan(Private
+key enter
+wait 600
+press NewChan(Who(8001
+type ines
+wait 700
+press NewChan(Who(1050
+key ctrl+a
+key back
+wait 600
+theme page
+shot create-guests.png
+check guests
+press NewChan(Back
+press NewChan(Next
+press NewChan(Create
+wait 600
+right 30 182
+wait 100
+press NewChan(Open(*, 0, false
+type notes from the field
+press NewChan(Create
+wait 700
+where made
+check made

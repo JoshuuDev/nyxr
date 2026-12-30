@@ -91,8 +91,10 @@ licence texts for a release, and says if one is missing.
 | `src/accounts.rs` | The accounts signed in here, their files, and changing between them |
 | `src/instance.rs` | The address of the Fluxer server, choosing another, and the settings of each account |
 | `src/admin.rs` | Server settings and moderation |
+| `src/admin/desk.rs`, `kit.rs` | What waits to be saved there, and what the pages are made of |
+| `src/admin/overview.rs`, `roles.rs`, `channel.rs`, `make.rs`, `perms.rs` | The pages of a server, its roles and channels, new channels, and what each permission is called |
 | `src/report.rs` | Reporting messages, people and servers to Fluxer |
-| `src/order.rs`, `src/log.rs` | Moving channels and roles, channel permissions, the audit log |
+| `src/order.rs`, `src/log.rs` | Moving channels and roles, the audit log |
 | `src/threads.rs` | Threads and forums |
 | `src/polls.rs` | Polls: counting, drawing, who voted and the form |
 | `src/friends.rs` | Friends, requests and blocks |

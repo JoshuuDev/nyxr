@@ -1,14 +1,16 @@
 //! Getting into servers: invites (the popup and the card under an invite
 //! link), making a new server and the public list.
 
+use crate::admin::kit::{Item, Show, Style};
 use crate::app::{Act, App, KeyIn, Popup, K};
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::{Canvas, Img, Rect};
 use crate::model::*;
 use crate::net::{enc, Ev};
 use crate::text::{self, Span};
 use crate::view::Face;
 use serde::Deserialize;
 use serde_json::json;
+use std::rc::Rc;
 
 mod discover;
 use discover::{Field, Filter, Sort};
@@ -25,6 +27,9 @@ pub enum Do {
     Preview,
     Accept(String),
     ChoosePicture,
+    DropPicture,
+    /// Nothing but the field with the name.
+    Name,
     Create,
     Search,
     Categories,
@@ -62,8 +67,9 @@ pub struct Panel {
     query: String,
     /// The invite being previewed.
     code: Option<String>,
-    /// The new server's picture: its file name and data.
-    picture: Option<(String, String)>,
+    /// The new server's picture as it is sent, and as it is shown here.
+    picture: Option<String>,
+    shown: Option<Rc<Img>>,
     busy: bool,
     listed: Vec<Found>,
     total: usize,
@@ -170,6 +176,8 @@ pub enum Reply {
     Listed(String, Result<Page, String>),
     Categories(Result<Vec<Category>, String>),
     Picture(String, Vec<u8>),
+    /// The picture that was chosen, small enough to show.
+    Shown(Img),
 }
 
 /// The part of a link that comes before the code, as written on this instance.
@@ -269,6 +277,12 @@ impl App {
             Do::Preview => return self.preview_invite(),
             Do::Accept(code) => return self.accept_invite(&code),
             Do::ChoosePicture => return self.pick(false, |n, d| Ev::Places(Reply::Picture(n, d))),
+            Do::DropPicture => {
+                if let Some(p) = self.panel_mut() {
+                    (p.picture, p.shown) = (None, None);
+                }
+            }
+            Do::Name => {}
             Do::Create => return self.create_guild(),
             Do::Search => return self.browse(false),
             Do::Categories => {
@@ -418,7 +432,7 @@ impl App {
             p.error = Some("Give the server a name of up to 100 letters.".into());
         } else if !p.busy {
             let mut body = json!({"name": name});
-            if let Some((_, data)) = &p.picture {
+            if let Some(data) = &p.picture {
                 body["icon"] = json!(data);
             }
             p.busy = true;
@@ -509,11 +523,22 @@ impl App {
                     Err(e) => p.error = Some(e),
                 }
             }
+            Reply::Shown(img) => {
+                if let Some(p) = self.panel_mut().filter(|p| p.picture.is_some()) {
+                    p.shown = Some(Rc::new(img));
+                }
+            }
             Reply::Picture(file, data) => match crate::admin::data_url(&file, &data) {
                 Ok(url) => {
                     if let Some(p) = self.panel_mut() {
-                        p.picture = Some((file, url));
+                        (p.picture, p.shown) = (Some(url), None);
                     }
+                    let tx = self.net.tx.clone();
+                    crate::net::spawn("preview", move || {
+                        if let Some((img, ..)) = crate::attach::shrink(&data, 256, 256) {
+                            tx(Ev::Places(Reply::Shown(img)));
+                        }
+                    });
                 }
                 Err(e) => self.say(e),
             },
@@ -612,7 +637,7 @@ impl App {
         let bw = self.px(100.0);
         let (hint, label, act) = match p.tab {
             Tab::Join => ("Invite link or code", "Preview", Do::Preview),
-            Tab::Create => ("Server name", "Create", Do::Create),
+            Tab::Create => return self.create_view(cv, area, p),
             Tab::Discover => ("Public servers", "Search", Do::Search),
         };
         area.y += gap;
@@ -637,17 +662,6 @@ impl App {
         self.button(cv, Rect::new(area.right() - bw, area.y, bw, fh), go, Act::Servers(act), true);
         area.y += fh + gap;
         area.h -= fh + gap;
-        if p.tab == Tab::Create {
-            let w = self.px(150.0);
-            let r = Rect::new(area.x, area.y, w, self.px(32.0));
-            self.button(cv, r, "Choose picture", Act::Servers(Do::ChoosePicture), false);
-            if let Some((file, _)) = &p.picture {
-                let x = r.right() + gap;
-                self.txt(cv, file, x, r.y + r.h / 2, area.right() - x, Face::Small, c.muted);
-            }
-            area.y += r.h + gap;
-            area.h -= r.h + gap;
-        }
         if let Some(e) = &p.error {
             self.txt(cv, e, area.x, area.y + self.px(10.0), area.w, Face::Ui, c.accent);
             area.y += self.px(30.0);
@@ -666,6 +680,48 @@ impl App {
                 self.listed_view(cv, area, p);
             }
         }
+    }
+
+    /// A new server: its picture and its name. The rest is for its settings.
+    fn create_view(&mut self, cv: &mut Canvas, area: Rect, p: &mut Panel) {
+        let act = |d| Act::Servers(d);
+        let show = match &p.shown {
+            Some(img) => Show::Mine(img.clone()),
+            None => Show::None(if p.name.trim().is_empty() { "?".into() } else { p.name.trim().into() }, 0),
+        };
+        let has = p.picture.is_some();
+        let mut acts = vec![(if has { "Change" } else { "Upload" }.to_string(), act(Do::ChoosePicture))];
+        if has {
+            acts.push(("Remove".into(), act(Do::DropPicture)));
+        }
+        let items = vec![
+            Item::Text(
+                "A place of your own, with channels for whatever you talk about. Everything can be changed later."
+                    .into(),
+            ),
+            Item::Picture {
+                label: "Server picture".into(),
+                help: "Square, and at least 256 pixels wide. You can leave it out.".into(),
+                show,
+                size: (80.0, 80.0),
+                round: true,
+                acts,
+            },
+            Item::Field {
+                label: "Server name".into(),
+                help: String::new(),
+                q: p.name.clone(),
+                hint: "What people know it as",
+                lead: String::new(),
+                focus: true,
+                act: Some(act(Do::Name)),
+                most: 100,
+                bad: p.error.clone().unwrap_or_default(),
+            },
+            Item::Gap(10.0),
+            Item::button(if p.busy { "Creating" } else { "Create server" }, act(Do::Create), Style::Strong),
+        ];
+        p.scroll = self.items_view(cv, area, items, p.scroll, None);
     }
 
     fn listed_view(&mut self, cv: &mut Canvas, area: Rect, p: &mut Panel) {

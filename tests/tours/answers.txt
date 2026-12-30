@@ -48,6 +48,7 @@ hover Film(
 wait 200
 shot film-save.png
 check film
+savedir saved
 press Save(*test.mp4
 wait 900
 toast saved

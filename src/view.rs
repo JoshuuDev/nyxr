@@ -4723,6 +4723,7 @@ impl App {
             Popup::Profile(s) => s.scroll = self.profile_view(cv, s),
             Popup::Settings { page, scroll, q } => *scroll = self.settings_view(cv, *page, *scroll, q),
             Popup::Admin(a) => self.admin_view(cv, a),
+            Popup::Make(m) => self.make_view(cv, m),
             Popup::Case(c) => self.case_view(cv, c),
             Popup::Report(r) => self.report_view(cv, r),
             Popup::Maker(m) => self.maker_view(cv, m),

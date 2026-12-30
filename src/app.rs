@@ -451,7 +451,15 @@ pub enum Act {
     /// Where channels and roles stand.
     Order(crate::order::Do),
     Sections(crate::server::Edit),
-    ServerArt(crate::server::Art),
+    /// Something in the settings of a server, most of it not sent before it is saved.
+    Desk(crate::admin::desk::Do),
+    NewChan(crate::admin::make::Do),
+    CopyChannel(Id),
+    /// Asks for proof of who this is, then deletes a server, gives it to someone, or
+    /// changes whether its moderators need two-factor authentication.
+    EraseServer(Id),
+    GiveServer(Id, Id),
+    Guard(Id, bool),
     GuildFeature(Id, &'static str, bool),
     /// Starts or stops trying the microphone.
     TryMic,
@@ -512,6 +520,8 @@ pub enum Popup {
     Bug(Box<crate::trouble::Form>),
     Way(crate::links::Way),
     Admin(Admin),
+    /// A new channel or category.
+    Make(Box<crate::admin::make::Make>),
     Case(Box<crate::judge::Case>),
     Report(Box<crate::report::Report>),
     Threads(Threads),
@@ -571,6 +581,7 @@ impl Popup {
             | Popup::Invite(crate::admin::invite::Form { scroll, .. })
             | Popup::Admin(Admin { scroll, .. }) => scroll,
             Popup::Maker(m) => &mut m.scroll,
+            Popup::Make(m) => &mut m.scroll,
             Popup::File(w) => &mut w.at.1,
             Popup::Languages(l) => &mut l.scroll,
             _ => return None,
@@ -1355,6 +1366,8 @@ pub struct App {
     pub forums: Vec<Forum>,
     pub posting: HashMap<Id, threads::Sending>,
     pub file_text: crate::snippet::Files,
+    /// Explanations broken into lines.
+    pub(crate) wraps: crate::admin::kit::Wraps,
     /// Selected message text, from where the drag began to where it is.
     pub sel: Option<(Spot, Spot)>,
     /// The text on screen, for finding what the pointer is on.
@@ -1688,6 +1701,7 @@ impl App {
             forums: Vec::new(),
             posting: HashMap::new(),
             file_text: Default::default(),
+            wraps: Default::default(),
             sel: None,
             texts: Vec::new(),
             under: None,
@@ -3451,7 +3465,8 @@ impl App {
                 self.copy(&link);
                 self.done(self.admin_page().filter(|(_, p)| *p == Page::Invites), Ok("Invite link copied."));
             }
-            Ev::ServerArt(pick, which, name, data) => self.art_picked(pick, which, name, data),
+            Ev::Desk(guild, news) => self.desk_news(guild, *news),
+            Ev::Guests(guild, q, r) => self.guests(guild, &q, r),
             Ev::Expression(pick, sticker, many, name, data) => {
                 self.upload_expression(pick, &name, &data, sticker, many)
             }
@@ -4203,6 +4218,23 @@ impl App {
         self.hint_drop();
         self.stop_wheel();
         self.menu_scroll = 0.0;
+        let leaves = matches!(
+            a,
+            Act::Open(_)
+                | Act::Goto(..)
+                | Act::View(_)
+                | Act::Switcher
+                | Act::Drafts
+                | Act::Settings(_)
+                | Act::Profile(_)
+                | Act::FullProfile(_)
+                | Act::Viewer(_)
+                | Act::Friends(_)
+                | Act::Threads(..)
+        );
+        if leaves && self.desk_stays() {
+            return;
+        }
         let closes =
             matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_) | Act::Overview(_));
         if closes {
@@ -4287,7 +4319,12 @@ impl App {
             Act::Folders(d) => self.folder_act(d),
             Act::Order(d) => self.order_act(d),
             Act::Sections(d) => self.edit_sections(d),
-            Act::ServerArt(which) => self.pick_art(which),
+            Act::Desk(d) => self.desk_act(d),
+            Act::NewChan(d) => self.make_act(d),
+            Act::CopyChannel(id) => self.copy_channel(id),
+            Act::EraseServer(g) => self.confirm_server(g, crate::net::verify::Deed::Delete),
+            Act::GiveServer(g, u) => self.confirm_server(g, crate::net::verify::Deed::Give(u)),
+            Act::Guard(g, on) => self.confirm_server(g, crate::net::verify::Deed::Guard(on)),
             Act::GuildFeature(g, feature, on) => self.guild_feature(g, feature, on),
             Act::TryMic => self.try_mic(),
             Act::TalkKey => self.choose_key(),
@@ -4906,7 +4943,7 @@ impl App {
     }
 
     pub(crate) fn close(&mut self) {
-        if self.leave_maker() {
+        if self.leave_maker() || self.desk_holds() {
             return;
         }
         self.keep_trouble();
@@ -5163,6 +5200,7 @@ impl App {
             (Some(Popup::Polls(_)), _) => {
                 matches!(self.hit(x, y), Some(Hit { act: Act::Poll(crate::polls::PollAct::Field(_)), .. }))
             }
+            (Some(Popup::Admin(_)), _) => self.on_pad(),
             (Some(_), Some(_)) => matches!(self.hit(x, y), Some(Hit { act: Act::Field(_), .. })),
             _ => false,
         }
@@ -5171,6 +5209,9 @@ impl App {
     pub fn drag(&mut self, x: i32, y: i32) {
         if matches!(self.popup, Some(Popup::Polls(_))) {
             return self.poll_drag(x, y);
+        }
+        if matches!(self.popup, Some(Popup::Admin(_))) {
+            return self.drag_pad(x, y);
         }
         if self.popup.is_some() {
             return self.drag_field(x, y);
@@ -5253,6 +5294,10 @@ impl App {
             self.slide = Some((*u, self.track(r)));
             return self.slide_to(x);
         }
+        if let Some(Hit { act: Act::Desk(crate::admin::desk::Do::Slide(s)), r, .. }) = self.hit(x, y) {
+            let (s, r) = (s.clone(), *r);
+            return self.desk_grab(s, r);
+        }
         if let Some(Hit { act: Act::Make(maker::Do::Grab(g)), .. }) = self.hit(x, y) {
             let g = *g;
             self.grab(Some(g));
@@ -5307,6 +5352,9 @@ impl App {
         }
         if self.grip.is_some() {
             return self.pull_colour();
+        }
+        if self.desk_slide() {
+            return;
         }
         if self.voice.carry.is_some() {
             return self.carry_on();
@@ -5367,7 +5415,13 @@ impl App {
             }
             return self.cfg.save();
         }
-        if self.tab_up() || self.grab(None) || self.watch_up() || self.put_down() || self.haul_drop() {
+        if self.desk_drop()
+            || self.tab_up()
+            || self.grab(None)
+            || self.watch_up()
+            || self.put_down()
+            || self.haul_drop()
+        {
             return;
         }
         let Some(at) = self.press.take() else { return };
@@ -5429,6 +5483,12 @@ impl App {
     pub fn wheel_at(&mut self, dy: f32, (x, y): (i32, i32)) {
         if self.file_wheel(dy, self.shift) {
             return;
+        }
+        if let Some(Popup::Admin(a)) = &mut self.popup {
+            if a.desk.side_at.contains(x, y) {
+                a.desk.side = (a.desk.side - dy).max(0.0);
+                return self.all();
+            }
         }
         if let Some(scroll) = self.popup.as_mut().and_then(Popup::scroll) {
             *scroll = (*scroll - dy).max(0.0);
@@ -5743,6 +5803,11 @@ impl App {
                 self.line.put(&mut a.q, &line);
                 return self.admin_typed();
             }
+            Some(Popup::Admin(_)) => {
+                self.desk_paste(&t);
+                return;
+            }
+            Some(Popup::Make(_)) => return self.make_paste(&line),
             Some(
                 Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
@@ -5857,6 +5922,9 @@ impl App {
         }
         if matches!(self.popup, Some(Popup::Admin(_))) {
             return self.admin_key(&e);
+        }
+        if matches!(self.popup, Some(Popup::Make(_))) {
+            return self.make_key(&e);
         }
         if matches!(self.popup, Some(Popup::Maker(_))) {
             return self.maker_key(&e);
@@ -6154,10 +6222,21 @@ impl App {
             crate::give_back_memory();
         }
         if self.search_at.is_some_and(|t| t <= now) {
-            if let Some(Popup::Admin(a)) = &self.popup {
-                let g = a.guild;
-                self.search_at = None;
-                self.fetch_people(g, false);
+            match &self.popup {
+                Some(Popup::Admin(a)) => {
+                    let (g, own) = (a.guild, a.page == Page::Members);
+                    self.search_at = None;
+                    if own {
+                        self.fetch_people(g, false);
+                    } else {
+                        self.fetch_found();
+                    }
+                }
+                Some(Popup::Make(_)) => {
+                    self.search_at = None;
+                    self.find_guests();
+                }
+                _ => {}
             }
             self.fetch_grid(false);
         }

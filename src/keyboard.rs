@@ -67,6 +67,8 @@ impl Hit {
                 | Act::Editor(..)
                 | Act::Poll(crate::polls::PollAct::Field(_))
                 | Act::Make(crate::maker::Do::Focus(_))
+                | Act::Desk(crate::admin::desk::Do::Focus(..))
+                | Act::NewChan(crate::admin::make::Do::Field(_))
         )
     }
 
@@ -243,6 +245,15 @@ impl App {
         }
     }
 
+    /// The field of a form that is typed into. Nothing of it can be clicked.
+    fn typed_into(&self) -> Option<usize> {
+        let forms = matches!(self.popup, Some(Popup::Admin(_) | Popup::Make(_)));
+        self.hits.iter().rposition(|h| {
+            let (x, y) = middle(h.r);
+            forms && matches!(h.act, Act::Block) && h.r.w == self.line.r.w && self.line.r.contains(x, y)
+        })
+    }
+
     fn direction(&self, at: usize, key: K) -> Option<usize> {
         let from = &self.hits[at];
         let (x, y) = middle(from.r);
@@ -406,6 +417,15 @@ impl App {
             self.slide_by(u, e.k == K::Right);
             return true;
         }
+        if let (Some(Act::Desk(crate::admin::desk::Do::Slide(s))), K::Left | K::Right) =
+            (at.map(|i| &self.hits[i].act), e.k)
+        {
+            let s = s.clone();
+            self.desk_step(&s, e.k == K::Right);
+            return true;
+        }
+        // From the field that is typed into to what comes after it.
+        let at = at.or_else(|| self.typed_into());
         let next = match at {
             Some(i) if arrows => self.direction(i, e.k),
             Some(i) if e.shift => {

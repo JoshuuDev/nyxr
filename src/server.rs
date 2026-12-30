@@ -1,6 +1,4 @@
-//! A server's own settings: who may write, the media filter, default
-//! notifications, where joins are announced, its own invite link and its
-//! stickers.
+//! What Fluxer says about a server besides what every member is told, and its stickers.
 
 use crate::admin::*;
 use crate::app::*;
@@ -9,9 +7,6 @@ use crate::net::Ev;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-mod advanced;
-mod appearance;
-pub(crate) use appearance::Art;
 mod choices;
 pub(crate) use choices::Edit;
 mod info;
@@ -25,44 +20,25 @@ pub struct Overview {
     #[serde(deserialize_with = "nul")]
     self_assignable_role_sections: Vec<choices::Section>,
     #[serde(deserialize_with = "oid")]
-    content_warning_level: u64,
-    #[serde(deserialize_with = "nul")]
-    content_warning_text: String,
-    #[serde(deserialize_with = "nul")]
-    message_history_cutoff: String,
-    #[serde(deserialize_with = "oid")]
-    mfa_level: u64,
+    pub(crate) mfa_level: u64,
     #[serde(skip)]
     draft: Option<choices::Section>,
     #[serde(skip)]
     problem: String,
     #[serde(deserialize_with = "nul")]
     banner: String,
-    #[serde(deserialize_with = "nul")]
-    icon: String,
-    #[serde(deserialize_with = "nul")]
-    splash: String,
-    #[serde(deserialize_with = "nul")]
-    embed_splash: String,
-    #[serde(deserialize_with = "oid")]
-    splash_card_alignment: u64,
     #[serde(deserialize_with = "oid")]
     rules_channel_id: Id,
-    #[serde(deserialize_with = "oid")]
-    system_channel_id: Id,
     #[serde(deserialize_with = "nul")]
     pub(crate) system_channel_flags: u64,
-    #[serde(deserialize_with = "nul")]
-    default_message_notifications: u8,
-    #[serde(deserialize_with = "nul")]
-    verification_level: u8,
-    #[serde(deserialize_with = "nul")]
-    explicit_content_filter: u8,
     #[serde(deserialize_with = "nul")]
     features: Vec<String>,
     /// The server's own invite code, where it may have one.
     #[serde(skip)]
-    vanity: String,
+    pub(crate) vanity: String,
+    /// All of it, by Fluxer's own names.
+    #[serde(skip)]
+    pub(crate) raw: Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -88,15 +64,6 @@ pub struct Sticker {
     user: User,
 }
 
-const LEVELS: [&str; 4] = [
-    "Anyone",
-    "Those with a verified email address",
-    "Verified, with an account at least 5 minutes old",
-    "Verified, and a member for at least 10 minutes",
-];
-
-const FILTERS: [&str; 3] = ["Scan nothing", "Scan what members without a role send", "Scan what everyone sends"];
-
 impl Sticker {
     // Fluxer clears missing descriptions and tags, even on PATCH.
     fn fields(&self) -> Value {
@@ -115,6 +82,22 @@ impl Sticker {
 }
 
 impl Overview {
+    fn read(raw: Value) -> Result<Overview, String> {
+        let o = serde_json::from_value::<Overview>(raw.clone()).map_err(|e| e.to_string())?;
+        Ok(Overview { raw, ..o })
+    }
+
+    /// Takes over what was saved: what Fluxer answered, or else what it was asked for.
+    pub(crate) fn renew(&mut self, sent: &std::collections::BTreeMap<String, Value>, new: Value) {
+        if let Some(v) = sent.get("vanity") {
+            self.vanity = v.as_str().unwrap_or_default().into();
+        } else if new["id"] == self.raw["id"] && new.is_object() {
+            if let Ok(o) = Self::read(new) {
+                *self = Overview { vanity: std::mem::take(&mut self.vanity), ..o };
+            }
+        }
+    }
+
     fn feature_line(&self, g: Id, text: &str, feature: &'static str, enable: &str, disable: &str) -> Line {
         let on = self.features.iter().any(|f| f == feature);
         let question = if on { disable } else { enable };
@@ -151,8 +134,8 @@ impl App {
 
     pub fn fetch_overview(&self, guild: Id, page: Page) {
         self.net.side(move |h| {
-            let rows = h.get::<Overview>(&format!("/guilds/{guild}")).and_then(|mut o| {
-                if page == Page::Overview && o.features.iter().any(|f| f == "VANITY_URL") {
+            let rows = h.get::<Value>(&format!("/guilds/{guild}")).and_then(Overview::read).and_then(|mut o| {
+                if page == Page::Vanity && o.features.iter().any(|f| f == "VANITY_URL") {
                     o.vanity = h.get::<Vanity>(&format!("/guilds/{guild}/vanity-url"))?.code;
                 }
                 Ok(Rows::Overview(Box::new(o)))
@@ -166,96 +149,6 @@ impl App {
             let rows = h.get(&format!("/guilds/{guild}/stickers")).map(Rows::Stickers);
             Some(Ev::AdminRows { guild, page, rows })
         });
-    }
-
-    pub fn overview_lines(&self, a: &Admin) -> Listing {
-        let g = a.guild;
-        let o = match &a.rows {
-            Some(Ok(Rows::Overview(o))) => o,
-            Some(Err(e)) => return (e.clone(), vec![], vec![]),
-            _ => return ("Loading".into(), vec![], vec![]),
-        };
-        let edit = |b: Value| Act::Do(Box::new(req("PATCH", format!("/guilds/{g}"), b, "")));
-        let head = |s: &str| Line { text: s.into(), head: true, ..Default::default() };
-        let switch = |s: &str, on: bool, act: Option<Act>| Line {
-            text: s.into(),
-            on: Some(on),
-            main: act,
-            ..Default::default()
-        };
-        let one = |s: &str, on: bool, act: Option<Act>| Line { mark: Mark::One, ..switch(s, on, act) };
-        let mut v = vec![head("New members")];
-        let chan = self.d.channels.get(&o.system_channel_id);
-        v.push(Line {
-            text: "Announced in".into(),
-            now: chan.map_or("No channel".into(), |c| format!("{}{}", c.mark(), c.name)),
-            acts: vec![("Change", Act::Admin(g, Page::SystemChannel))],
-            ..Default::default()
-        });
-        let joins = o.system_channel_flags & 1 == 0;
-        let flags = o.system_channel_flags ^ 1;
-        let set = req("PATCH", format!("/guilds/{g}"), json!({"system_channel_flags": flags}), "");
-        v.push(switch("Say when someone joins", joins, Some(Act::Do(Box::new(set.changing(Change::Joins(joins)))))));
-        v.push(head("Notify members of"));
-        for (n, name) in [(0, "All messages"), (1, "Only mentions")] {
-            let on = o.default_message_notifications == n;
-            v.push(one(name, on, Some(edit(json!({"default_message_notifications": n})))));
-        }
-        v.push(head("Who may write"));
-        // A server people can find has to ask for something.
-        let found = o.features.iter().any(|f| f == "DISCOVERABLE");
-        for (n, name) in LEVELS.iter().enumerate() {
-            let act = (!found || n > 0).then(|| edit(json!({"verification_level": n})));
-            v.push(one(name, usize::from(o.verification_level) == n, act));
-        }
-        v.push(head("Explicit media"));
-        for (n, name) in FILTERS.iter().enumerate() {
-            let on = if found { n == 2 } else { usize::from(o.explicit_content_filter) == n };
-            v.push(one(name, on, (!found).then(|| edit(json!({"explicit_content_filter": n})))));
-        }
-        if o.features.iter().any(|f| f == "VANITY_URL") {
-            v.push(head("The server's own invite link"));
-            let path = format!("/guilds/{g}/vanity-url");
-            let link = format!("{}/{}", self.net.http.invite, o.vanity);
-            let (now, some) = match o.vanity.as_str() {
-                "" => ("None".to_string(), false),
-                _ if self.cfg.streamer => ("Hidden invite".to_string(), false),
-                _ => (link.clone(), true),
-            };
-            let r = req("PATCH", path.clone(), json!({}), "Invite link changed.");
-            let hint = "Letters, digits and -";
-            let was = if self.cfg.streamer { "" } else { &o.vanity };
-            let mut acts = vec![("Change", ask("Invite link ends with".into(), was, hint, "code", r))];
-            if some {
-                acts.insert(0, ("Copy", Act::CopyText(link)));
-            }
-            if !o.vanity.is_empty() {
-                let r = req("PATCH", path, json!({"code": null}), "Invite link removed.");
-                let name = self.d.guild(g).map_or("", |guild| guild.name.as_str());
-                acts.push(("Remove", sure(format!("Remove the invite link for {name}?"), r)));
-            }
-            v.push(Line { text: "Link".into(), now, acts, ..Default::default() });
-        }
-        let mut top =
-            vec![("Appearance", Act::Admin(g, Page::Appearance)), ("Advanced", Act::Admin(g, Page::Advanced))];
-        if o.sections_allowed(&self.d, g) {
-            top.push(("Role sections", Act::Admin(g, Page::Sections)));
-        }
-        (String::new(), top, v)
-    }
-
-    /// Where joins can be announced.
-    pub fn system_channels(&self, g: Id) -> Listing {
-        let pick =
-            |id: Value| Act::Do(Box::new(req("PATCH", format!("/guilds/{g}"), json!({"system_channel_id": id}), "")));
-        let all = crate::view::guild_rows(&self.d, g, &Default::default(), 0);
-        let mut rows = vec![Line { text: "No channel".into(), main: Some(pick(Value::Null)), ..Default::default() }];
-        rows.extend(all.into_iter().filter(|id| matches!(self.d.channels[id].kind, 0 | 5)).map(|id| {
-            let c = &self.d.channels[&id];
-            let main = Some(pick(json!(id.to_string())));
-            Line { text: format!("{}{}", c.mark(), c.name), main, ..Default::default() }
-        }));
-        ("Where are new members announced?".into(), vec![("Back", Act::Admin(g, Page::Overview))], rows)
     }
 
     pub(crate) fn edit_sticker(&mut self, r: Req, field: &'static str, value: Value) {
@@ -313,8 +206,28 @@ impl App {
             })
             .collect();
         let note = if rows.is_empty() { "There are no stickers.".into() } else { String::new() };
-        (note, top, rows)
+        let mut all = Vec::new();
+        if self.d.can(g, GUILD) {
+            let hint = "Members can take them along to servers of their own.";
+            all.push(self.feature_line(a, "CLONE_STICKER_ENABLED", "Let others copy the stickers", hint));
+        }
+        all.extend(rows);
+        (note, top, all)
     }
+}
+
+/// When sharing older messages begins, for a day as it is typed.
+pub(crate) fn cutoff(g: Id, date: &str, now: i64) -> Result<i64, &'static str> {
+    let Some((t, _)) = crate::find::day(&date.to_lowercase()) else {
+        return Err("Use YYYY-MM-DD, today or yesterday.");
+    };
+    if t < unix_secs(g) {
+        return Err("Choose a date after the server was created.");
+    }
+    if t > now {
+        return Err("Choose today or an earlier date.");
+    }
+    Ok(t)
 }
 
 /// Sticker tags as they are typed: at most ten words or phrases.
@@ -325,6 +238,17 @@ pub fn tags(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_starts_at_a_real_midnight_during_the_servers_lifetime() {
+        use super::*;
+        let today = crate::find::day("today").unwrap().0;
+        let old = first_id(today - 3600);
+        assert_eq!(cutoff(old, "today", today), Ok(today));
+        assert!(cutoff(old, "yesterday", today).is_err());
+        assert!(cutoff(old, "today", today - 1).is_err());
+        assert!(cutoff(old, "2026-02-31", today).is_err());
+    }
+
     #[test]
     fn sticker_rename_keeps_new_tags_and_detects_a_concurrent_rename() {
         use super::*;

@@ -529,6 +529,17 @@ RAID = [{**user(0, f"free_gifts_{i}"), "id": snow(7200 + 60 * i)} for i in range
 G0["members"] += [{"user": u, "nick": None, "avatar": None, "joined_at": None, "roles": []} for u in RAID]
 
 
+def whole(g):
+    """All that Fluxer tells those who may change a server."""
+    general = next((c["id"] for c in g["channels"] if c["name"] == "general"), None)
+    roles = [{"id": "3000", "content": "**News**", "max_roles": None, "required_role_ids": [],
+              "roles": [{"id": g["roles"][1]["id"], "description": "Hear about station events"}]}] if len(g["roles"]) > 1 else []
+    rules = next((c["id"] for c in g["channels"] if c["name"] == "welcome"), None)
+    return {"id": g["id"], **g["properties"], "rules_channel_id": rules, "banner": "relay", "system_channel_id": general, "system_channel_flags": 0, "default_message_notifications": 0,
+            "verification_level": 1, "explicit_content_filter": 0, "afk_channel_id": None, "afk_timeout": 300, "mfa_level": 0, "nsfw": False,
+            "self_assignable_role_sections": roles, **SETUP.get(g["id"], {})}
+
+
 def search_members(g, b):
     """What a moderator sees of a server's members, the newest first."""
     def one(i, x):
@@ -880,6 +891,14 @@ class H(BaseHTTPRequestHandler):
             if b != {"mfa_method": "totp", "mfa_code": "153682"}:
                 return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
             b = {}
+        if re.fullmatch(r"/guilds/\d+/(delete|transfer-ownership)", path) or method == "PATCH" and "mfa_level" in (b or {}):
+            # Only the owner can do these, and has to prove who they are.
+            proof = {k: b.pop(k) for k in ("mfa_method", "mfa_code") if k in b}
+            if not proof:
+                LOG.append(["OWNER_CONFIRM", path, b])
+                return self.out({"code": "SUDO_MODE_REQUIRED", "methods": {"totp": True}}, 403)
+            if proof != {"mfa_method": "totp", "mfa_code": "153682"}:
+                return self.out({"code": "INVALID_SIGN_IN_CODE"}, 400)
         if path.endswith("/messages/bulk-delete-mine"):
             if not b:
                 LOG.append(["ERASE_CONFIRM", path, {}])
@@ -1575,13 +1594,7 @@ class H(BaseHTTPRequestHandler):
             return None
         g = next(g for g in GUILDS if g["id"] == m[1])
         if not m[2]:
-            general = next(c["id"] for c in g["channels"] if c["name"] == "general")
-            roles = [{"id": "3000", "content": "**News**", "max_roles": None, "required_role_ids": [],
-                      "roles": [{"id": g["roles"][1]["id"], "description": "Hear about station events"}]}] if len(g["roles"]) > 1 else []
-            rules = next((c["id"] for c in g["channels"] if c["name"] == "welcome"), None)
-            return ({"id": g["id"], **g["properties"], "rules_channel_id": rules, "banner": "relay", "system_channel_id": general, "system_channel_flags": 0, "default_message_notifications": 0,
-                     "verification_level": 1, "explicit_content_filter": 0,
-                     "self_assignable_role_sections": roles, **SETUP.get(g["id"], {})},)
+            return (whole(g),)
         if m[2] == "/vanity-url":
             if method == "PATCH":
                 VANITY[g["id"]] = b["code"]
@@ -1644,6 +1657,10 @@ class H(BaseHTTPRequestHandler):
             x["pinned"] = method == "PUT"
             emit("MESSAGE_UPDATE", x)
             return b"", 204
+        if m := re.fullmatch(r"/channels/(\d+)/rtc-regions", path):
+            return ([{"id": "north", "name": "North Coast", "emoji": ""}, {"id": "south", "name": "South Harbour", "emoji": ""}],)
+        if (m := re.fullmatch(r"/channels/(\d+)/invites", path)) and method == "GET":
+            return ([i for i in INVITES if i["channel"]["id"] == m[1]],)
         if m := re.fullmatch(r"/channels/(\d+)/invites", path):
             INVITES.append({"code": f"relay{len(INVITES)}", "inviter": ME, "channel": {"id": m[1], "name": "general", "type": 0}, "uses": 0, "max_uses": 0, "expires_at": "2026-12-31T12:00:00.000Z"})
             return (INVITES[-1],)
@@ -1660,6 +1677,9 @@ class H(BaseHTTPRequestHandler):
                 next(g for g in GUILDS if g["id"] == c["guild_id"])["channels"].remove(c)
                 emit("CHANNEL_DELETE", c)
                 return b"", 204
+            rules = b.get("permission_overwrites", [])
+            assert all(not int(o["allow"]) & int(o["deny"]) and o["type"] in (0, 1) for o in rules)
+            assert len({o["id"] for o in rules}) == len(rules)
             c.update(b)
             emit("CHANNEL_UPDATE", c)
             return (c,)
@@ -1710,7 +1730,7 @@ class H(BaseHTTPRequestHandler):
                 r["position"] = next((x["position"] for x in b if x["id"] == r["id"]), r["position"])
             emit("GUILD_ROLE_UPDATE_BULK", {"guild_id": m[1], "roles": g["roles"]})
             return b"", 204
-        m = re.fullmatch(r"/guilds/(\d+)(?:/([\w-]+)(?:/(@?\w+)(?:/roles/(\d+))?)?)?", path)
+        m = re.fullmatch(r"/guilds/(\d+)(?:/([\w-]+)(?:/(@?[\w-]+)(?:/roles/(\d+))?)?)?", path)
         if not m:
             return None
         g = next(g for g in GUILDS if g["id"] == m[1])
@@ -1718,6 +1738,15 @@ class H(BaseHTTPRequestHandler):
         if not kind:
             g["properties"].update({k: SETUP.get(g["id"], {}).get(k, v) for k, v in b.items()})
             emit("GUILD_UPDATE", {"id": g["id"], **g["properties"]})
+            return (whole(g),)
+        elif kind == "delete":
+            GUILDS.remove(g)
+            emit("GUILD_DELETE", {"id": g["id"]})
+        elif kind == "transfer-ownership":
+            assert any(x["user"]["id"] == b["new_owner_id"] for x in g["members"])
+            g["properties"]["owner_id"] = b["new_owner_id"]
+            emit("GUILD_UPDATE", {"id": g["id"], **g["properties"]})
+            return (whole(g),)
         elif kind == "invites":
             return (INVITES,)
         elif kind == "bans":
@@ -1738,9 +1767,15 @@ class H(BaseHTTPRequestHandler):
             return search_members(g, b)
         elif kind == "channels":
             c = channel(g["id"], b["name"], b["type"], b.get("parent_id"), 9)
+            home = next((x for x in g["channels"] if x["id"] == b.get("parent_id")), {})
+            # Without permissions of its own it takes those of its category.
+            c.update({"permission_overwrites": home.get("permission_overwrites", []), **b})
             g["channels"].append(c)
             MSGS[c["id"]] = []
             emit("CHANNEL_CREATE", c)
+            return (c,)
+        elif kind == "roles" and i == "member-counts":
+            return ({r["id"]: sum(r["id"] in x["roles"] for x in g["members"]) for r in g["roles"] if r["id"] != g["id"]},)
         elif kind == "roles":
             if method == "GET":
                 return (g["roles"],)
@@ -1752,8 +1787,13 @@ class H(BaseHTTPRequestHandler):
             if not r:
                 r = {"id": snow(), "color": 0, "position": 1, "permissions": "0", "hoist": False, "mentionable": False}
                 g["roles"].append(r)
+            if source := b.pop("icon_source_role_id", None):
+                b["icon"] = next(x for x in g["roles"] if x["id"] == source)["icon"]
+            if (b.get("icon") or "").startswith("data:"):
+                b["icon"] = "operator"
             r.update(b)
             emit("GUILD_ROLE_UPDATE", {"guild_id": g["id"], "role": r})
+            return (r,)
         elif kind == "emojis":
             if method == "GET":
                 return ([{**e, "user": ME} for e in g["emojis"]],)

@@ -4,6 +4,9 @@ press Login
 wait 3000
 right 30 182
 press Admin(*Overview)
+wait 600
+move 700 400
+wheel -700
 press Admin(*Sections)
 press Sections(Section(3000))
 press Ask(*Section text
