@@ -51,6 +51,8 @@ pub struct Make {
     /// People who were found, and those who were chosen.
     known: Vec<User>,
     found: Option<Vec<User>>,
+    /// What was typed when they were found.
+    found_for: String,
     q: String,
     busy: bool,
     problem: String,
@@ -237,7 +239,7 @@ impl App {
             return;
         }
         match r {
-            Ok(v) => m.found = Some(v),
+            Ok(v) => (m.found, m.found_for) = (Some(v), q.into()),
             Err(e) => m.problem = e,
         }
         self.all();
@@ -267,10 +269,12 @@ impl App {
             .into_iter()
             .find(|r| r.id != g.id && free(r.id) && r.name.to_lowercase().contains(&q))
             .map(|r| r.id);
-        // What was found may still be for fewer letters.
+        // Fluxer also finds nicknames that aren't known here, so what it found for this fits. What
+        // is still there from before may not.
+        let current = m.found_for == m.q.trim();
         let fits = |u: &&User| {
-            let name = self.d.user_name(u.id, g.id);
-            [name.as_str(), u.display(), &u.username].iter().any(|n| n.to_lowercase().contains(&q))
+            let nick = g.members.get(&u.id).map_or("", |m| m.nick.as_ref());
+            current || [nick, u.display(), &u.username].iter().any(|n| n.to_lowercase().contains(&q))
         };
         let mut people = m.found.iter().flatten().filter(|u| u.id != self.d.me.id && free(u.id));
         let Some(id) = role.or_else(|| people.find(fits).map(|u| u.id)) else { return };
@@ -557,6 +561,18 @@ mod tests {
         set(&mut a, "gui");
         a.make_key(&enter());
         assert_eq!(state(&a), (vec![5, 20], String::new(), false));
+        // Someone who isn't known here has no name to go by, unless Fluxer found them for this.
+        let far = User { id: 6, username: "xk99".into(), ..Default::default() };
+        if let Some(Popup::Make(m)) = &mut a.popup {
+            m.found = Some(vec![far.clone()]);
+        }
+        set(&mut a, "user");
+        a.make_key(&enter());
+        assert_eq!(state(&a).0, [5, 20]);
+        set(&mut a, "nickname");
+        a.guests(9, "nickname", Ok(vec![far]));
+        a.make_key(&enter());
+        assert_eq!(state(&a), (vec![5, 20, 6], String::new(), false));
         a.make_key(&enter());
         assert!(state(&a).2, "with nothing typed it creates");
     }

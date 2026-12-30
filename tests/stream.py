@@ -189,7 +189,11 @@ def run(server, viewer, name, secret="-", window=(2560, 1440), keep=None):
     subprocess.run(["unshare", "-Urn", "bash", "-c", INSIDE], env=env, timeout=70, check=False)
     try:
         sent, seen = json.load(open(d + "/sent")), [l.split() for l in open(d + "/seen")]
-        there = [int(seen[i][0]) / 1000 for i in (0, -1)]
+        # Not from the first to the last picture, or a stream that stops for good would look smooth.
+        looked = [l.split()[1:] for l in open(d + "/viewer.log") if l.startswith("looked: ")]
+        if not looked:
+            raise ValueError("the viewer did not get to its end")
+        there = [int(v) / 1000 for v in looked[0]]
         all = [numbers(sent, [l for l in seen if l[5] == str(n)], fps, there) for n in range(len(CONNS))]
         # Of several, the one that was shown worst.
         got = min(all, key=lambda r: r["shown"])

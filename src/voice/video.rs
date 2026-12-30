@@ -23,7 +23,7 @@ use std::ffi::c_int;
 use std::ffi::{c_char, c_void};
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::Relaxed};
 #[cfg(not(target_os = "macos"))]
 use std::sync::OnceLock;
 use std::sync::{mpsc, Arc, Mutex};
@@ -154,8 +154,8 @@ pub fn look() -> Vec<Codec> {
 pub struct Able {
     /// The formats that turned out to be of no use, a bit for each.
     refused: AtomicU8,
-    /// How many streams and cameras are being unpacked.
-    players: AtomicUsize,
+    /// How much of the time it takes to unpack all streams and cameras, in thousandths.
+    load: AtomicU32,
 }
 
 impl Able {
@@ -602,7 +602,6 @@ impl Reel {
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         crate::net::spawn("screen", move || {
-            able.players.fetch_add(1, Relaxed);
             let mut p = Player {
                 screen,
                 secret,
@@ -616,6 +615,8 @@ impl Reel {
                 asked: None,
                 bad: 0,
                 unfit: 0,
+                last: None,
+                load: 0,
                 told: None,
                 next: Picture::default(),
                 hard: 0,
@@ -623,7 +624,7 @@ impl Reel {
                 tally: Tally::default(),
             };
             p.run(&rx, &left, &done);
-            p.able.players.fetch_sub(1, Relaxed);
+            p.able.load.fetch_sub(p.load, Relaxed);
             // What it took goes back to the system.
             drop(p);
             crate::give_back_memory();
@@ -663,6 +664,12 @@ struct Tally {
     work: Duration,
 }
 
+/// Whether the format is to blame for how long it takes, in thousandths of the time. Beside
+/// others that take long too, it is slow because there are so many, and another wouldn't help.
+fn too_hard(own: u32, others: u32) -> bool {
+    own as f32 > HARD * 1000. && others < own / 4
+}
+
 struct Player<T, N> {
     screen: Arc<Screen>,
     secret: Option<Arc<Secret>>,
@@ -680,6 +687,10 @@ struct Player<T, N> {
     bad: u32,
     /// The same, of those that were unlocked: the format is to blame.
     unfit: u32,
+    /// The format of what came last.
+    last: Option<Codec>,
+    /// Its part of `Able::load`.
+    load: u32,
     /// When the window was told of a picture that it hasn't drawn.
     told: Option<Instant>,
     /// Room for the next one, so that the window never waits while it is copied.
@@ -750,11 +761,17 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             None => Some(p.data.to_vec()),
         };
         let Some(open) = open else { return (false, self.failed("it is locked with another key", p.key)) };
+        if self.last.replace(p.codec) != Some(p.codec) {
+            // What was wrong with another format says nothing about this one.
+            (self.unfit, self.hard) = (0, 0);
+        }
         match self.decode(p.codec, &open) {
             Ok(new) => (new, 0),
             Err(e) => {
-                self.unfit += p.key as u32;
-                self.refuse_unfit(p.codec);
+                if p.key {
+                    self.unfit += 1;
+                    self.refuse_unfit(p.codec);
+                }
                 (false, self.failed(&e, p.key))
             }
         }
@@ -797,9 +814,11 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
         }
         let t = std::mem::replace(&mut self.tally, Tally { since: Some(Instant::now()), ..Tally::default() });
         let wait = self.pace.wait().as_millis();
-        // Of several, all are slow because there are so many. Another format wouldn't help.
-        let alone = self.able.players.load(Relaxed) == 1;
-        self.hard = if alone && t.work.as_secs_f32() > HARD * secs { self.hard + 1 } else { 0 };
+        let load = (t.work.as_secs_f32() / secs * 1000.) as u32;
+        self.able.load.fetch_add(load, Relaxed);
+        let all = self.able.load.fetch_sub(self.load, Relaxed) - self.load;
+        self.load = load;
+        self.hard = if too_hard(load, all - load) { self.hard + 1 } else { 0 };
         if self.hard > 1 {
             self.refuse(codec);
         }
@@ -1095,6 +1114,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_stream_that_is_slow_by_itself_is_too_hard() {
+        assert!(too_hard(950, 0) && !too_hard(700, 0));
+        assert!(too_hard(950, 60), "a small camera beside it changes nothing");
+        assert!(!too_hard(950, 900) && !too_hard(850, 9 * 850));
+    }
+
+    #[test]
+    fn a_format_is_not_blamed_for_the_one_before_it() {
+        if av().is_none() || !formats().contains(&Codec::Vp9) || !formats().contains(&Codec::Av1) {
+            return;
+        }
+        let able = Arc::default();
+        let bad = |codec| piece(codec, &[0; 99], true, false);
+        let mut all: Vec<_> = (0..3).map(|_| bad(Codec::Vp9)).collect();
+        all.push(bad(Codec::Av1));
+        play_with(&able, all, None);
+        let left = offered(able.refused());
+        assert!(!left.contains(&Codec::Vp9) && left.contains(&Codec::Av1));
+    }
+
+    #[test]
     fn a_later_hole_is_remembered_when_something_before_it_fails() {
         if av().is_none() {
             return;
@@ -1112,6 +1152,8 @@ mod tests {
             asked: None,
             bad: 0,
             unfit: 0,
+            last: None,
+            load: 0,
             told: None,
             next: Picture::default(),
             hard: 0,

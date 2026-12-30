@@ -1525,7 +1525,13 @@ mod tests {
         let mut buf = vec![0; (w * h) as usize];
         let mut out = std::io::BufWriter::new(std::fs::File::create(v[7]).unwrap());
         let (mut drawn, mut spent) = (0u32, Duration::ZERO);
-        let began = Instant::now();
+        let clock = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: a valid clock and room for its time.
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+            t.tv_sec * 1_000_000 + t.tv_nsec / 1000
+        };
+        let (began, first) = (Instant::now(), clock());
         let until = began + Duration::from_secs(v[4].parse().unwrap());
         while Instant::now() < until {
             match news.recv_timeout(Duration::from_millis(100)) {
@@ -1551,13 +1557,11 @@ mod tests {
                 if screen.drawn() {
                     call.seen();
                 }
-                let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-                // SAFETY: a valid clock and room for its time.
-                unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
-                let us = t.tv_sec * 1_000_000 + t.tv_nsec / 1000;
-                writeln!(out, "{us} {stamp} {} {} {:?} {n}", size.0, size.1, screen.state()).unwrap();
+                writeln!(out, "{} {stamp} {} {} {:?} {n}", clock(), size.0, size.1, screen.state()).unwrap();
             }
         }
+        // Also when nothing was shown any more.
+        println!("looked: {first} {}", clock());
         // How much of this computer it took, and what it sent: the voice, and requests.
         // SAFETY: a struct of numbers, filled by the system.
         let used = unsafe {
