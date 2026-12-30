@@ -470,7 +470,7 @@ impl App {
                 self.all();
             } else {
                 s.q.clone_from(&o.put);
-                self.find(false);
+                self.find(None);
             }
             return;
         }

@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 impl Search {
-    pub fn has_more(&self) -> bool {
-        self.before.is_some() || self.hits.len() < self.total as usize
+    /// Whether there are more pins.
+    pub fn pin_page(&self) -> bool {
+        self.before.is_some()
     }
 
     fn append_pins(&mut self, p: Pins) {
@@ -85,9 +86,9 @@ mod tests {
         assert_eq!(s.before.as_deref(), Some("new"));
         s.append_pins(page(5, "older", true));
         assert_eq!(s.hits.len(), 1);
-        assert!(s.has_more());
+        assert!(s.pin_page());
         s.append_pins(page(9, "last", false));
         assert_eq!(s.hits.len(), 2);
-        assert!(!s.has_more());
+        assert!(!s.pin_page());
     }
 }

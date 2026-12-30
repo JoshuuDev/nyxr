@@ -126,6 +126,10 @@ impl Default for Motion {
 }
 
 impl Motion {
+    pub fn stop_wheel(&mut self) {
+        self.wheel = 0.0;
+    }
+
     /// Don't fade an old frame with private details over the new one.
     pub(crate) fn forget_popup(&mut self) {
         self.going = None;
@@ -358,7 +362,7 @@ impl App {
 
     /// Something else happened, so the wheel no longer counts.
     pub fn stop_wheel(&mut self) {
-        self.motion.wheel = 0.0;
+        self.motion.stop_wheel();
     }
 
     pub fn motion_step(&mut self, now: Instant) {

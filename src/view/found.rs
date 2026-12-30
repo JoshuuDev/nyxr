@@ -2,6 +2,7 @@
 //! card that shows all that the message does, and leads to where it was written.
 use super::*;
 use crate::admin::{gap, req, sure};
+use crate::net::Ev;
 use serde_json::Value;
 
 /// The room left and right of what a card says.
@@ -15,6 +16,12 @@ const PLACE: f32 = 30.0;
 const MOST: f32 = 420.0;
 const SPARE: f32 = 90.0;
 const REST: f32 = 32.0;
+/// How tall the line about what a message answers is, and the row of page buttons.
+const REPLY: f32 = 22.0;
+pub(super) const PAGER: f32 = 36.0;
+/// How many messages Fluxer puts on a page, and how many pages it gives.
+const ON_PAGE: u32 = 25;
+const PAGES: u32 = 400;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Do {
@@ -33,6 +40,35 @@ pub struct Style {
     pub hides: bool,
     /// Whether they come from everywhere, and are listed in the inbox.
     pub inbox: bool,
+}
+
+/// What is known of a message that another one answers.
+pub(crate) enum Answer {
+    Asked,
+    Here(Box<Message>),
+    Gone,
+    Lost,
+}
+
+/// How many pages there are of so many messages.
+pub fn pages(total: u32) -> u32 {
+    total.div_ceil(ON_PAGE).clamp(1, PAGES)
+}
+
+/// The pages to offer in `most` places, five or more. 0 stands for those left out.
+fn numbers(page: u32, pages: u32, most: u32) -> Vec<u32> {
+    if pages <= most {
+        return (1..=pages).collect();
+    }
+    let run = most - 3;
+    if page <= run {
+        (1..=run + 1).chain([0, pages]).collect()
+    } else if page > pages - run {
+        [1, 0].into_iter().chain(pages - run..=pages).collect()
+    } else {
+        let from = page - (most - 5) / 2;
+        [1, 0].into_iter().chain(from..from + most - 4).chain([0, pages]).collect()
+    }
 }
 
 pub(super) struct Card {
@@ -127,6 +163,7 @@ impl App {
             None => self.lay_card(m, r.w, style),
         };
         card.used = self.imgs.frame;
+        self.ask_answer(m);
         let seen = r.intersect(&view);
         let hot = self.hot(&seen) && self.popup.is_none();
         let edge = if hot { c.accent } else { c.border };
@@ -166,6 +203,18 @@ impl App {
         let inner = w - 2 * x;
         let mut out = Vec::new();
         let mut y = gap;
+
+        // What it answers, as above a message in the conversation.
+        if m.kind == 19 && !(style.hides && self.d.blocked(m.author.id) && !self.revealed.contains(&m.id)) {
+            let h = self.px(REPLY * self.cfg.size(Sz::Text).max(1.0));
+            let (r, none) = self.answer_to(m);
+            let act = |r: &Message| match style.inbox {
+                true => Act::Inbox(crate::inbox::Do::Visit(m.channel_id, r.id)),
+                false => Act::Goto(m.channel_id, r.id),
+            };
+            self.reply_line(&mut out, m, (r.as_ref(), none), Rect::new(x, y, inner, h), guild, &act);
+            y += h;
+        }
 
         // Who wrote it, and when.
         let person = m.webhook_id == 0;
@@ -250,6 +299,128 @@ impl App {
         Card { lay: Lay { h: if long { most + self.px(REST) } else { all }, parts: out }, cut, used: self.imgs.frame }
     }
 
+    /// The message that this one answers, or what to say in its place.
+    fn answer_to(&self, m: &Message) -> (Option<Message>, &'static str) {
+        if let Some(r) = &m.referenced_message {
+            return (Some((**r).clone()), GONE);
+        }
+        let Some(id) = m.message_reference.filter(|r| r.kind == 0 && r.message_id != 0).map(|r| r.message_id) else {
+            return (None, GONE);
+        };
+        match self.lay.answers.get(&id) {
+            Some(Answer::Here(r)) => (Some((**r).clone()), GONE),
+            Some(Answer::Gone) => (None, GONE),
+            Some(Answer::Lost) => (None, "The original message couldn't be loaded"),
+            Some(Answer::Asked) => (None, "Loading the original message"),
+            None => (self.loaded(id).cloned(), "Loading the original message"),
+        }
+    }
+
+    /// A message of any conversation that was opened lately.
+    fn loaded(&self, id: Id) -> Option<&Message> {
+        self.logs.values().flat_map(|l| &l.msgs).find(|m| m.id == id)
+    }
+
+    /// Asks for what a card on show answers, once.
+    fn ask_answer(&mut self, m: &Message) {
+        let Some(to) = m.message_reference.filter(|r| r.kind == 0 && r.message_id != 0) else { return };
+        let id = to.message_id;
+        if m.kind != 19 || m.referenced_message.is_some() || self.lay.answers.contains_key(&id) {
+            return;
+        }
+        if let Some(r) = self.loaded(id).cloned() {
+            self.lay.answers.insert(id, Answer::Here(Box::new(r)));
+            return;
+        }
+        self.lay.answers.insert(id, Answer::Asked);
+        let chan = if to.channel_id == 0 { m.channel_id } else { to.channel_id };
+        self.net.side(move |h| {
+            let got = h.ask::<Message>(&format!("/channels/{chan}/messages/{id}"));
+            Some(Ev::Answered(id, got.map(Box::new).map_err(|(code, _)| code == "UNKNOWN_MESSAGE")))
+        });
+    }
+
+    /// `got` is the message, or whether it no longer exists.
+    pub fn answered(&mut self, id: Id, got: Result<Box<Message>, bool>) {
+        let answer = match got {
+            Ok(m) => {
+                self.learn(&m);
+                self.ask_named(&m, 0);
+                Answer::Here(m)
+            }
+            Err(true) => Answer::Gone,
+            Err(false) => Answer::Lost,
+        };
+        self.lay.answers.insert(id, answer);
+        self.lay.answered();
+        self.all();
+    }
+
+    /// Buttons for the pages of a list, in one row.
+    pub fn pager_view(
+        &mut self,
+        cv: &mut Canvas,
+        r: Rect,
+        view: Rect,
+        (page, pages): (u32, u32),
+        act: &dyn Fn(u32) -> Act,
+    ) {
+        if r.intersect(&view).empty() {
+            return;
+        }
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let (h, gap) = (self.px(28.0), self.px(2.0));
+        let y = r.y + (r.h - h) / 2;
+        let cell = (self.tw(&pages.to_string(), Face::Ui) + self.px(12.0)).max(self.px(26.0));
+        // The short word where the numbers would have no room otherwise.
+        let (mut back, mut ends, mut most) = ("", 0, 0);
+        for word in ["Previous", "Prev"] {
+            back = word;
+            ends = self.tw(word, Face::Ui).max(self.tw("Next", Face::Ui)) + self.px(14.0);
+            most = ((r.w - 2 * (ends + gap)) / (cell + gap)).max(0) as u32;
+            if most >= pages.min(7) {
+                break;
+            }
+        }
+        let old = cv.push_clip(view);
+        for (s, x, to) in [(back, r.x, page - 1), ("Next", r.right() - ends, page + 1)] {
+            let b = Rect::new(x, y, ends, h);
+            if (1..=pages).contains(&to) {
+                self.page_button(cv, b, view, s, act(to));
+            } else {
+                self.centre(cv, s, b, Face::Ui, c.faint);
+            }
+        }
+        if most < 5 && pages > most {
+            let b = Rect::new(r.x + ends + gap, y, r.w - 2 * (ends + gap), h);
+            self.centre(cv, &format!("{page} / {pages}"), b, Face::Ui, c.text);
+        } else {
+            let all = numbers(page, pages, most.min(9));
+            let mut x = r.x + (r.w - all.len() as i32 * (cell + gap) + gap) / 2;
+            for n in all {
+                let b = Rect::new(x, y, cell, h);
+                x += cell + gap;
+                if n == 0 {
+                    self.centre(cv, "…", b, Face::Ui, c.faint);
+                } else if n == page {
+                    cv.rrect(b, self.px(t.shape.radius as f32), c.selected);
+                    self.centre(cv, &n.to_string(), b, Face::Ui, c.selected_text);
+                } else {
+                    self.page_button(cv, b, view, &n.to_string(), act(n));
+                }
+            }
+        }
+        cv.clip = old;
+    }
+
+    fn page_button(&mut self, cv: &mut Canvas, r: Rect, view: Rect, s: &str, act: Act) {
+        self.button(cv, r, s, act, false);
+        if let Some(h) = self.hits.last_mut() {
+            h.r = h.r.intersect(&view);
+        }
+    }
+
     pub fn found_do(&mut self, d: Do) {
         match d {
             Do::Whole(id) => {
@@ -298,5 +469,34 @@ impl App {
         }
         let (x, y) = self.mouse;
         self.over(Popup::Menu { x, y, items });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_numbers_fit_and_keep_both_ends() {
+        assert_eq!(numbers(1, 3, 7), [1, 2, 3]);
+        assert_eq!(numbers(2, 20, 7), [1, 2, 3, 4, 5, 0, 20]);
+        assert_eq!(numbers(10, 20, 7), [1, 0, 9, 10, 11, 0, 20]);
+        assert_eq!(numbers(19, 20, 7), [1, 0, 16, 17, 18, 19, 20]);
+        for most in 5..=9 {
+            for pages in 1..=30 {
+                for page in 1..=pages {
+                    let all = numbers(page, pages, most);
+                    assert!(all.len() <= most as usize, "{page} of {pages} in {most}: {all:?}");
+                    assert!(all.contains(&page) && all.contains(&1) && all.contains(&pages));
+                    let shown: Vec<_> = all.iter().filter(|n| **n != 0).collect();
+                    assert!(shown.is_sorted_by(|a, b| a < b), "{all:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fluxer_gives_no_more_than_its_last_page() {
+        assert_eq!((pages(0), pages(25), pages(26), pages(1_000_000)), (1, 1, 2, 400));
     }
 }

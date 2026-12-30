@@ -211,6 +211,8 @@ pub enum Ev {
     MemberList(Box<MemberListEv>),
     Counts(Vec<crate::counts::Count>),
     Pins(Instant, Res<Pins>),
+    /// A message that another one answers, or whether it is gone.
+    Answered(Id, Result<Box<Message>, bool>),
     Found {
         key: String,
         page: u32,
@@ -1404,8 +1406,9 @@ fn identify(token: &str, live: bool) -> Value {
     json!({"op": 2, "d": {
         "token": token,
         "properties": {"os": crate::os::NAME, "browser": "nyxr", "device": "desktop", "e2ee_capable": true},
-        // Merged reactions, threads, and the Favorites collection.
-        "flags": 1 << 1 | 1 << 2 | 1 << 4 | 1 << 5,
+        // Threads, and the Favorites collection. Not merged reactions (1 << 1): one that a bot
+        // takes away at once would then never be mentioned, and stay on show here.
+        "flags": 1 << 2 | 1 << 4 | 1 << 5,
         "ignored_events": ignored,
     }})
 }
@@ -1868,6 +1871,12 @@ mod tests {
         }
         assert!(matches!(events.try_recv(), Ok(Ev::MemberLeft(10, 2))));
         assert!(matches!(events.try_recv(), Ok(Ev::GuildDel(10))));
+    }
+
+    #[test]
+    fn reactions_are_not_merged() {
+        // Fluxer says nothing of a merged one that is taken away within 650 ms.
+        assert_eq!(identify("t", false)["d"]["flags"].as_u64().unwrap() & 1 << 1, 0);
     }
 
     /// What is ignored never comes, so nothing may wait for it.

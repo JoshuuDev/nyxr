@@ -480,6 +480,10 @@ pub fn run(path: &str) {
                 );
             }
             "where" => println!("log where {arg}: {}", a.d.chan_name(a.chan)),
+            "calling" => {
+                let c = a.voice.call.as_ref();
+                println!("log calling {arg}: {}", c.map_or("nobody".into(), |c| a.d.chan_name(c.chan)));
+            }
             "mods" => println!("log mods {arg}: {}", a.mod_words()),
             "joins" => a.mod_hurry(),
             "hidden" => a.video_hidden(n[0] != 0),

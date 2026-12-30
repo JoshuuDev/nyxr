@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 const MISSING: &str = "No camera found. Connect a camera and try again.";
 const LOST: &str = "The camera was unplugged. Reconnect it and try again.";
-const FORMAT: &str = "Choose a camera that supports YUYV, NV12 or MJPEG up to 720p.";
+const FORMAT: &str = "Choose a camera that supports YUYV, NV12 or MJPEG up to 2160p.";
+const IDLE: &str = "This virtual camera is off. Start it in its app first, such as OBS.";
 const CAPTURE: u32 = 1;
 const MMAP: u32 = 1;
 
@@ -58,8 +59,12 @@ struct Mode {
 }
 impl Mode {
     // Smooth motion first. Many USB cameras only reach 720p30 with JPEG.
-    fn score(&self) -> (bool, u32, u32, bool, bool) {
-        (self.fps >= 20, self.w * self.h, self.fps.min(30), self.pixels != Pixels::Mjpeg, self.pixels == Pixels::Nv12)
+    // Anything above 720p is made smaller, so it only counts where nothing else is on offer:
+    // virtual cameras have a single size.
+    fn score(&self) -> (bool, i64, u32, bool, bool) {
+        let area = i64::from(self.w * self.h);
+        let area = if self.w <= 1280 && self.h <= 720 { area } else { -area };
+        (self.fps >= 20, area, self.fps.min(30), self.pixels != Pixels::Mjpeg, self.pixels == Pixels::Nv12)
     }
 }
 
@@ -150,7 +155,7 @@ impl Device {
                     _ => {}
                 }
                 let [w, h, kind, ..] = fmt.fields;
-                if kind != pixels as u32 || !(32..=1280).contains(&w) || !(32..=720).contains(&h) || (w | h) & 1 != 0 {
+                if kind != pixels as u32 || !(32..=3840).contains(&w) || !(32..=2160).contains(&h) || (w | h) & 1 != 0 {
                     continue;
                 }
                 // Discrete frame intervals need not be fastest first.
@@ -237,6 +242,10 @@ pub fn camera(
     dev.request(0, &mut caps).map_err(explain)?;
     // QUERYCAP reports the whole device and, on newer drivers, this node.
     let flags = if caps[21] & 0x80000000 != 0 { caps[22] } else { caps[21] };
+    // A loopback device only takes pictures (VIDEO_OUTPUT) until something sends some.
+    if flags & 3 == 2 {
+        return Err(IDLE.into());
+    }
     // VIDEO_CAPTURE and STREAMING.
     if flags & 0x04000001 != 0x04000001 {
         return Err(FORMAT.into());
@@ -339,5 +348,8 @@ mod tests {
         assert!(mode(Pixels::Mjpeg, 30) > mode(Pixels::Yuyv, 5));
         assert!(mode(Pixels::Nv12, 30) > mode(Pixels::Yuyv, 30));
         assert!(mode(Pixels::Yuyv, 30) > mode(Pixels::Mjpeg, 30));
+        let sized = |w, h| Mode { pixels: Pixels::Yuyv, w, h, fps: 30 }.score();
+        assert!(sized(640, 480) > sized(1920, 1080));
+        assert!(sized(1920, 1080) > sized(2560, 1440));
     }
 }

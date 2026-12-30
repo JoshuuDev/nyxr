@@ -11,6 +11,13 @@
   that was there before.
 - "from:", "mentions:" and "in:" take IDs, and so does Ctrl+K. The people offered have their
   picture and full username. "in:" begins with this channel and the ones you opened last.
+- What a search finds has pages, with buttons above and below the messages, so nobody has to
+  scroll back up. The mod view has the same for what someone wrote, now called "Message
+  History", with how many messages there are.
+- Search results, pins and the mod view show the line about what a message answers. Click it
+  to go there.
+- Ctrl+K shows the picture and the full username of people, and the picture of groups.
+- Resting the pointer on a link shows its address.
 - People a bot mentions no longer show as "@unknown user" while nyxr doesn't know them yet.
 
 **Closer to Fluxer**
@@ -23,9 +30,16 @@
   two crossed out ones are no longer crossed out as well.
 - The buttons in the message box lead straight from one menu to the next.
 - Favourite films saved from a link show a preview.
+- Videos and other files have a download button.
+- A reaction of yours that a bot takes away at once no longer stays on show.
 
 **Voice**
 
+- Clicking another voice channel of the same server while in one goes there. It only ended
+  the call before. If you can't get in, you stay where you were.
+- Cameras above 720p work on Linux and go out smaller, such as the virtual camera of OBS. If
+  that one is off, nyxr says so.
+- Click the camera beside a name in your call to watch the cameras.
 - Someone who lost their connection and came back to a voice channel no longer stays listed
   there after they leave.
 

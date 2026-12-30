@@ -343,6 +343,8 @@ EXPECT = {
                r'PATCH /guilds/\d+/vanity-url \{"code": null\}', r'POST /guilds/\d+/stickers .*"name": "pickedup", "tags": \[\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"name": "Big wave"', r'PATCH /guilds/\d+/stickers/\d+ .*"tags": \["sea", "swell"\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"description": "Said at dawn"', r'DELETE /guilds/\d+/stickers/\d+ '],
+    "switching": [r'log calling first: Quiet room', r'log calling second: Lounge', r'log calling after two quick clicks: Lounge', r'log calling at last: nobody'],
+    "answers": [r'GET /channels/\d+/messages/\d+ ', r'log hint link: https://evil\.example/a/rather/long/address', r'log toast saved: Saved to .*test.*\.mp4'],
     "links": [r'opened https://evil\.example/x', r'opened https://plain\.example/', r'PATCH /users/@me/settings .*"trusted_domains": \["evil\.example"\]',
               r'opened https://evil\.example/again', r'opened http://127\.0\.0\.1:\d+/files/film\.mp4', r'opened https://tube\.example/watch'],
     "polls": [r'PUT /channels/\d+/polls/\d+/answers/@me \{"answer_ids": \[12\]\}', r'answers/@me \{"answer_ids": \[21, 22\]\}', r'answers/@me \{"answer_ids": \[\]\}',

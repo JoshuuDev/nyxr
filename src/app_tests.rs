@@ -3020,7 +3020,7 @@ fn a_search_shows_what_it_found_last_time_until_the_answer_comes() {
     d.open(GENERAL, 990..1001);
     let find = |d: &mut Desk| {
         d.a.search = Some(Search { q: "tea".into(), ..Default::default() });
-        d.a.find(false);
+        d.a.find(None);
     };
     let answer = |d: &mut Desk, ids: &[Id]| {
         let key = d.a.search.as_ref().unwrap().key.clone();

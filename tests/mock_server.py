@@ -1189,9 +1189,12 @@ class H(BaseHTTPRequestHandler):
             msgs = MSGS[m[1]]
             x = next((x for x in msgs if x["id"] == m[2]), None)
             if not x:
-                return self.out({"message": "Unknown message"}, 404)
+                return self.out({"code": "UNKNOWN_MESSAGE", "message": "Unknown message"}, 404)
             if method == "GET" and q.get("with_saved") == "true":
                 return self.out({"saved": False, **x})
+            if method == "GET":
+                LOG.append([method, path, q])
+                return self.out(x)
             if method == "DELETE":
                 msgs.remove(x)
                 emit("MESSAGE_DELETE", {"channel_id": m[1], "id": m[2]})
@@ -1401,7 +1404,13 @@ class H(BaseHTTPRequestHandler):
             if opt.first:
                 LOG.append(["RESULT", path, len(v)])
             n = b["page"] * 25
-            return self.out({"messages": v[n - 25:n], "channels": [], "total": len(v), "hits_per_page": 25, "page": b["page"]})
+            # Fluxer says which message an answer is to, but not what that one says.
+            hits = [{**x} for x in v[n - 25:n]]
+            for x in hits:
+                r = x.pop("referenced_message", None)
+                if x["type"] == 19:
+                    x["message_reference"] = {"type": 0, "channel_id": x["channel_id"], "message_id": r["id"] if r else "5"}
+            return self.out({"messages": hits, "channels": [], "total": len(v), "hits_per_page": 25, "page": b["page"]})
         if path == "/read-states/ack":
             return self.out({"read_states": []})
         if m := re.fullmatch(r"/users/@me/guilds/(\d+|@me)/settings", path):
@@ -1947,11 +1956,15 @@ class H(BaseHTTPRequestHandler):
         if conn not in VOICE and any(v["channel_id"] == chan and v["user_id"] == ME["id"] and v["connection_id"] != conn for v in VOICE.values()):
             LOG.append("JOINED TWICE")
         moved = conn not in VOICE or VOICE[conn]["channel_id"] != chan
-        conn = conn or f"x{len(LOG)}"
+        old, conn = conn, conn or f"x{len(LOG)}"
         if next((c for g in GUILDS for c in g["channels"] if c["id"] == chan and g is GUILDS[2]), None):
             return self.frame({"op": 12, "d": {"code": "VOICE_CHANNEL_FULL", "message": "Voice channel is full"}})
         if moved and FULL.pop(chan, None):
             return self.event("VOICE_JOIN_QUEUED", {"guild_id": gid, "channel_id": chan, "retry_after_ms": 700})
+        # Whoever walks over gets a new connection, once the old one has ended.
+        if moved and old in VOICE and gid:
+            emit("VOICE_STATE_UPDATE", in_voice(ME, None, gid, old))
+            conn = f"x{len(LOG)}"
         emit("VOICE_STATE_UPDATE", in_voice(ME, chan, gid, conn, self_mute=d["self_mute"], self_deaf=d["self_deaf"], self_stream=d["self_stream"], self_video=d["self_video"]))
         if moved:
             if is_stage(chan):

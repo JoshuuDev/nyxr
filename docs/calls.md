@@ -7,7 +7,8 @@ TLS, if the voice server offers that.
 
 ## Watching
 
-When someone has a camera on, choose **Watch cameras** on the call bar.
+When someone has a camera on, choose **Watch cameras** on the call bar, or click the camera
+beside their name.
 Click a picture to enlarge it, then the grid to see everyone again. The page
 button cycles through groups of four. A screen you watch can join the grid.
 Use the same buttons to float the picture or fill the window.
@@ -50,6 +51,7 @@ pick again to switch devices. A lost connection turns it off. Video goes out at 
 720p and 30 frames a second.
 
 - Linux needs a V4L2 camera with YUYV, NV12 or MJPEG, and the FFmpeg libraries below.
+  Start a virtual camera in its own app first, such as OBS.
 - Windows N needs the Media Feature Pack.
 
 ## Your screen

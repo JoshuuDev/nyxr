@@ -345,7 +345,9 @@ pub enum Act {
     Invitation(crate::admin::invite::Do),
     PickEmoji,
     PickManyEmoji,
+    /// More pins, or the page of a search that didn't arrive once more.
     MoreFound,
+    FoundPage(u32),
     /// Opens a channel at one message.
     Goto(Id, Id),
     GuildMenu(Id),
@@ -681,6 +683,8 @@ pub struct Search {
     pub before: Option<String>,
     pub pin_request: Option<Instant>,
     pub page: u32,
+    /// Another page was asked for, which is read from its top.
+    pub turned: bool,
     pub error: Option<String>,
     pub scroll: f32,
     pub history: Option<Box<crate::recent::History>>,
@@ -2650,15 +2654,16 @@ impl App {
         self.dirty = self.dirty.union(&self.area_right);
     }
 
-    /// Sends the search in the field, or asks for its next page.
-    pub fn find(&mut self, more: bool) {
+    /// Sends the search in the field, or asks for a page of the last one.
+    pub fn find(&mut self, page: Option<u32>) {
+        let more = page.is_some();
         let (chan, guild) = (self.chan, self.guild_of(self.chan));
         let Some(s) = &self.search else { return };
         let q = if more { s.done.clone().unwrap_or_default() } else { s.q.trim().to_string() };
-        if q.is_empty() || s.busy && more {
+        if q.is_empty() || s.busy && page == Some(s.page) {
             return;
         }
-        let page = if more { s.page + 1 } else { 1 };
+        let page = page.unwrap_or(1);
         let body = crate::find::body(&self.d, &q, guild, chan);
         let key = body.as_ref().map(Value::to_string).unwrap_or_default();
         let known = self.shelf.found(&key).filter(|_| !more);
@@ -2666,7 +2671,11 @@ impl App {
             self.remember_search(&q);
         }
         let s = self.search.as_mut().unwrap();
-        if !more {
+        s.turned = more;
+        if more {
+            // This page stays until the other one is here.
+            s.again = true;
+        } else {
             s.hits.clear();
             s.scroll = 0.0;
             s.total = 0;
@@ -3444,6 +3453,7 @@ impl App {
             Ev::HereSaved(guild, r) => self.here_saved(guild, r),
             Ev::UserUp(u) => self.user_up(*u),
             Ev::Note(n) => self.note_came(n),
+            Ev::Answered(id, got) => self.answered(id, got),
             Ev::Pins(now, res) => self.pins_came(now, res),
             Ev::Found { key, page, res } => {
                 if let Ok(f) = &res {
@@ -3460,6 +3470,10 @@ impl App {
                 if std::mem::take(&mut s.again) {
                     s.hits.clear();
                     self.lay.found_changed();
+                }
+                if std::mem::take(&mut s.turned) {
+                    s.scroll = 0.0;
+                    self.motion.stop_wheel();
                 }
                 match res {
                     Ok(f) if f.indexing => {
@@ -4741,7 +4755,8 @@ impl App {
             }
             Act::Offer(i) => self.take_offer(i),
             Act::MoreFound if matches!(self.popup, Some(Popup::Pins(_))) => self.pins(true),
-            Act::MoreFound => self.find(true),
+            Act::MoreFound => self.find(Some(self.search.as_ref().map_or(1, |s| s.page.max(1)))),
+            Act::FoundPage(n) => self.find(Some(n)),
             Act::Pins => self.pins(false),
             Act::Complete(i) => self.accept(i),
             Act::GuildMenu(g) => self.guild_menu(g),
@@ -5553,7 +5568,7 @@ impl App {
         if let Some(s) = self.search.as_mut().filter(|s| s.focus) {
             match e.k {
                 K::Esc => return self.act(Act::CloseSearch),
-                K::Enter => return self.find(false),
+                K::Enter => return self.find(None),
                 _ if self.line.edit(&mut s.q, &e) => {
                     self.offer();
                     return self.all();

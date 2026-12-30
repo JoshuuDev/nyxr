@@ -133,7 +133,7 @@ impl App {
                 if s.q.is_empty() || matches!(action, Tool::Add(_)) {
                     self.offer();
                 } else {
-                    self.find(false);
+                    self.find(None);
                 }
             }
         }

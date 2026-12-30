@@ -304,6 +304,7 @@ impl App {
         }
         let can_float = !p.floating || p.channel == self.chan;
         let floating = p.floating;
+        let (channel, original) = (p.channel, p.original.clone());
         let visible = r.intersect(&area);
         p.area = p.area.union(&visible);
         let mut s = p.shared.state.lock().unwrap();
@@ -353,6 +354,17 @@ impl App {
             }
             self.sign(cv, sign, b, Face::Small, c.bright);
             self.hits.push(hit(b, Control::Float));
+            last = b.x;
+        }
+        // In a message the button is on the picture itself.
+        if url.is_none() && r.w >= self.px(210.) && !self.hide_downloads(channel) {
+            let b = button(last - side);
+            if self.hot(&b) {
+                cv.rrect(b, self.px(5.), c.hover);
+            }
+            self.sign(cv, Sign::Download, b, Face::Small, c.bright);
+            let act = Act::Save(original.clone(), crate::save::name_in(&original));
+            self.hits.push(Hit { r: b.intersect(&visible), act, alt: alt.clone() });
             last = b.x;
         }
         let mute = button(last - side);

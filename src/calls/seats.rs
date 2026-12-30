@@ -108,7 +108,7 @@ impl App {
             cv.rrect(ring, (ring.w * self.round() / 100).max(self.px(2.0)), c.accent);
         }
         self.avatar_in(cv, &r, av, &user, v.guild_id);
-        let (right, watch) = self.voice_marks(cv, r, &v, true);
+        let (right, watch, camera) = self.voice_marks(cv, r, &v, true);
         let name = self.d.user_name(v.user_id, v.guild_id);
         let flux = self.fluxer();
         let x = av.right() + self.px(if flux { 6.0 } else { 8.0 });
@@ -135,6 +135,9 @@ impl App {
             self.txt(cv, &count, at.x + gap, cy, cw, Face::Small, col);
             self.hits.push(Hit { r: at.intersect(&list), act: Act::Devices(v.channel_id, v.user_id), alt });
         }
+        if let Some(at) = camera {
+            self.on(at.intersect(&list), Act::Cameras);
+        }
         if let Some(at) = watch {
             self.on(at.intersect(&list), Act::Watch(v.connection_id));
         }
@@ -153,11 +156,14 @@ impl App {
         let (flux, indent) = (self.fluxer(), self.metrics().indent);
         let icon = Rect::new(r.x + self.px(indent + if flux { 24.0 } else { 26.0 }), r.y, self.mark_w(s), r.h);
         self.sign(cv, s, icon, Face::Small, c.faint);
-        let (right, watch) = self.voice_marks(cv, r, &v, false);
+        let (right, watch, camera) = self.voice_marks(cv, r, &v, false);
         let x = icon.right() + self.px(8.0);
         self.txt(cv, conn, x, r.y + r.h / 2, (right - x).max(0), if flux { Face::Small } else { Face::Ui }, c.muted);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id, v.guild_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });
+        if let Some(at) = camera {
+            self.on(at.intersect(&list), Act::Cameras);
+        }
         if let Some(at) = watch {
             self.on(at.intersect(&list), Act::Watch(v.connection_id));
         }
@@ -169,8 +175,14 @@ impl App {
     }
 
     /// What someone does, at the end of their row. Says where that begins, and where a click
-    /// watches their screen. `person` also shows what goes for all of their devices.
-    fn voice_marks(&mut self, cv: &mut Canvas, r: Rect, v: &VoiceState, person: bool) -> (i32, Option<Rect>) {
+    /// watches their screen or the cameras. `person` also shows what goes for all of their devices.
+    fn voice_marks(
+        &mut self,
+        cv: &mut Canvas,
+        r: Rect,
+        v: &VoiceState,
+        person: bool,
+    ) -> (i32, Option<Rect>, Option<Rect>) {
         let t = self.theme.clone();
         let c = &t.colors;
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == v.channel_id);
@@ -190,9 +202,13 @@ impl App {
             self.sign(cv, Sign::MutedHere, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
             right -= w + self.px(8.);
         }
+        let mut camera = None;
         if v.self_video {
             let w = self.sign_w(Sign::VideoOn) - self.px(12.);
-            self.sign(cv, Sign::VideoOn, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
+            let at = Rect::new(right - w, r.y, w, r.h);
+            let hot = ours && self.hot(&at);
+            self.sign(cv, Sign::VideoOn, at, Face::Small, if hot { c.bright } else { c.accent });
+            camera = ours.then_some(at);
             right -= w + self.px(8.);
         }
         let mut watch = None;
@@ -209,7 +225,7 @@ impl App {
             watch = watch.or((live && v.user_id != self.d.me.id).then_some(at));
             right -= w + self.px(8.0);
         }
-        (right, watch)
+        (right, watch, camera)
     }
 }
 

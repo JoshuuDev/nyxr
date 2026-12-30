@@ -38,6 +38,7 @@ pub enum Sign {
     Look,
     Settings,
     Trouble,
+    Download,
     Search,
     Threads,
     Pins,
@@ -676,6 +677,7 @@ impl Sign {
             Sign::Plus => ("+", "Attach a file or make a poll", None, PLUS),
             Sign::Emoji => (":)", "Emoji", Some(Cmd::Emoji), SMILE),
             Sign::Saved => ("★", "Saved media", Some(Cmd::Saved), STAR),
+            Sign::Download => ("get", "Download", None, Glyph::Download.strokes()),
             Sign::Save => ("☆", "Add to favourites", None, STAR),
             Sign::Unsave => ("★", "Remove from favourites", None, FULL_STAR),
             Sign::React => (":)", "React", None, SMILE),
@@ -782,6 +784,8 @@ pub enum Caption {
     Edited(i64),
     /// A text file that is open or not, and how many lines it has.
     Fold(bool, usize),
+    /// Where the link under the pointer leads.
+    Link,
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -963,6 +967,10 @@ impl App {
                 (format!("{} ({n} lines)", if open { "Collapse" } else { "Expand" }), String::new())
             }
             Caption::Time(at) => (exact(at), crate::judge::away(at)),
+            Caption::Link => {
+                let to = self.hit(self.mouse.0, self.mouse.1).and_then(|h| crate::links::address(&h.act));
+                (to.map_or(String::new(), |u| self.veil(&u).into_owned()), String::new())
+            }
         }
     }
 
@@ -977,6 +985,13 @@ impl App {
         }
     }
 
+    /// In a window only the addresses of links show. Its buttons say what they do.
+    pub fn link_view(&mut self, cv: &mut Canvas) {
+        if self.hint.as_ref().is_some_and(|h| h.sign == Caption::Link) {
+            self.hint_view(cv);
+        }
+    }
+
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
@@ -987,11 +1002,16 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let (name, more) = &self.caption(sign);
+        if name.is_empty() {
+            return;
+        }
         let cmd = if let Caption::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
-        let nw = self.tw(name, Face::Small);
+        // The beginning of a long address says where it leads.
+        let most = self.px(560.0).min(self.size.0 - 2 * (gap + p) - kw).max(1);
+        let nw = self.tw(name, Face::Small).min(most);
         let (mw, line) = (self.tw(more, Face::Small), self.px(18.0));
         let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
@@ -1013,7 +1033,8 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 101] = [
+    const ALL: [Sign; 102] = [
+        Sign::Download,
         Sign::InboxUnread,
         Sign::InboxSaved,
         Sign::InboxMentions,

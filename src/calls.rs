@@ -106,6 +106,8 @@ pub struct InCall {
     since: Option<Instant>,
     minutes: u64,
     ping: Option<u64>,
+    /// The channel we walk over from, until Fluxer lets us into the other one.
+    from: Option<Id>,
     /// When to stop waiting for Fluxer's answer.
     pub until: Option<Instant>,
     /// When to ask again to be let into a full stage.
@@ -122,7 +124,7 @@ impl InCall {
         (self.chan, self.no, self.live, self.broken) = (chan, no, false, false);
         self.greeted = None;
         (self.since, self.minutes, self.ping) = (None, 0, None);
-        self.queued = None;
+        (self.queued, self.from) = (None, None);
         self.until = Some(Instant::now() + ANSWER);
     }
 
@@ -526,7 +528,9 @@ impl App {
             Some(v) if v.guild == guild && guild != 0 && !v.conn.is_empty() => {
                 self.watch = None;
                 self.voice.count += 1;
+                let from = v.from.unwrap_or(v.chan);
                 v.wait_for_room(chan, self.voice.count);
+                v.from = Some(from);
             }
             _ => {
                 self.quit();
@@ -557,6 +561,7 @@ impl App {
                     since: None,
                     minutes: 0,
                     ping: None,
+                    from: None,
                     until,
                     queued: None,
                 });
@@ -667,7 +672,7 @@ impl App {
         let volumes =
             self.cfg.volumes.keys().chain(&self.cfg.local_mutes).map(|&u| (u, self.volume(u) as f32 / 100.0)).collect();
         let Some(c) = self.voice.call.as_mut().filter(|c| c.chan == w.channel_id) else { return };
-        (c.conn, c.until, c.queued) = (w.connection_id, None, None);
+        (c.conn, c.until, c.queued, c.from) = (w.connection_id, None, None, None);
         if w.endpoint.is_empty() || w.token.is_empty() {
             return self.hung_up("This call goes directly between people, which nyxr can't do yet.");
         }
@@ -871,6 +876,12 @@ impl App {
         if !ours {
             return;
         }
+        // When we walk over to another channel, Fluxer first ends the old connection and then
+        // lets us in with a new one.
+        if let Some(c) = self.voice.call.as_mut().filter(|c| chan == 0 && c.until.is_some() && c.chan != was_in) {
+            c.conn.clear();
+            return;
+        }
         self.part_changed(part);
         if chan == 0 {
             // Our own leaving has already been dealt with.
@@ -949,9 +960,14 @@ impl App {
             self.stop_camera();
             return self.say("Fluxer allows up to 25 cameras.");
         }
-        let waiting = self.voice.call.as_ref().is_some_and(|c| c.until.is_some());
-        if let Some(why) = refusal(code).filter(|_| waiting) {
-            self.hung_up(why);
+        let Some(call) = self.voice.call.as_ref().filter(|c| c.until.is_some()) else { return };
+        let Some(why) = refusal(code) else { return };
+        // Whoever can't walk over stays where they were.
+        let from = call.from;
+        self.hung_up(why);
+        if let Some(chan) = from {
+            self.join(chan);
+            self.say(why);
         }
     }
 
@@ -1762,6 +1778,37 @@ mod tests {
             assert_eq!(d["self_video"], false);
             assert_eq!(d["self_stream"], false);
         }
+    }
+
+    #[test]
+    fn walking_over_survives_the_end_of_the_old_connection() {
+        let (mut a, sent) = sharing();
+        a.join(2);
+        // Fluxer says this before it lets us in.
+        a.voice_state(state("here", 0, 5));
+        let c = a.voice.call.as_ref().expect("still in a call");
+        assert!(c.chan == 2 && c.conn.is_empty() && c.until.is_some());
+        let updates: Vec<_> = sent.try_iter().filter(|v| v["op"] == 4).collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["d"]["channel_id"], "2");
+        // Being taken out of the new one still ends it.
+        let c = a.voice.call.as_mut().unwrap();
+        (c.conn, c.until) = ("new".into(), None);
+        a.voice_state(state("new", 2, 6));
+        a.voice_state(state("new", 0, 7));
+        assert!(a.voice.call.is_none());
+    }
+
+    #[test]
+    fn whoever_is_not_let_in_goes_back() {
+        let (mut a, sent) = sharing();
+        a.join(2);
+        a.refused("VOICE_CHANNEL_FULL");
+        assert_eq!(a.voice.call.as_ref().unwrap().chan, 1);
+        let to: Vec<_> = sent.try_iter().filter(|v| v["op"] == 4).map(|v| v["d"]["channel_id"].clone()).collect();
+        assert_eq!(to, [json!("2"), Value::Null, json!("1")]);
+        a.refused("VOICE_CHANNEL_FULL");
+        assert!(a.voice.call.is_none(), "there is nowhere left to go back to");
     }
 
     #[test]
