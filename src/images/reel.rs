@@ -96,7 +96,7 @@ impl Film {
                     let all = Rect::new(0, 0, w as i32, h as i32);
                     Canvas { buf: &mut px, w: w as i32, clip: all }.video(all, &self.room);
                     px.iter_mut().for_each(|p| *p |= 0xff00_0000);
-                    return Some((Img { w, h, px }, at));
+                    return Some((Img { w, h, px, opaque: true }, at));
                 }
                 Sample::End => return None,
                 _ => {}

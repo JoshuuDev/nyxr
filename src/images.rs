@@ -408,11 +408,13 @@ fn fit(im: &impl GenericImageView<Pixel = Rgba<u8>>, w: u32, h: u32) -> Img {
 
 pub(crate) fn premul(im: &impl GenericImageView<Pixel = Rgba<u8>>) -> Img {
     let mut px = Vec::with_capacity(im.width() as usize * im.height() as usize);
+    let mut opaque = true;
     px.extend(im.pixels().map(|(_, _, p)| {
         let [r, g, b, a] = p.0.map(|v| v as u32);
+        opaque &= a == 255;
         (a << 24) | ((r * a / 255) << 16) | ((g * a / 255) << 8) | (b * a / 255)
     }));
-    Img { w: im.width(), h: im.height(), px }
+    Img { w: im.width(), h: im.height(), px, opaque }
 }
 
 pub struct Anim {
@@ -952,7 +954,10 @@ mod tests {
                 for i in 0..256 {
                     let r = ImgReq { url: format!("{frame}/{i}"), ..req(8, 8, false) };
                     let key = s.get(&r).0;
-                    s.insert(key, (i % 2 == 0).then(|| Decoded::Still(Img { w: 8, h: 8, px: vec![0; 64] })));
+                    s.insert(
+                        key,
+                        (i % 2 == 0).then(|| Decoded::Still(Img { w: 8, h: 8, px: vec![0; 64], opaque: false })),
+                    );
                 }
                 s.evict();
             }
@@ -1084,7 +1089,7 @@ mod tests {
             s.frame = i as u64;
             let r = ImgReq { url: format!("u{i}"), w: 512, h: 512, animate: false };
             let k = s.get(&r).0;
-            s.insert(k, Some(Decoded::Still(Img { w: 512, h: 512, px: vec![0; 512 * 512] })));
+            s.insert(k, Some(Decoded::Still(Img { w: 512, h: 512, px: vec![0; 512 * 512], opaque: false })));
         }
         s.evict();
         assert_eq!(s.map.len(), 20);

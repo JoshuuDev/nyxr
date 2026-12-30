@@ -581,7 +581,9 @@ impl App {
         let t = self.theme.clone();
         let (w, h) = self.size;
         self.popup_goes(cv);
-        cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
+        if self.screen != Screen::Main {
+            cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
+        }
         match self.screen.clone() {
             Screen::Login { code, error, busy } => self.login_view(cv, code, error, busy),
             Screen::Server { address, error, warn, busy } => self.server_view(cv, &address, error, warn, busy),
@@ -777,8 +779,9 @@ impl App {
         let side = if w < self.px(640.0) { 0 } else { self.px(self.cfg.lists[0] as f32).min(w / 3) };
         let side_area = Rect::new(rail, 0, side, h);
         let rail_h = if side > 0 && self.fluxer() {
-            cv.fill(Rect::new(0, 0, rail, h), self.theme.colors.rail);
-            self.footer(side_area).0.y.max(0)
+            let rail_h = self.footer(side_area).0.y.max(0);
+            cv.fill(Rect::new(0, rail_h, rail, h - rail_h), self.theme.colors.rail);
+            rail_h
         } else {
             h
         };
@@ -792,7 +795,9 @@ impl App {
         let bars = if side == 0 { self.bars_height(w - rail) } else { 0 };
         let h = h - bars;
         if bars > 0 {
-            self.bars_view(cv, Rect::new(rail, h, w - rail, bars));
+            let r = Rect::new(rail, h, w - rail, bars);
+            cv.fill(r, self.theme.colors.bg);
+            self.bars_view(cv, r);
         }
         let x = rail + side;
         let left = w - x;
@@ -817,15 +822,19 @@ impl App {
             right = if self.search.as_ref().is_some_and(|s| s.focus) { left } else { 0 };
         }
         let shared = list && self.fluxer() && self.chan != 0;
+        let top = if shared && right > 0 { (self.px(self.metrics().header) + self.px(1.)).min(h) } else { 0 };
         if right < left {
             let chat = Rect::new(x, 0, left - right, h);
+            cv.fill(chat, self.theme.colors.bg);
+            if shared && right > 0 {
+                cv.fill(Rect::new(w - right, 0, right, top), self.theme.colors.bg);
+            }
             self.chat_view(cv, chat, if shared { right } else { 0 });
             self.drop_view(cv, chat);
         } else {
             (self.area_msgs, self.area_ed) = (Rect::default(), Rect::default());
             self.area_box = Rect::default();
         }
-        let top = if shared && right > 0 { (self.px(self.metrics().header) + self.px(1.)).min(h) } else { 0 };
         self.area_right = Rect::new(w - right, top, right, h - top);
         if right == 0 || !list {
             self.follow_people(None);

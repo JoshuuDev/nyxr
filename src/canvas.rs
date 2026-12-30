@@ -58,6 +58,7 @@ pub struct Img {
     pub w: u32,
     pub h: u32,
     pub px: Vec<u32>,
+    pub opaque: bool,
 }
 
 pub struct Canvas<'a> {
@@ -116,16 +117,26 @@ impl Canvas<'_> {
         if r.empty() || a == 0 {
             return;
         }
+        let rw = r.w as usize;
+        if a == 255 {
+            let rgb = c & 0xff_ffff;
+            if r.x == 0 && r.w == self.w {
+                let s = (r.y * self.w) as usize;
+                let e = (r.bottom() * self.w) as usize;
+                self.buf[s..e].fill(rgb);
+            } else {
+                for y in r.y..r.bottom() {
+                    let s = (y * self.w + r.x) as usize;
+                    self.buf[s..s + rw].fill(rgb);
+                }
+            }
+            return;
+        }
+        let a = a256(a);
         for y in r.y..r.bottom() {
             let s = (y * self.w + r.x) as usize;
-            let row = &mut self.buf[s..s + r.w as usize];
-            if a == 255 {
-                row.fill(c & 0xff_ffff);
-            } else {
-                let a = a256(a);
-                for p in row {
-                    *p = over(*p, c, a);
-                }
+            for p in &mut self.buf[s..s + rw] {
+                *p = over(*p, c, a);
             }
         }
     }
@@ -242,8 +253,14 @@ impl Canvas<'_> {
                 let from = row + (c.x - dst.x) as usize;
                 let to = (y * self.w + c.x) as usize;
                 let n = c.w as usize;
-                for (d, &p) in self.buf[to..to + n].iter_mut().zip(&img.px[from..from + n]) {
-                    *d = composite(*d, p);
+                if img.opaque {
+                    for (d, &p) in self.buf[to..to + n].iter_mut().zip(&img.px[from..from + n]) {
+                        *d = p & 0xff_ffff;
+                    }
+                } else {
+                    for (d, &p) in self.buf[to..to + n].iter_mut().zip(&img.px[from..from + n]) {
+                        *d = composite(*d, p);
+                    }
                 }
                 continue;
             }
@@ -283,25 +300,62 @@ impl Canvas<'_> {
             let w = img.w as usize;
             let (top, low) = (&img.px[a * w..][..w], &img.px[b * w..][..w]);
             let row = (y * self.w + c.x) as usize;
-            for (out, &(l, r, tx)) in self.buf[row..row + cols.len()].iter_mut().zip(&cols) {
-                let p = mix(mix(top[l], top[r], tx), mix(low[l], low[r], tx), ty);
-                let under = if p >> 24 == 255 { 0 } else { scale(*out, 256 - a256(p >> 24)) };
-                *out = (under & 0xff_ffff).wrapping_add(p & 0xff_ffff) & 0xff_ffff;
+            if img.opaque {
+                for (out, &(l, r, tx)) in self.buf[row..row + cols.len()].iter_mut().zip(&cols) {
+                    let p = mix(mix(top[l], top[r], tx), mix(low[l], low[r], tx), ty);
+                    *out = p & 0xff_ffff;
+                }
+            } else {
+                for (out, &(l, r, tx)) in self.buf[row..row + cols.len()].iter_mut().zip(&cols) {
+                    let p = mix(mix(top[l], top[r], tx), mix(low[l], low[r], tx), ty);
+                    let under = if p >> 24 == 255 { 0 } else { scale(*out, 256 - a256(p >> 24)) };
+                    *out = (under & 0xff_ffff).wrapping_add(p & 0xff_ffff) & 0xff_ffff;
+                }
             }
         }
     }
 
     pub fn mask(&mut self, x: i32, y: i32, w: i32, h: i32, data: &[u8], c: Color) {
+        let ca = c >> 24;
+        if ca == 0 {
+            return;
+        }
         let r = self.clip.intersect(&Rect::new(x, y, w, h));
         if r.empty() {
+            return;
+        }
+        let rw = r.w as usize;
+        if ca == 255 {
+            let rgb = c & 0xff_ffff;
+            let srb = rgb & 0xff00ff;
+            let sg = rgb & 0x00ff00;
+            for py in r.y..r.bottom() {
+                let s = ((py - y) * w + r.x - x) as usize;
+                let d = (py * self.w + r.x) as usize;
+                for (p, &m) in self.buf[d..d + rw].iter_mut().zip(&data[s..s + rw]) {
+                    if m == 0 {
+                        continue;
+                    }
+                    if m == 255 {
+                        *p = rgb;
+                    } else {
+                        let a = a256(m as u32);
+                        let ia = 256 - a;
+                        let dst = *p;
+                        let rb = (srb * a + (dst & 0xff00ff) * ia) >> 8;
+                        let g = (sg * a + (dst & 0x00ff00) * ia) >> 8;
+                        *p = (rb & 0xff00ff) | (g & 0x00ff00);
+                    }
+                }
+            }
             return;
         }
         for py in r.y..r.bottom() {
             let s = ((py - y) * w + r.x - x) as usize;
             let d = (py * self.w + r.x) as usize;
-            for (p, &m) in self.buf[d..d + r.w as usize].iter_mut().zip(&data[s..s + r.w as usize]) {
+            for (p, &m) in self.buf[d..d + rw].iter_mut().zip(&data[s..s + rw]) {
                 if m != 0 {
-                    *p = over(*p, c, a256((c >> 24) * m as u32 / 255));
+                    *p = over(*p, c, a256(ca * m as u32 / 255));
                 }
             }
         }
@@ -358,7 +412,7 @@ mod tests {
         let mut c = Canvas { buf: &mut buf, w: 10, clip: Rect::new(2, 2, 3, 3) };
         c.fill(Rect::new(-5, -5, 50, 50), 0xffff_ffff);
         c.rrect(Rect::new(-5, -5, 50, 50), 9, 0xffff_ffff);
-        let img = Img { w: 1, h: 1, px: vec![0xffff_ffff] };
+        let img = Img { w: 1, h: 1, px: vec![0xffff_ffff], opaque: true };
         c.image(Rect::new(-3, -3, 30, 30), &img, 4);
         c.mask(-1, -1, 20, 20, &[255; 400], 0xffff_ffff);
         c.shade(Rect::new(-5, -5, 50, 50), |_, _| 0xffff_ffff);
@@ -374,7 +428,7 @@ mod tests {
     fn clipped_picture_rows_start_at_the_right_pixel() {
         let mut buf = vec![0x102030; 20];
         let mut c = Canvas { buf: &mut buf, w: 5, clip: Rect::new(1, 1, 3, 2) };
-        let img = Img { w: 8, h: 6, px: (0..48).map(|p| 0x80000000 + p).collect() };
+        let img = Img { w: 8, h: 6, px: (0..48).map(|p| 0x80000000 + p).collect(), opaque: false };
         c.image(Rect::new(-2, -1, 8, 6), &img, 2);
         assert_eq!(&buf[5..10], &[0x102030, 0x070f2a, 0x070f2b, 0x070f2c, 0x102030]);
         assert_eq!(&buf[10..15], &[0x102030, 0x070f32, 0x070f33, 0x070f34, 0x102030]);
@@ -384,7 +438,22 @@ mod tests {
     fn opaque_image_replaces_and_clear_image_keeps() {
         let mut buf = vec![0x102030; 2];
         let mut c = Canvas { buf: &mut buf, w: 2, clip: Rect::new(0, 0, 2, 1) };
-        c.image(Rect::new(0, 0, 2, 1), &Img { w: 2, h: 1, px: vec![0xffaa_bbcc, 0] }, 0);
+        c.image(Rect::new(0, 0, 2, 1), &Img { w: 2, h: 1, px: vec![0xffaa_bbcc, 0], opaque: false }, 0);
         assert_eq!(buf, [0xaabbcc, 0x102030]);
+    }
+
+    #[test]
+    fn opaque_mask_matches_general_blending_for_every_coverage() {
+        let mask: Vec<u8> = (0..=255).collect();
+        let mut got = vec![0x123456; 256];
+        let mut want = vec![0x123456; 256];
+        let col = 0xffab_cdef;
+        Canvas { buf: &mut got, w: 256, clip: Rect::new(0, 0, 256, 1) }.mask(0, 0, 256, 1, &mask, col);
+        for (p, &m) in want.iter_mut().zip(&mask) {
+            if m != 0 {
+                *p = over(*p, col, a256((col >> 24) * m as u32 / 255));
+            }
+        }
+        assert_eq!(got, want);
     }
 }

@@ -533,7 +533,7 @@ fn the_picture_stays_on_screen_while_its_large_copy_loads() {
             })
             .unwrap();
     let req = ImgReq { url: crate::view::sized(url, 420, false), w: 420, h: 210, animate: false };
-    let img = crate::canvas::Img { w: 420, h: 210, px: vec![0xff12_3456; 420 * 210] };
+    let img = crate::canvas::Img { w: 420, h: 210, px: vec![0xff12_3456; 420 * 210], opaque: true };
     d.on(Ev::Image(req.key(), Some(Decoded::Still(img))));
     assert_eq!(d.a.dirty, at);
     d.paint();
