@@ -1621,7 +1621,7 @@ impl App {
         if d.picking.is_some() {
             self.line.put(&mut d.q, &s);
         } else {
-            d.fields[d.on].insert_string(&s, None);
+            self.fonts.pages.put(&mut d.fields[d.on], &s);
             (d.follow, d.error) = (true, None);
         }
     }

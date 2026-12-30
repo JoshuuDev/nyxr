@@ -7,6 +7,8 @@ mod people;
 mod popout;
 mod several;
 mod shots;
+mod tones;
+mod upload;
 
 use crate::app::{Act, App, Hit};
 use crate::canvas::{with_alpha, Canvas, Rect};
@@ -22,11 +24,15 @@ use winit::window::CursorIcon;
 pub use graph::Graph;
 pub use overview::{Choice, Overview};
 pub use shots::{Glimpse, Shot};
+pub use tones::Tones;
+pub use upload::Sent;
 
 /// How high the bar over the picture is.
 const BAR: f32 = 30.0;
 /// What is between two boxes.
 const GAP: f32 = 6.0;
+/// Two clicks that are closer together count as a double click.
+const TWICE: Duration = Duration::from_millis(350);
 /// Around pictures in their own window.
 const NIGHT: u32 = 0xff08080a;
 
@@ -67,6 +73,8 @@ pub struct Watch {
     share: f32,
     grip: Option<Grip>,
     pressed: Option<Instant>,
+    /// When a single click on the enlarged picture leads back to all of them.
+    back: Option<Instant>,
 }
 
 /// Where a floating screen is, and how wide.
@@ -181,6 +189,7 @@ impl App {
             share: 0.6,
             grip: None,
             pressed: None,
+            back: None,
         });
         self.video_changed();
     }
@@ -242,12 +251,49 @@ impl App {
         w.screen = tile.clone();
         w.grid = false;
         self.video_changed();
+        // A second click right after this one fills the window with it.
+        if let Some(w) = &mut self.watch {
+            match &mut w.pop {
+                Some(p) => p.pressed_once(),
+                None => w.pressed = Some(Instant::now()),
+            }
+        }
+    }
+
+    /// For the tests: whether every box shows or one is large, and whether that fills the window.
+    pub(crate) fn boxes_words(&self) -> String {
+        let Some(w) = &self.watch else { return "none".into() };
+        format!("{}{}", if w.grid { "all" } else { "one" }, if w.full { ", whole window" } else { "" })
+    }
+
+    /// Whether a click on the enlarged picture leads back to all of them.
+    fn goes_back(w: &Watch) -> bool {
+        !w.grid && w.zoom <= 1. && (w.everyone || w.tiles.len() > 1)
+    }
+
+    /// Goes back once it is clear that no second click follows.
+    fn back_soon(&mut self) {
+        if let Some(w) = self.watch.as_mut().filter(|w| App::goes_back(w)) {
+            w.back = Some(Instant::now() + TWICE);
+        }
+    }
+
+    pub fn back_wake(&self) -> Option<Instant> {
+        self.watch.as_ref()?.back
+    }
+
+    pub fn back_tick(&mut self, now: Instant) {
+        let Some(w) = self.watch.as_mut().filter(|w| w.back.is_some_and(|t| t <= now)) else { return };
+        w.back = None;
+        if App::goes_back(w) {
+            self.watch_grid();
+        }
     }
 
     fn video_changed(&mut self) {
         let moves = self.moves();
         if let Some(w) = &mut self.watch {
-            (w.zoom, w.mid, w.grip, w.pressed) = (1., (0.5, 0.5), None, None);
+            (w.zoom, w.mid, w.grip, w.pressed, w.back) = (1., (0.5, 0.5), None, None, None);
             if let Some(p) = &mut w.pop {
                 p.reset();
             } else if moves && w.tiles.len() > 1 {
@@ -393,6 +439,7 @@ impl App {
             return false;
         }
         if let Some(w) = &mut self.watch {
+            w.back = None;
             w.grip = Some(Grip { hold, at: (x, y), last: (x, y), moves: false });
         }
         true
@@ -482,14 +529,18 @@ impl App {
         if docks {
             self.floats = None;
         }
-        // Twice fills the window, or ends that.
-        let twice = w.pressed.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+        // Twice fills the window, or ends that. Once leads back to the others.
+        let twice = w.pressed.take().is_some_and(|t| t.elapsed() < TWICE);
+        let picture = w.area.contains(g.at.0, g.at.1);
         if !g.moves && matches!(g.hold, Hold::Move(..) | Hold::Pan) {
             if twice {
                 let full = !w.full;
                 self.watch_size(full);
             } else {
                 w.pressed = Some(Instant::now());
+                if picture {
+                    self.back_soon();
+                }
             }
         }
         self.all();
@@ -833,6 +884,7 @@ impl App {
         }
         if w.screen.portrait {
             self.graph_start(w);
+            self.tones_ready(w.pop.is_some());
             w.area = room;
             self.person_tile(cv, room, &w.screen, w.pop.is_some());
             self.tile_fade(cv, w);

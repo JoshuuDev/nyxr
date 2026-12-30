@@ -119,6 +119,8 @@ licence texts for a release, and says if one is missing.
 | `src/attach.rs`, `src/dnd.rs` | Files waiting to be sent, dropping them on Wayland |
 | `src/forward.rs`, `src/save.rs` | Forwarding messages, saving files |
 | `src/polls.rs` | Polls |
+| `src/notices.rs` | The strips above a channel |
+| `src/undo.rs`, `src/textmenu.rs` | Undo in every field, the menu of what is being written |
 | `src/find.rs` | Search filters, and what is offered while typing them |
 | `src/links.rs`, `src/jump.rs` | Links that lead out, links that open here |
 | `src/ask.rs` | Asking for names and roles without going over the limit |
@@ -126,8 +128,9 @@ licence texts for a release, and says if one is missing.
 | `src/icons.rs` | Icons and their names |
 | `src/motion.rs` | Scrolling and popups that glide |
 | `src/watch.rs` | Screen and camera tiles, size, zoom and floating |
-| `src/watch/overview.rs`, `shots.rs`, `graph.rs` | The voice overview, previews of streams, the sound graph |
+| `src/watch/overview.rs`, `shots.rs`, `upload.rs`, `graph.rs`, `tones.rs` | The voice overview, previews of streams and of our own, the sound graph, the colours of the boxes |
 | `src/view/profile.rs` | The profile card and page |
+| `src/os/awake.rs` | Keeping the computer and the screen on |
 | `src/os/camera.rs` | Linux camera names, format choice and capture |
 | `src/calls.rs` | Joining, ringing, and who is in which call |
 | `src/stage.rs` | Stage channels |

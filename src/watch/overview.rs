@@ -31,6 +31,8 @@ pub struct Overview {
     pub talkers: bool,
     /// Whether streams show a picture before they are watched.
     pub shots: bool,
+    /// Whether others get one of our own screen.
+    pub mine: bool,
     /// Whether voices are drawn behind the pictures of people.
     pub graph: bool,
 }
@@ -41,6 +43,7 @@ pub enum Choice {
     Show(Show),
     Talkers,
     Shots,
+    Mine,
     Graph,
 }
 
@@ -64,6 +67,7 @@ impl Overview {
             show: SHOWS.iter().find(|s| s.1 == show).map_or(Show::Everyone, |s| s.0),
             talkers: on("overview_talkers_first", false),
             shots: on("stream_previews", true),
+            mine: on("own_stream_preview", true),
             graph: on("voice_graph", true),
         }
     }
@@ -73,6 +77,7 @@ impl Overview {
         t.insert("overview_show".into(), show.into());
         t.insert("overview_talkers_first".into(), self.talkers.into());
         t.insert("stream_previews".into(), self.shots.into());
+        t.insert("own_stream_preview".into(), self.mine.into());
         t.insert("voice_graph".into(), self.graph.into());
     }
 
@@ -81,6 +86,7 @@ impl Overview {
             Choice::Show(s) => self.show == s,
             Choice::Talkers => self.talkers,
             Choice::Shots => self.shots,
+            Choice::Mine => self.mine,
             Choice::Graph => self.graph,
         }
     }
@@ -123,6 +129,7 @@ impl App {
             Choice::Show(s) => o.show = s,
             Choice::Talkers => o.talkers = !o.talkers,
             Choice::Shots => o.shots = !o.shots,
+            Choice::Mine => o.mine = !o.mine,
             Choice::Graph => o.graph = !o.graph,
         }
         self.cfg.save();
@@ -272,6 +279,9 @@ impl App {
         let rows = (count + cols - 1) / cols;
         let top = inner.y + (inner.h - rows * height - (rows - 1) * gap) / 2;
         self.graph_start(w);
+        if w.everyone {
+            self.tones_ready(w.pop.is_some());
+        }
         w.cells.clear();
         for (i, s) in w.shown().to_vec().iter().enumerate() {
             let i = i as i32;
@@ -434,8 +444,8 @@ mod tests {
     fn choices_outlive_the_program() {
         let mut t = toml::Table::new();
         let first = Overview::load(&t);
-        assert_eq!(first, Overview { show: Show::Everyone, talkers: false, shots: true, graph: true });
-        let other = Overview { show: Show::Streams, talkers: true, shots: false, graph: false };
+        assert_eq!(first, Overview { show: Show::Everyone, talkers: false, shots: true, mine: true, graph: true });
+        let other = Overview { show: Show::Streams, talkers: true, shots: false, mine: false, graph: false };
         other.save(&mut t);
         assert_eq!(Overview::load(&t), other);
     }

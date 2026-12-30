@@ -522,17 +522,26 @@ pub fn start(
 pub struct Chime(Arc<AtomicBool>);
 
 impl Chime {
-    pub fn ring(device: &str, volume: i32) -> Option<Chime> {
+    pub fn ring(device: &str, volume: i32, fluxer: bool) -> Option<Chime> {
         let over = Arc::new(AtomicBool::new(false));
         let (stop, device) = (over.clone(), device.to_string());
         crate::net::spawn("ring", move || {
             let Ok(mut out) = Sound::open(false, &device) else { return };
+            let clip = fluxer.then(super::cues::incoming).flatten();
+            let loud = volume as f32 / 100.0;
             // Two soft notes, then a rest.
             for i in 0u64.. {
                 if stop.load(Relaxed) {
                     return;
                 }
-                if !out.write(&note(i % 300, volume)) {
+                let part = match &clip {
+                    Some(c) => {
+                        let at = i as usize * 2 * STEP % c.len();
+                        std::array::from_fn(|n| soft(c[at + n] * loud))
+                    }
+                    None => note(i % 300, volume),
+                };
+                if !out.write(&part) {
                     return;
                 }
             }

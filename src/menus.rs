@@ -32,7 +32,40 @@ fn copy(what: &str, s: impl ToString) -> Item {
     (format!("Copy {what}"), Act::CopyText(s.to_string()))
 }
 
+/// Whether holding Shift answers the question before this with yes. That goes for what
+/// concerns one message or something as small. Channels, roles, servers and people always
+/// need an answer.
+fn slight(a: &Act) -> bool {
+    match a {
+        Act::Delete(_)
+        | Act::UnFav(_)
+        | Act::NoPicture(_, true)
+        | Act::ReplyMention(true)
+        | Act::Inbox(crate::inbox::Do::ReadAll) => true,
+        Act::Do(r) => r.method == "DELETE" && (r.path.contains("/messages/") || r.path.starts_with("/invites/")),
+        _ => false,
+    }
+}
+
 impl App {
+    /// The entries of the open menu, for the tests. What does nothing now is in brackets.
+    pub(crate) fn menu_words(&self) -> String {
+        let Some(Popup::Menu { items, .. }) = &self.popup else { return "none".into() };
+        let word = |(s, a): &(String, Act)| if matches!(a, Act::Text(_, false)) { format!("({s})") } else { s.clone() };
+        items.iter().map(word).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// After a click: with Shift held a small question is answered at once.
+    pub(crate) fn skip_question(&mut self) {
+        let Some(Popup::Menu { items, .. }) = &self.popup else { return };
+        if let ([(_, yes), (_, Act::Close)], true) = (items.as_slice(), self.shift) {
+            if slight(yes) {
+                let yes = yes.clone();
+                self.act(yes);
+            }
+        }
+    }
+
     fn show_menu(&mut self, items: Vec<Item>) {
         self.popup = Some(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items: arranged(items) });
     }

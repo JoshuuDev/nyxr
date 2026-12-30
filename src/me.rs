@@ -84,6 +84,7 @@ pub enum Flip {
     Streamer,
     Push,
     CallSounds,
+    FluxerSounds,
     MessageSounds,
     AutoUpdate,
     Trouble,
@@ -471,6 +472,10 @@ impl App {
             }
             Flip::Push => self.set_push(),
             Flip::CallSounds => self.cfg.call_sounds = !self.cfg.call_sounds,
+            Flip::FluxerSounds => {
+                self.cfg.fluxer_sounds = !self.cfg.fluxer_sounds;
+                self.try_sounds();
+            }
             Flip::MessageSounds => self.cfg.message_sounds = !self.cfg.message_sounds,
             Flip::Trouble => {
                 self.cfg.trouble = !self.cfg.trouble;
@@ -665,6 +670,8 @@ impl App {
                 v.push(switch("Sound with notifications", self.cfg.message_sounds, Act::Flip(Flip::MessageSounds)));
                 v.push(switch("Sounds in calls", self.cfg.call_sounds, Act::Flip(Flip::CallSounds)));
                 if self.cfg.message_sounds || self.cfg.call_sounds {
+                    let set = switch("Fluxer's sounds", self.cfg.fluxer_sounds, Act::Flip(Flip::FluxerSounds));
+                    v.push(hint(set, "Those of the official app, instead of nyxr's own."));
                     v.push(slide("Volume", SOUNDS));
                 }
                 if !self.d.guilds.is_empty() {
@@ -717,6 +724,10 @@ impl App {
                     (
                         look("Previews of streams", Choice::Shots),
                         "A picture of what someone shares, before you watch it.",
+                    ),
+                    (
+                        look("Preview of your own screen", Choice::Mine),
+                        "Others see a small picture before they watch. It isn't encrypted, not even in encrypted calls.",
                     ),
                 ] {
                     v.push(hint(switch(&name, on, act), about));
@@ -1062,7 +1073,8 @@ impl App {
         let name = Some((user.display().to_string(), f.guild));
         let profile = Profile { user, user_profile, guild_member_profile: there, ..Default::default() };
         let data = Some(Ok(Box::new(profile)));
-        let sheet = Sheet { user: self.d.me.id, at: (0, 0), full: false, tab: 0, scroll: 0.0, data, quick: None };
+        let sheet =
+            Sheet { user: self.d.me.id, at: Rect::default(), full: false, tab: 0, scroll: 0.0, data, quick: None };
         self.preview_card(cv, r, &sheet, name);
     }
 

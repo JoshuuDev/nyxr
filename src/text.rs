@@ -867,6 +867,8 @@ pub struct Fonts {
     /// How tall capitals are, for a font and size.
     caps: HashMap<(u64, u32), i32>,
     advance: HashMap<String, f32>,
+    /// What was typed before in fields that are editors. It goes wherever their fonts go.
+    pub pages: crate::undo::Pages,
 }
 
 fn ct(c: Color) -> CtColor {
@@ -891,6 +893,7 @@ impl Fonts {
             labels: HashMap::new(),
             caps: HashMap::new(),
             advance: HashMap::new(),
+            pages: Default::default(),
         }
     }
 

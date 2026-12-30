@@ -32,9 +32,9 @@ pub struct Forward {
 }
 
 impl Forward {
-    pub fn paste(&mut self, line: &mut crate::line::Line, text: &str) {
+    pub fn paste(&mut self, line: &mut crate::line::Line, pages: &mut crate::undo::Pages, text: &str) {
         if self.writing {
-            self.comment.insert_string(text, None);
+            pages.put(&mut self.comment, text);
         } else {
             line.put(&mut self.q, &text.replace('\n', " "));
             self.sel = 0;

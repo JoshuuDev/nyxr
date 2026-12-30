@@ -42,6 +42,8 @@ pub enum Ev {
     From(std::sync::Weak<()>, Box<Ev>),
     Discovered(String, Res<Box<Http>>),
     Ready(Box<Ready>),
+    /// One's own account changed.
+    Own(Box<crate::notices::Own>),
     Resumed,
     /// Connection problem to show, or None when it is over.
     Offline(Option<String>),
@@ -350,6 +352,9 @@ pub struct Http {
     pub origin: String,
     newer: bool,
     pub discovery: bool,
+    /// Whether it sends any.
+    pub emails: bool,
+    pub notice: Option<crate::notices::Notice>,
     pub voice: bool,
     pub gifs: bool,
     pub presigned: bool,
@@ -398,19 +403,14 @@ fn upload_limit(bytes: usize) -> Duration {
     Duration::from_secs(120 + bytes as u64 / 20_000)
 }
 
-/// What marks this account out for the instance's limits, such as "premium".
-/// Only one's own account carries it, so the other people don't need the field.
-fn own_traits(ready: &str) -> Vec<String> {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct Own {
-        traits: Vec<String>,
-    }
+/// What only one's own account carries, so the other people don't need the fields. The
+/// traits mark it out for the instance's limits, such as "premium".
+fn own(ready: &str) -> crate::notices::Own {
     #[derive(serde::Deserialize)]
     struct Only {
-        user: Own,
+        user: crate::notices::Own,
     }
-    serde_json::from_str::<Only>(ready).map(|o| o.user.traits).unwrap_or_default()
+    serde_json::from_str::<Only>(ready).map(|o| o.user).unwrap_or_default()
 }
 
 /// Without these, Fluxer says that threads don't exist, and leaves some
@@ -434,6 +434,8 @@ impl Http {
             origin: String::new(),
             newer: false,
             discovery: true,
+            emails: true,
+            notice: None,
             voice: true,
             gifs: true,
             presigned: false,
@@ -1494,6 +1496,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         default_message_notifications: Option<i32>,
         nsfw: Option<bool>,
         features: Option<Vec<String>>,
+        mfa_level: Option<u8>,
         #[serde(deserialize_with = "oid")]
         content_warning_level: u64,
     }
@@ -1508,7 +1511,8 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         },
         "READY" => p::<Ready>(d).filter(|r| r.user.id != 0 && !r.session_id.is_empty()).map(|mut r| {
             trace::note(|| "gateway: ready".into());
-            r.traits = own_traits(d.1);
+            r.own = own(d.1);
+            r.traits = std::mem::take(&mut r.own.traits);
             ses.id = r.session_id.clone();
             ses.me = r.user.id;
             Ev::Ready(Box::new(r))
@@ -1570,7 +1574,14 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => p::<Relationship>(d).map(|r| Ev::Bond(r.id, Some(r))),
         "RELATIONSHIP_REMOVE" => p::<Relationship>(d).map(|r| Ev::Bond(r.id, None)),
         "PRESENCE_UPDATE" => p(d).map(|h| Ev::Here(Box::new(h))),
-        "USER_UPDATE" => p(d).map(|u| Ev::UserUp(Box::new(u))),
+        "USER_UPDATE" => {
+            // Servers that leave this out haven't changed it.
+            if let Some(own) = serde_json::from_str::<crate::notices::Own>(d.1).ok().filter(|o| o.mfa_enabled.is_some())
+            {
+                tx(Ev::Own(Box::new(own)));
+            }
+            p(d).map(|u| Ev::UserUp(Box::new(u)))
+        }
         "USER_PINNED_DMS_UPDATE" => p(d).map(Ev::PinnedDms),
         "USER_NOTE_UPDATE" => p(d).map(Ev::Note),
         "USER_SETTINGS_UPDATE" => p(d).map(|s| Ev::Settings(Box::new(s))),
@@ -1677,6 +1688,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                         nsfw: x.nsfw,
                         content_warning_level: x.content_warning_level,
                         features: x.features,
+                        mfa_level: x.mfa_level,
                     }));
                     props.map(|props| Ev::GuildProps { id: x.id, props })
                 }

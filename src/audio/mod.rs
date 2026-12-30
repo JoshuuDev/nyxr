@@ -1,6 +1,6 @@
 //! A single player for the chat. The worker owns the download and the device.
 //! Dropping the handle stops both, even if the request hasn't returned yet.
-mod decode;
+pub mod decode;
 mod positions;
 mod record;
 mod tempo;

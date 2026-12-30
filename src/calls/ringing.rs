@@ -129,7 +129,9 @@ impl App {
             pending.next = None;
             return;
         }
-        pending.next = pending.until.map(|end| end.min(now + Duration::from_secs(3)));
+        // Fluxer's own sound takes longer.
+        let pause = Duration::from_secs(if self.cfg.fluxer_sounds { 5 } else { 3 });
+        pending.next = pending.until.map(|end| end.min(now + pause));
         if !self.voice.deaf && !self.cfg.streamer {
             self.cue(Cue::Ring);
         }

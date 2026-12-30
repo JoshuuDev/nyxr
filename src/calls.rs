@@ -15,6 +15,7 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::icons::Sign;
 use crate::model::*;
 use crate::net::Ev;
+use crate::os::Awake;
 use crate::talk::{MIC, NOISE, OUTPUT, SOUNDS};
 use crate::trace;
 use crate::view::display::{Change, SATURATION};
@@ -205,7 +206,10 @@ pub struct Voices {
     pub spoke: std::collections::HashMap<Id, (Instant, Instant)>,
     /// What streams show before they are watched, by connection.
     pub shots: std::collections::HashMap<String, crate::watch::Shot>,
+    /// The picture of our own stream that Fluxer has.
+    pub sent: Option<crate::watch::Sent>,
     pub graph: crate::watch::Graph,
+    pub tones: crate::watch::Tones,
     /// A call that rings here, until when, and its sound.
     pub ring: Option<(Id, Instant, Option<voice::Chime>)>,
     alerted: Option<(Id, Id)>,
@@ -605,6 +609,23 @@ impl App {
         }
     }
 
+    /// How awake the computer has to stay. A call goes on while the screen is off, but what
+    /// is shared or watched needs it. Video that is out of sight doesn't.
+    pub fn wakefulness(&self) -> Awake {
+        let Some(c) = &self.voice.call else { return Awake::Off };
+        let watching = || self.watch.as_ref().is_some_and(|w| w.wanted().iter().any(|(s, _)| !s.portrait));
+        if c.share.is_some() || c.camera.is_some() || watching() {
+            Awake::Screen
+        } else {
+            Awake::System
+        }
+    }
+
+    pub fn stay_awake(&mut self) {
+        let level = self.wakefulness();
+        self.awake.set(level, !self.headless);
+    }
+
     /// Leaves without a sound. Says whether we really were in the call.
     fn quit(&mut self) -> bool {
         let Some(c) = self.voice.call.take() else { return false };
@@ -942,7 +963,11 @@ impl App {
             None if fresh && rings && !here && self.d.set.status != "dnd" => {
                 self.voice.alerted = Some((id, c.message_id));
                 let quiet = self.headless || self.cfg.streamer || !self.cfg.call_sounds || self.cfg.sound_volume == 0;
-                let sound = if quiet { None } else { voice::Chime::ring(&self.cfg.out, self.cfg.sound_volume) };
+                let sound = if quiet {
+                    None
+                } else {
+                    voice::Chime::ring(&self.cfg.out, self.cfg.sound_volume, self.cfg.fluxer_sounds)
+                };
                 self.voice.ring = Some((id, Instant::now() + RING, sound));
                 let who = self.d.chan_name(id);
                 self.ring_notice(&who, id);

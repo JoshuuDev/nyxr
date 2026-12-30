@@ -1,0 +1,116 @@
+# Text menus, undo in fields, strips above a channel, and faces below a folded category.
+size 1240 800
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+type a word
+press-right Editor(
+wait 200
+menu written
+shot text-menu-wired.png
+check text menu
+press Text(Undo
+menu gone
+text undone
+press-right Editor(
+menu empty
+press Text(Redo
+press-right Editor(
+press Text(All
+press-right Editor(
+menu chosen
+theme page
+shot text-menu-page.png
+theme wired
+press Text(Cut
+text cut
+press Search
+type relay
+wait 300
+field typed
+key ctrl+z
+field undone
+key ctrl+shift+z
+field redone
+key esc
+type !live 4
+key enter
+wait 600
+click 139 98
+move 700 400
+wait 300
+shot faces-wired.png
+check faces
+move 120 130
+wait 700
+hint face
+shot faces-hover.png
+press-right PersonMenu(
+key esc
+move 700 400
+theme dusk
+shot faces-dusk.png
+theme page
+shot faces-page.png
+theme wired
+type !pause
+key enter
+wait 500
+shot strips-paused-wired.png
+check paused
+type !unproven
+key enter
+wait 500
+shot strips-two-wired.png
+check two
+theme page
+shot strips-two-page.png
+theme dusk
+shot strips-two-dusk.png
+theme wired
+size 620 700
+wait 200
+shot strips-narrow.png
+check narrow
+size 1240 800
+press Do(*/auth/verify/resend
+wait 400
+toast again
+press ShutStrip("email
+type !raid
+key enter
+wait 500
+shot strips-raid.png
+check raid
+press More(*INVITES_DISABLED
+wait 200
+menu asked
+press GuildFeature(*INVITES_DISABLED
+wait 900
+type !open
+key enter
+wait 500
+shot strips-none.png
+check none
+press-right MsgMenu(
+press AskDelete(
+menu asks first
+key esc
+shift 1
+press-right MsgMenu(
+press AskDelete(
+menu not asked
+shift 0
+wait 400
+press Settings(
+wait 300
+press Settings(Alerts)
+wait 300
+cues before
+press Flip(FluxerSounds
+cues of fluxer
+shot sounds.png

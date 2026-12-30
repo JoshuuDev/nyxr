@@ -2,7 +2,8 @@
 //! which opens into a row for each device.
 
 use super::{Act, App, Canvas, Data, Face, Hit, Id, Rect, Sign, VoiceState};
-use crate::model::User;
+use crate::icons::Caption;
+use crate::model::{Channel, User};
 
 /// What a row of the channel list stands for.
 #[derive(Clone, PartialEq, Debug)]
@@ -14,7 +15,12 @@ pub enum Row {
     Person(Vec<String>),
     /// One of several connections of the person above.
     Device(String),
+    /// Below a category that is folded: who is in its voice channels, and in which.
+    Faces(Vec<(Id, Id)>),
 }
+
+/// How many faces a folded category shows.
+const FACES: usize = 5;
 
 /// What is true of someone who is there with several devices. They only count as muted or
 /// deafened by themselves when every device is. Everything else counts when one of them does it.
@@ -73,6 +79,69 @@ impl App {
             rows.push(Row::Audience);
         }
         rows
+    }
+
+    /// Who is in the voice channels of a folded category. Channels that are still listed
+    /// have their own rows.
+    pub fn faces_in(&self, category: Id, listed: &[Id]) -> Option<Row> {
+        if !self.cfg.collapsed.contains(&category) {
+            return None;
+        }
+        let hidden = |c: &&Channel| {
+            c.parent_id == category && c.is_voice() && !listed.contains(&c.id) && self.d.can_in(c.id, 10)
+        };
+        let mut chans: Vec<&Channel> = self.d.channels.values().filter(hidden).collect();
+        chans.sort_unstable_by_key(|c| (c.position, c.id));
+        let mut who: Vec<(Id, Id)> = Vec::new();
+        for c in chans {
+            for (user, _) in self.d.seats(c.id, "") {
+                if !who.iter().any(|w| w.0 == user) {
+                    who.push((user, c.id));
+                }
+            }
+        }
+        (!who.is_empty()).then_some(Row::Faces(who))
+    }
+
+    /// Their pictures, one half behind the other. The row itself unfolds the category.
+    pub fn faces_row(&mut self, cv: &mut Canvas, r: Rect, list: Rect, category: Id, who: &[(Id, Id)]) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let m = self.metrics();
+        let hot = self.hot(&r);
+        let bg = if hot { crate::tint::over(c.sidebar, c.hover) } else { c.sidebar };
+        if hot {
+            cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
+        }
+        self.hits.push(Hit { r: r.intersect(&list), act: Act::Collapse(category), alt: Some(Act::ChanMenu(category)) });
+        let (x, w) = (r.x + self.px(8.0), self.px(m.icon));
+        if let Some(ch) = self.d.channels.get(&who[0].1).cloned() {
+            self.chan_mark(cv, &ch, Rect::new(x, r.y, w, r.h), if hot { c.text } else { c.faint });
+        }
+        let s = self.px(24.0).min(r.h - self.px(2.0));
+        let (ring, step) = (self.px(2.0), s * 3 / 4);
+        let mut at = Rect::new(r.x + self.px(8.0) + self.px(m.step), r.y + (r.h - s) / 2, s, s);
+        let more = who.len().saturating_sub(FACES);
+        let count = format!("+{more}");
+        let end = r.right() - self.px(8.0) - if more > 0 { self.tw(&count, Face::Small) + self.px(8.0) } else { 0 };
+        for &(user, chan) in who.iter().take(FACES).filter(|_| s > 0) {
+            if at.right() > end {
+                break;
+            }
+            let guild = self.d.channels.get(&chan).map_or(0, |c| c.guild_id);
+            let u = self.d.users.get(&user).cloned().unwrap_or(User { id: user, ..Default::default() });
+            let edge = at.inset(-ring);
+            cv.rrect(edge, edge.w * self.round() / 100, bg);
+            self.avatar_in(cv, &at, at, &u, guild);
+            self.signs.push((at.intersect(&list), Caption::Seat(user, chan)));
+            let (act, alt) = (Act::Profile(user), Some(Act::PersonMenu(user, guild)));
+            self.hits.push(Hit { r: at.intersect(&list), act, alt });
+            at.x += step;
+        }
+        if more > 0 {
+            let x = at.x + s - step + self.px(8.0);
+            self.txt(cv, &count, x, r.y + r.h / 2, r.right() - x, Face::Small, c.muted);
+        }
     }
 
     /// Shows or hides the devices of someone.

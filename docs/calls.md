@@ -5,11 +5,16 @@ there is push to talk in Settings, under Voice. Its key works while the chat win
 has focus. Calls also work where a network blocks UDP, over TCP or through a relay with
 TLS, if the voice server offers that.
 
+During a call the computer doesn't go to sleep by itself, but its screen may turn off. While
+you share your screen, have your camera on or watch video, the screen stays on too. You can
+still sign out and shut down.
+
 ## The voice overview
 
 Choose **Voice overview** on the call bar. Everyone in the call has a box with their
 picture or camera, and a second box for the screen they share. A box is outlined while
-its person talks, and shows when they are muted or deafened.
+its person talks, and shows when they are muted or deafened. Its colour comes from their
+picture. When two would look the same, one of them gets another colour of its picture.
 
 Streams aren't watched by themselves. Their box shows a preview, a small picture that
 is renewed every minute. Choose **Watch stream** on the ones you want to see, up to 10 at
@@ -24,10 +29,14 @@ The first button above the boxes opens what you can choose:
 - **Sound graph behind pictures** shows how loud everyone has been in the last moments.
 
 The last three are also in Settings, under Voice. When not all boxes fit, the page button
-shows the next ones. Click a box to enlarge it.
+shows the next ones. Click a box to enlarge it and click again to go back. A double click
+fills the window, or ends that.
 
-nyxr shows previews, but doesn't upload one of your own screen. Some previews are
-encrypted, and only the official app can open those.
+While you share your screen, nyxr sends Fluxer a small picture of it every four minutes, so
+that others have a preview too. Like that of the official app it isn't encrypted, not even
+in encrypted calls. It is removed when you stop sharing. **Preview of your own screen** in
+Settings, under Voice, turns it off. Some previews of others are encrypted, and only the
+official app can open those.
 
 ## Watching
 

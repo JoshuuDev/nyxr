@@ -1480,7 +1480,7 @@ fn profile_tabs_fit_above_the_buttons_at_high_scale() {
     let profile = from(json!({"mutual_guilds": [{"id": TEA}], "mutual_friends": [{"id": ME}]}));
     d.a.popup = Some(Popup::Profile(Sheet {
         user: MIRA,
-        at: (0, 0),
+        at: Rect::default(),
         full: true,
         tab: 0,
         scroll: 0.0,
@@ -2630,9 +2630,10 @@ fn shortcuts_in_search_do_not_cut_or_undo_the_channel_draft() {
     d.a.typed("keep this");
     d.a.act(Act::Search);
     d.a.typed("query");
-    for key in ["z", "a", "x"] {
+    // Undone and redone in the field itself.
+    for (key, left) in [("z", ""), ("y", "query"), ("a", "query"), ("x", "query")] {
         d.a.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
-        assert_eq!(d.a.ed_string(), "keep this");
+        assert_eq!((d.a.ed_string().as_str(), d.a.search.as_ref().unwrap().q.as_str()), ("keep this", left));
     }
     d.a.pasted(" here");
     assert_eq!(d.a.search.as_ref().unwrap().q, "query here");

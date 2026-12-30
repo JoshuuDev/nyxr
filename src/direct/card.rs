@@ -27,9 +27,9 @@ impl Quick {
         self.ed.with_buffer(|b| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"))
     }
 
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, pages: &mut crate::undo::Pages, text: &str) {
         if self.sending.is_none() {
-            self.ed.insert_string(text, None);
+            pages.put(&mut self.ed, text);
             self.sent = false;
         }
     }

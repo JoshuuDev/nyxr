@@ -507,7 +507,7 @@ impl App {
         self.lively = false;
     }
 
-    fn avatar_url(&self, u: &User, guild: Id, size: u32) -> Option<String> {
+    pub(crate) fn avatar_url(&self, u: &User, guild: Id, size: u32) -> Option<String> {
         let own = self.d.guild(guild).and_then(|g| g.members.get(&u.id));
         if own.is_some_and(|m| m.no_avatar) {
             return None;
@@ -1208,8 +1208,12 @@ impl App {
         let notes = if direct { chans.next_if(|id| self.d.channels[id].kind == 999) } else { None };
         // People are listed below the voice channel they are in.
         let mut rows: Vec<(Id, Row)> = Vec::new();
+        let listed: Vec<Id> = chans.clone().collect();
         for id in chans {
             rows.push((id, Row::Channel));
+            if self.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
+                rows.extend(self.faces_in(id, &listed).map(|row| (id, row)));
+            }
             if matches!(place, Place::Guild(_)) && self.d.channels.get(&id).is_some_and(|c| c.is_voice()) {
                 rows.extend(self.seat_rows(id).into_iter().map(|row| (id, row)));
             }
@@ -1244,10 +1248,12 @@ impl App {
         self.area_side = list;
         let extra = banner.as_ref().map_or(0, |b| b.h as i32 - hh);
         let nav = if direct { (2 + i32::from(notes.is_some())) * rh } else { extra };
-        let height = |a: &App, id, person| {
+        let height = |a: &App, id, row: &Row| {
             if !flux || !guild {
                 rh
-            } else if person {
+            } else if matches!(row, Row::Faces(_)) {
+                a.px(32.)
+            } else if *row != Row::Channel {
                 a.px(m.voice)
             } else if a.d.channels.get(&id).is_some_and(|c| c.kind == 4) {
                 a.px(m.category)
@@ -1263,7 +1269,7 @@ impl App {
         if reveal || flux && guild {
             total = 0;
             for (id, who) in &rows {
-                let h = height(self, *id, *who != Row::Channel);
+                let h = height(self, *id, who);
                 if reveal && *id == self.chan {
                     let top = start + nav + total;
                     self.side_scroll = self.side_scroll.clamp((top + h - list.h).clamp(0, top) as f32, top as f32);
@@ -1372,7 +1378,7 @@ impl App {
         let shown = !list.intersect(&old).empty();
         let mut edges = edges::Edges::default();
         for (id, who) in rows {
-            let h = height(self, id, who != Row::Channel);
+            let h = height(self, id, &who);
             let r = Rect::new(area.x + inset, y + (h - rh).max(0), area.w - 2 * inset - line, h.min(rh) - line);
             y += h;
             if r.intersect(&list).empty() {
@@ -1404,6 +1410,10 @@ impl App {
                 Row::Channel => {}
                 Row::Person(conns) => {
                     self.voice_row(cv, r, list, &conns);
+                    continue;
+                }
+                Row::Faces(people) => {
+                    self.faces_row(cv, r, list, id, &people);
                     continue;
                 }
                 Row::Device(conn) => {
@@ -1901,6 +1911,7 @@ impl App {
         self.hits.extend(tool_hits);
         let area = chat;
         let mut below = hh + self.px(1.0);
+        below += self.strips_view(cv, Rect::new(area.x, below, area.w, area.h - below));
         below += self.tabs_view(cv, Rect::new(area.x, below, area.w, area.h - below));
         below += self.watch_view(cv, Rect::new(area.x, below, area.w, area.h - below));
         if ch.is_forum() {
@@ -2145,7 +2156,8 @@ impl App {
         self.draft_view(cv, (ex, vis.y - off), caret);
         cv.clip = old;
         // All of the box takes a click, not only the lines in it.
-        self.on(Rect::new(ex - inner / 2, y, ew + inner / 2, box_h), Act::Editor(0, 0));
+        let r = Rect::new(ex - inner / 2, y, ew + inner / 2, box_h);
+        self.hits.push(Hit { r, act: Act::Editor(0, 0), alt: Some(Act::TextMenu) });
         self.chip_hits((ex, vis.y - off), vis);
 
         let guild = self.guild_of(self.chan);
@@ -2554,13 +2566,27 @@ impl App {
         };
         let t = self.theme.clone();
         let c = &t.colors;
-        let w = (self.tw(&s, Face::Ui) + self.px(36.0)).min(area.w - self.px(16.0));
-        let pad = self.px(4.0).min((area.h - self.px(64.0)).max(0) / 2);
-        let h = self.px(32.0).min(area.h / 2);
-        let r = Rect::new(area.x + (area.w - w) / 2, area.y + pad, w, h);
-        cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), c.danger, c.raised);
-        self.button(cv, r, &s, Act::ToNew(to), false);
-        h + 2 * pad
+        // From one side to the other: messages would be cut off beside a narrower one.
+        let r = Rect { h: self.px(30.0).min(area.h / 2), ..area };
+        cv.fill(r, crate::tint::over(c.bg, with_alpha(c.danger, 34)));
+        let line = self.px(1.0);
+        cv.fill(Rect::new(r.x, r.bottom() - line, r.w, line), c.danger);
+        let pad = self.px(EDGE);
+        let mut end = r.right() - pad;
+        let read = "Mark as read";
+        let w = self.tw(read, Face::Small) + self.px(16.0);
+        if r.w - 2 * pad - w >= self.tw(&s, Face::Ui) {
+            let b = Rect::new(r.right() - w - pad / 2, r.y, w, r.h);
+            end = b.x;
+            let col = if self.hot(&b) { c.bright } else { c.text };
+            self.centre(cv, read, b, Face::Small, col);
+            self.on(b, Act::ReadHere);
+        }
+        let to_new = Rect { w: end - r.x, ..r };
+        let col = if self.hot(&to_new) { c.bright } else { c.text };
+        self.txt(cv, &s, r.x + pad, r.y + r.h / 2, end - r.x - pad, Face::Ui, col);
+        self.on(to_new, Act::ToNew(to));
+        r.h
     }
 
     /// Draws a message. Says whether the pointer is on it.
@@ -4766,6 +4792,7 @@ impl App {
             let more = match a {
                 Act::Volume(_) => self.tw("100%", Face::Small) + self.px(8.0),
                 Act::PickStream(_) | Act::Overview(_) => self.px(24.0),
+                Act::Text(t, _) => self.tw(t.keys(), Face::Small) + self.px(16.0),
                 _ => 0,
             };
             w = w.max(self.tw(s, Face::Ui) + more + self.px(34.0) + tail);
@@ -4827,7 +4854,8 @@ impl App {
                 continue;
             }
             // While a volume is dragged, nothing else lights up.
-            let hot = self.hot(&seen) && self.slide.is_none();
+            let off = matches!(a, Act::Text(_, false));
+            let hot = self.hot(&seen) && self.slide.is_none() && !off;
             if hot {
                 cv.rrect(row, self.px(t.shape.radius as f32), c.selected);
             }
@@ -4837,6 +4865,8 @@ impl App {
                 c.selected_text
             } else if danger {
                 c.danger
+            } else if off {
+                c.faint
             } else {
                 c.text
             };
@@ -4849,6 +4879,11 @@ impl App {
                 self.txt(cv, &s[at + 1..], x, cy + rh, room, face, col);
             } else {
                 self.txt(cv, s, x, cy, room, face, col);
+            }
+            if let Act::Text(t, _) = a {
+                let w = self.tw(t.keys(), Face::Small);
+                let faint = if hot { col } else { c.faint };
+                self.txt(cv, t.keys(), row.right() - w - self.px(10.0), cy, w, Face::Small, faint);
             }
             if let Some(sign) = menu::glyph(s, a).filter(|_| icons) {
                 let at = Rect::new(row.right() - side - self.px(8.0), row.y, side, rh);

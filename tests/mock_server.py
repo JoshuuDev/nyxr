@@ -879,6 +879,9 @@ class H(BaseHTTPRequestHandler):
             LOG.append("Foreign session at API")
         if self.headers.get("X-Fluxer-Features") != "channel_threads,polls,stage_channels,view_channel_members_permission":
             LOG.append("NO THREADS HEADER " + path)
+        if path == "/auth/verify/resend":
+            LOG.append([method, path, b])
+            return self.out(None, 204)
         if path in ("/auth/sessions/logout", "/users/@me/sudo/email-code") or opt.devices and path == "/auth/sessions":
             import mock_devices
             with lock:
@@ -1060,6 +1063,16 @@ class H(BaseHTTPRequestHandler):
                 v = next(v for v in VOICE.values() if v["user_id"] == ME["id"] and v["self_stream"])
                 key = f"{v['guild_id'] or 'dm'}:{v['channel_id']}:{v['connection_id']}"
                 emit("VOICE_STATE_UPDATE", in_voice(USERS[1], v["channel_id"], v["guild_id"], viewer_stream_keys=[key]))
+            if text in ("!pause", "!raid", "!open"):
+                # Fluxer or a moderator stops new people from coming, and someone lets them in again.
+                p = G0["properties"]
+                p["features"] = [f for f in p["features"] if f not in ("INVITES_DISABLED", "RAID_DETECTED")]
+                p["features"] += {"!pause": ["INVITES_DISABLED"], "!raid": ["INVITES_DISABLED", "RAID_DETECTED"], "!open": []}[text]
+                p["mfa_level"] = 0 if text == "!open" else 1
+                emit("GUILD_UPDATE", {"id": G0["id"], **p})
+            if text in ("!unproven", "!proven"):
+                emit("USER_UPDATE", {**ME, "mfa_enabled": text == "!proven", "verification_need": "confirm_email" if text == "!unproven" else None,
+                                     "email_bounced": False, "account_limited": False})
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
@@ -1350,7 +1363,14 @@ class H(BaseHTTPRequestHandler):
             return self.out(u) if u else self.out({"code": "UNKNOWN_USER", "message": "Unknown user"}, 404)
         if m := re.fullmatch(r"/streams/(\w+:\d+:.+)/preview", path):
             # Mira's stream has a picture, Theo's has none yet and that of Sasha is encrypted.
+            if method == "POST":
+                photo = base64.b64decode(b["thumbnail"])
+                fine = photo[:2] == b"\xff\xd8" and b["content_type"] == "image/jpeg" and b["channel_id"] == m[1].split(":")[1]
+                LOG.append(["POST", path, "a picture" if fine else "not a picture"])
+                return self.out(None, 204)
             LOG.append([method, path, q])
+            if method == "DELETE":
+                return self.out(None, 204)
             conn = m[1].split(":", 2)[2]
             if conn == "c1002":
                 return self.out({"code": "UNKNOWN_STREAM", "message": "Unknown stream"}, 404)

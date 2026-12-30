@@ -125,7 +125,8 @@ impl App {
                     return self.say("Close the quote first.");
                 }
                 s.focus = true;
-                s.q = change(&s.q, action);
+                let to = change(&s.q, action);
+                self.line.set(&mut s.q, to);
                 if s.q.is_empty() {
                     *s = Search { focus: true, history: s.history.take(), ..Default::default() };
                     self.lay.forget_found();

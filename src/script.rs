@@ -471,6 +471,7 @@ pub fn run(path: &str) {
             }
             // Stands in for choosing where in the save dialog.
             "savedir" => a.save_to = Some(arg.into()),
+            "menu" => println!("log menu {arg}: {}", a.menu_words()),
             "toast" => println!("log toast {arg}: {}", a.toast.as_ref().map_or("", |t| &t.0)),
             "session" => {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
@@ -537,6 +538,8 @@ pub fn run(path: &str) {
                 }
                 a.watch_news();
             }
+            "awake" => println!("log awake {arg}: {:?}", a.awake.level()),
+            "boxes" => println!("log boxes {arg}: {}", a.boxes_words()),
             "lists" => println!("log lists {arg}: {:?}", Config::load().lists),
             "watching" => {
                 let what = a.watch.as_ref().map(|w| {

@@ -798,6 +798,8 @@ pub enum Caption {
     Fold(bool, usize),
     /// Where the link under the pointer leads.
     Link,
+    /// Someone, and the voice channel they are in.
+    Seat(crate::model::Id, crate::model::Id),
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -979,6 +981,10 @@ impl App {
                 (format!("{} ({n} lines)", if open { "Collapse" } else { "Expand" }), String::new())
             }
             Caption::Time(at) => (exact(at), crate::judge::away(at)),
+            Caption::Seat(user, chan) => {
+                let guild = self.d.channels.get(&chan).map_or(0, |c| c.guild_id);
+                (self.d.user_name(user, guild), format!("in {}", self.d.chan_name(chan)))
+            }
             Caption::Link => {
                 let to = self.hit(self.mouse.0, self.mouse.1).and_then(|h| crate::links::address(&h.act));
                 (to.map_or(String::new(), |u| self.veil(&u).into_owned()), String::new())

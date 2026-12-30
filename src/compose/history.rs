@@ -1,6 +1,6 @@
 //! Undo belongs to one open draft. Nothing is written to disk.
 use super::Chip;
-use crate::app::{edit_key, App, Edited, KeyIn, K};
+use crate::app::{apply_key, App, Edited, KeyIn, K};
 use cosmic_text::{Cursor, Edit, Selection};
 use std::time::{Duration, Instant};
 
@@ -37,6 +37,12 @@ fn push(stack: &mut Vec<Step>, step: Step) {
         })
         .count();
     stack.drain(..stack.len() - keep);
+}
+
+impl History {
+    pub fn can(&self, redo: bool) -> bool {
+        !(if redo { &self.forward } else { &self.back }).is_empty()
+    }
 }
 
 impl App {
@@ -100,7 +106,7 @@ impl App {
             if e.k == K::Enter && a.continue_line() {
                 return Edited::Changed(None);
             }
-            let change = edit_key(&mut a.ed, &mut a.fonts, e, true);
+            let change = apply_key(&mut a.ed, &mut a.fonts, e, true);
             if let Some((_, cursor, _)) = &mut a.history.run {
                 *cursor = a.ed.cursor();
             }

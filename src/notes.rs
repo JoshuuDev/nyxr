@@ -112,7 +112,7 @@ pub struct Form {
 }
 
 impl Form {
-    pub fn paste(&mut self, text: &str) {
-        self.ed.insert_string(text, None);
+    pub fn paste(&mut self, pages: &mut crate::undo::Pages, text: &str) {
+        pages.put(&mut self.ed, text);
     }
 }

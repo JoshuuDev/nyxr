@@ -17,6 +17,8 @@ pub struct Line {
     pub r: Rect,
     /// The mouse is selecting.
     drag: bool,
+    /// What it said before, with the cursor and the start of the selection.
+    past: crate::undo::Past<(usize, usize)>,
 }
 
 fn space(c: char) -> bool {
@@ -29,7 +31,33 @@ impl Line {
         if self.was != q {
             self.was = q.into();
             (self.at, self.from) = (q.len(), q.len());
+            self.past = Default::default();
         }
+    }
+
+    /// Changes all of the text for the person, who can take that back.
+    pub fn set(&mut self, q: &mut String, to: String) {
+        self.sync(q);
+        self.past.before(None, q, (self.at, self.from));
+        (self.at, self.from) = (to.len(), to.len());
+        self.was.clone_from(&to);
+        *q = to;
+    }
+
+    pub fn picked(&self) -> bool {
+        self.at != self.from
+    }
+
+    pub fn filled(&self) -> bool {
+        !self.was.is_empty()
+    }
+
+    pub fn place(&mut self, at: usize) {
+        self.go(at, false);
+    }
+
+    pub fn can(&self, redo: bool) -> bool {
+        self.past.can(redo, &self.was)
     }
 
     fn span(&self) -> (usize, usize) {
@@ -43,11 +71,21 @@ impl Line {
 
     /// Writes at the cursor, in place of what is selected.
     pub fn put(&mut self, q: &mut String, s: &str) {
+        self.write(q, s, None);
+    }
+
+    /// `kind` is the key it is from, for steps that belong together.
+    fn write(&mut self, q: &mut String, s: &str, kind: Option<K>) {
         self.sync(q);
         let (a, b) = self.span();
+        if a == b && s.is_empty() {
+            return;
+        }
+        self.past.before(kind, q, (self.at, self.from));
         q.replace_range(a..b, s);
         self.was.clone_from(q);
         (self.at, self.from) = (a + s.len(), a + s.len());
+        self.past.after((self.at, self.from));
     }
 
     /// Where the cursor goes to the left or right, by a letter or a word.
@@ -70,21 +108,45 @@ impl Line {
     /// Changes the text. Says whether the key was for that.
     pub fn edit(&mut self, q: &mut String, e: &KeyIn) -> bool {
         self.sync(q);
+        if let Some(redo) = crate::undo::asked(e) {
+            let Some((text, (at, from))) = self.past.turn(redo, q, (self.at, self.from)) else { return false };
+            self.was.clone_from(&text);
+            *q = text;
+            (self.at, self.from) = (at, from);
+            return true;
+        }
         match e.k {
-            K::Char if !e.ctrl && !e.alt => self.put(q, &e.text),
+            K::Char if !e.ctrl && !e.alt => {
+                let kind = (self.at == self.from).then_some(K::Char);
+                self.write(q, &e.text, kind);
+            }
             K::Back | K::Del => {
-                if self.at == self.from {
+                // Where it is before the letter that goes is selected.
+                let (at, one) = ((self.at, self.from), self.at == self.from);
+                if one {
                     self.from = match e.k {
                         // To the start of the line, unless it is only for a word.
                         K::Back if e.ctrl && !e.alt => 0,
                         k => self.step(k == K::Del, e.ctrl),
                     };
                 }
-                self.put(q, "");
+                self.erase(q, (one && !e.ctrl).then_some(e.k), at);
             }
             _ => return false,
         }
         true
+    }
+
+    /// Takes out what is selected. `at` is what the step before says about the cursor.
+    fn erase(&mut self, q: &mut String, kind: Option<K>, at: (usize, usize)) {
+        let (a, b) = self.span();
+        if a < b {
+            self.past.before(kind, q, at);
+            q.replace_range(a..b, "");
+            self.was.clone_from(q);
+            (self.at, self.from) = (a, a);
+            self.past.after((a, a));
+        }
     }
 
     fn go(&mut self, to: usize, extend: bool) {
@@ -97,9 +159,10 @@ impl Line {
 
 impl App {
     /// Whether keys go to a field of one line.
-    fn lined(&self) -> bool {
+    pub(crate) fn lined(&self) -> bool {
         !self.line.r.empty()
             && !matches!(self.popup, Some(Popup::Verify(_)))
+            && !self.text_menu()
             && !(self.cfg.streamer && self.popup.as_ref().is_some_and(Popup::private_form))
     }
 
@@ -151,7 +214,7 @@ impl App {
     }
 
     /// The place in the text that is nearest to the pointer.
-    fn line_spot(&mut self) -> usize {
+    pub(crate) fn line_spot(&mut self) -> usize {
         let q = std::mem::take(&mut self.line.was);
         let x = self.mouse.0 - self.line.r.x - self.px(10.0) + self.line.shift;
         let ends: Vec<usize> = q.char_indices().map(|c| c.0).chain([q.len()]).collect();
@@ -212,7 +275,8 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         cv.boxed(r, self.px(t.shape.radius as f32), self.px(1.0), c.accent, c.input);
-        let covered = self.popup.is_some();
+        // The menu of the field is about what is selected there.
+        let covered = self.popup.is_some() && !self.text_menu();
         let mut l = if covered { Line::default() } else { std::mem::take(&mut self.line) };
         l.sync(q);
         l.r = r;
@@ -288,10 +352,21 @@ mod tests {
         l.edit(&mut q, &key(K::Back, "", true, false));
         assert_eq!((q.as_str(), l.at), ("meme", 0));
         assert!(l.edit(&mut q, &key(K::Back, "", false, false)) && q == "meme");
+        // Step by step back to the start, and forward again.
+        let z = |shift| key(K::Char, "z", true, shift);
+        for was in ["dog meme", "catmeme", "caté meme", "cat meme"] {
+            while q != was {
+                assert!(l.edit(&mut q, &z(false)), "{q:?} on the way to {was:?}");
+            }
+        }
+        assert!(l.edit(&mut q, &z(false)) && q == "cat memes" && !l.edit(&mut q, &z(false)));
+        while l.edit(&mut q, &key(K::Char, "y", true, false)) {}
+        assert_eq!(q, "meme");
         // Another field, or one that was filled in.
         q = "Ж".into();
         l.edit(&mut q, &key(K::Char, "a", false, false));
         assert_eq!((q.as_str(), l.at), ("Жa", 3));
+        assert!(l.edit(&mut q, &z(false)) && q == "Ж" && !l.edit(&mut q, &z(false)));
         assert!(!l.edit(&mut q, &key(K::Left, "", false, false)));
     }
 

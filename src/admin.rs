@@ -369,7 +369,7 @@ pub enum Silence {
 
 impl Data {
     /// What this account may do in a whole server, as bits.
-    fn powers(&self, guild: Id) -> u64 {
+    pub(crate) fn powers(&self, guild: Id) -> u64 {
         let Some(g) = self.guild(guild) else { return 0 };
         if g.owner == self.me.id {
             return u64::MAX;

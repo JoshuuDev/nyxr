@@ -44,6 +44,22 @@ fn put(out: &mut Vec<Part>, r: Rect, k: Pk, act: Option<Act>) {
     out.push(Part { r, k, act });
 }
 
+/// Where a card of this size goes: to the right of `at`, or else to its left, and level
+/// with it. `limits` are the inner edges of the lists beside the chat.
+fn card_spot(at: Rect, (w, h): (i32, i32), (sw, sh): (i32, i32), m: i32, limits: (i32, i32)) -> (i32, i32) {
+    let (right, left) = (at.right() + m, at.x - m - w);
+    let x = if right + w <= limits.1.max(at.right()) - m || at.right() > limits.1 && right + w <= sw - m {
+        right
+    } else if left >= limits.0.min(at.x) {
+        left
+    } else if right + w <= sw - m {
+        right
+    } else {
+        right.min(sw - w - m)
+    };
+    (x.max(0), at.y.min(sh - h - m).max(m))
+}
+
 impl App {
     /// Lays out someone's profile, `w` wide, and says how tall it is.
     /// `name` stands in for the name they go by, while it is being edited.
@@ -613,6 +629,19 @@ impl App {
         col.y += h;
     }
 
+    /// What the card of someone stands beside: the name or the picture that was clicked. In
+    /// a list it is the whole width of that, so that the others in it can still be seen.
+    pub(crate) fn card_place(&self, user: Id) -> Rect {
+        let (x, y) = self.mouse;
+        let hit = self.hit(x, y).filter(|h| matches!(h.act, Act::Profile(u) | Act::Viewer(u) if u == user));
+        let r = hit.map_or(Rect::new(x, y, 0, 0), |h| h.r);
+        let list = [self.area_side, self.area_right].into_iter().find(|a| a.contains(x, y));
+        match list {
+            Some(a) => Rect { x: a.x, w: a.w, ..r },
+            None => r,
+        }
+    }
+
     pub(super) fn profile_view(&mut self, cv: &mut Canvas, s: &mut Sheet) -> f32 {
         let user = s.user;
         let m = self.px(8.0);
@@ -625,6 +654,9 @@ impl App {
         let write = self.card_field_height() + m;
         let foot = buttons + if quick { write } else { 0 };
         let (at, full) = (s.at, s.full);
+        // The lists at both sides stay in sight where there is room.
+        let limits = (self.area_side.right().max(self.area_rail.right()), Some(self.area_right).filter(|r| !r.empty()));
+        let limits = (limits.0, limits.1.map_or(sw, |r| r.x));
         // A page has a steady height, so switching tabs doesn't move it.
         let steady = self.px(720.0).min(sh - 4 * m);
         let place = |y: i32| {
@@ -632,7 +664,8 @@ impl App {
                 return Rect::new((sw - w) / 2, (sh - steady) / 2, w, steady);
             }
             let h = (y + foot).min(sh - 2 * m);
-            Rect::new((at.0 + m).min(sw - w - m).max(0), at.1.min(sh - h - m).max(m), w, h)
+            let (x, y) = card_spot(at, (w, h), (sw, sh), m, limits);
+            Rect::new(x, y, w, h)
         };
         // While the rest of a profile comes in, how it looked before and how far that is.
         let before = self.card_filled().map(|part| {
@@ -746,5 +779,27 @@ impl App {
         self.lively = false;
         self.hits.truncate(n);
         cv.clip = old;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_covers_neither_what_was_clicked_nor_the_lists() {
+        let (size, window, m) = ((330, 500), (1240, 900), 8);
+        let limits = (292, 1010);
+        let spot = |at: Rect| card_spot(at, size, window, m, limits);
+        // Someone in a voice channel on the left, someone in the list on the right.
+        assert_eq!(spot(Rect::new(60, 230, 232, 28)), (300, 230));
+        assert_eq!(spot(Rect::new(1010, 300, 230, 40)), (1010 - 8 - 330, 300));
+        // A name in the chat, and one further right that has no room on that side.
+        assert_eq!(spot(Rect::new(350, 100, 80, 20)), (438, 100));
+        assert_eq!(spot(Rect::new(800, 100, 60, 20)), (800 - 8 - 330, 100));
+        // Near the foot it moves up.
+        assert_eq!(spot(Rect::new(350, 850, 80, 20)).1, 900 - 500 - 8);
+        // Where nothing fits it is at least all in the window.
+        assert_eq!(card_spot(Rect::new(100, 20, 200, 20), size, (400, 600), m, (0, 400)), (62, 20));
     }
 }

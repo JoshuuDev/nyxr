@@ -469,14 +469,15 @@ impl App {
                 self.offer();
                 self.all();
             } else {
-                s.q.clone_from(&o.put);
+                let put = o.put.clone();
+                self.line.set(&mut s.q, put);
                 self.find(None);
             }
             return;
         }
         let keep = s.q.len() - words(&s.q).pop().map_or(0, str::len);
-        s.q.truncate(keep);
-        s.q += &o.put;
+        let to = format!("{}{}", &s.q[..keep], o.put);
+        self.line.set(&mut s.q, to);
         s.focus = true;
         self.offer();
         self.all();

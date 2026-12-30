@@ -33,8 +33,21 @@
 - Videos and other files have a download button.
 - A reaction of yours that a bot takes away at once no longer stays on show.
 
+- A strip above the channel says when a server has paused its invites, when it asks its
+  moderators for two-factor authentication, when your email address isn't confirmed or your
+  account is limited, and what those who run Fluxer announce. You can close each one.
+- Right-click what you are writing for undo, redo, cut, copy, paste and select all.
+- Ctrl+Z and Ctrl+Shift+Z work in every field, such as search, not only in the message box.
+- Hold Shift while you click to delete a message, revoke an invite and the like without a
+  question. Channels, roles, servers and people always need an answer.
+- The notice about new messages goes from side to side, so that no message shows beside it.
+  It has a button to mark them as read.
+- Scroll bars are darker until you use them.
+
 **Profiles**
 
+- The card opens beside the name you click, and covers neither the voice channels nor the
+  members.
 - The card and the page have a new design. The parts stand in boxes, the page has two
   columns where there is room, and badges, roles and things in common no longer look like
   one long text.
@@ -75,6 +88,18 @@
   want to watch, up to 10 at once.
 - Streams have a preview before you watch them, in the overview, in profiles and while the
   pointer rests on "live".
+- The box of a person has a colour from their picture, chosen so that the picture and the
+  other boxes stand out from it.
+- Click an enlarged box in the overview to go back to all of them. A double click fills the
+  window.
+- Others see a preview of your screen before they watch it. It isn't encrypted. Settings,
+  Voice can turn it off.
+- The computer doesn't go to sleep during a call. While you share your screen, have your
+  camera on or watch video, the screen stays on and doesn't lock either.
+- A folded category shows who is in its voice channels. Rest the pointer on a picture for the
+  name and the channel.
+- Settings, Notifications can play the sounds of the official app instead of nyxr's own.
+- People keep their pictures while the overview is in a window of its own.
 - The overview can show only streams, or only cameras and streams, and put recent talkers first.
 - A graph behind each picture shows how loud someone talks. It can be turned off in Settings,
   under Voice.

@@ -58,17 +58,17 @@ impl App {
         let rad = self.px(t.shape.radius as f32);
         let hot = self.hot(&r);
         if s.portrait {
-            // A little of their colour tells the boxes apart.
-            let own = c.avatars[(s.user % 6) as usize];
-            let bg = crate::tint::mix(c.bg, own, if hot { 0.24 } else { 0.16 });
-            cv.rrect(r, rad, bg | 0xff00_0000);
+            cv.rrect(r, rad, self.tone(s.user, hot));
             let size = (r.h * 2 / 5).min(r.w / 3).min(self.px(150.));
             if size > 0 {
                 let a = Rect::new(r.x + (r.w - size) / 2, r.y + (r.h - size) / 2, size, size);
                 self.graph_view(cv, r, a, s.user);
+                // Without the gap, a picture of the same colour would melt into the box.
+                let (ring, gap) = (a.inset(-self.px(3.)), c.bg | 0xff00_0000);
+                cv.rrect(ring, ring.w * self.round() / 100, if talks { c.accent } else { gap });
                 if talks {
-                    let ring = a.inset(-self.px(3.));
-                    cv.rrect(ring, ring.w * self.round() / 100, c.accent);
+                    // Some pictures can be seen through.
+                    cv.rrect(a, a.w * self.round() / 100, gap);
                 }
                 let user = if me {
                     self.d.me.clone()
@@ -76,8 +76,7 @@ impl App {
                     self.d.users.get(&s.user).cloned().unwrap_or(User { id: s.user, ..Default::default() })
                 };
                 if separate {
-                    // Avatar downloads and animations belong to the chat's damage map.
-                    self.icon(cv, a, None, user.display(), user.id, a.w * self.round() / 100);
+                    self.far_face(cv, a, &user, guild);
                 } else {
                     self.avatar(cv, a, &user, guild);
                 }

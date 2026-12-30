@@ -560,9 +560,12 @@ impl App {
 
     pub(crate) fn desk_paste(&mut self, t: &str) -> bool {
         let Some((of, key)) = self.window_ref().and_then(Admin::typing) else { return false };
-        if let Some(pad) = self.window().and_then(|a| a.desk.pad.as_mut()) {
-            pad.ed.insert_string(t, None);
+        if let Some(mut pad) = self.window().and_then(|a| a.desk.pad.take()) {
+            self.fonts.pages.put(&mut pad.ed, t);
             let words = pad.words();
+            if let Some(a) = self.window() {
+                a.desk.pad = Some(pad);
+            }
             self.write_pad(of, &key, words);
             return true;
         }

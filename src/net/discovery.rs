@@ -135,6 +135,8 @@ impl Http {
             dms_disabled: v["community"]["direct_messages_disabled"] == true,
             presigned: features["presigned_attachment_uploads"] == true,
             discovery: features["discovery_enabled"] != false,
+            emails: features["emails_enabled"] != false,
+            notice: crate::notices::Notice::read(&v["notice"]),
             voice: features["voice_enabled"] != false,
             gifs: v["services"]["gif_enabled"] != false,
             ..Self::empty()

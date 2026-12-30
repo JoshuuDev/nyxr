@@ -39,6 +39,11 @@ impl Pop {
         self.hits.iter().filter_map(|h| if let Act::LocalMute(u) = h.act { Some(u) } else { None }).collect()
     }
 
+    /// A click just enlarged a picture here. Another one fills the window.
+    pub(super) fn pressed_once(&mut self) {
+        self.last = Some((Instant::now(), self.mouse.0, self.mouse.1));
+    }
+
     fn reveal(&mut self) {
         self.dirty |= self.until.is_none();
         self.until = Some(Instant::now() + Duration::from_secs(2));
@@ -192,6 +197,9 @@ impl App {
     }
 
     pub fn pop_down(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.back = None;
+        }
         let Some(p) = self.pop_mut() else { return };
         p.reveal();
         let hit = p.hit().map(|h| (h.r, h.act.clone()));
@@ -266,11 +274,12 @@ impl App {
         let near = |(a, b): (i32, i32)| (x - a).abs().max((y - b).abs()) <= (5. * p.scale) as i32;
         let last = p.last.take();
         if !cancel && near(at) {
-            if last.is_some_and(|(t, a, b)| near((a, b)) && t.elapsed() < Duration::from_millis(400)) {
+            if last.is_some_and(|(t, a, b)| near((a, b)) && t.elapsed() < TWICE) {
                 p.full = !p.full;
                 p.dirty = true;
             } else {
                 p.last = Some((Instant::now(), x, y));
+                self.back_soon();
             }
         }
     }

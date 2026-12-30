@@ -142,6 +142,15 @@ impl<'a> Message<'a> {
 
 impl Bus {
     pub fn open() -> Result<Self> {
+        Self::connect("sd_bus_open_user")
+    }
+
+    /// The one all users share.
+    pub fn open_system() -> Result<Self> {
+        Self::connect("sd_bus_open_system")
+    }
+
+    fn connect(open: &str) -> Result<Self> {
         let lib = Library(super::library(&["libsystemd.so.0"], "libsystemd").map_err(|_| ())?);
         macro_rules! f {
             ($name:literal) => {
@@ -151,7 +160,7 @@ impl Bus {
         // SAFETY: signatures from sd-bus.h. All pointers stay on this thread
         // and the library stays loaded until the last message is released.
         unsafe {
-            let open: unsafe extern "C" fn(*mut P) -> i32 = f!("open_user");
+            let open: unsafe extern "C" fn(*mut P) -> i32 = super::find(lib.0, open).map_err(|_| ())?;
             let timeout: unsafe extern "C" fn(P, u64) -> i32 = f!("set_method_call_timeout");
             let mut bus = Self {
                 raw: null_mut(),

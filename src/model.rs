@@ -325,6 +325,8 @@ pub struct GuildProps {
     #[serde(deserialize_with = "crate::notify::level")]
     pub default_message_notifications: Option<i32>,
     pub features: Option<Vec<String>>,
+    /// 1 where moderators need two-factor authentication.
+    pub mfa_level: Option<u8>,
 }
 impl GuildProps {
     /// Servers that notify only for mentions, whatever they chose.
@@ -750,6 +752,8 @@ pub struct Ready {
     /// Taken from `user`, which other people's records don't have.
     #[serde(skip)]
     pub traits: Vec<String>,
+    #[serde(skip)]
+    pub own: crate::notices::Own,
     pub session_id: String,
     pub user: User,
     pub guilds: Vec<GuildIn>,
@@ -1159,6 +1163,8 @@ pub struct ThreadPerson {
 
 #[derive(Default)]
 pub struct Guild {
+    /// Whether moderators need two-factor authentication.
+    pub mfa: bool,
     pub member_dms_disabled: bool,
     pub features: Vec<String>,
     pub warning: u64,

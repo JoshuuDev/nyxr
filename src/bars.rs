@@ -84,7 +84,8 @@ impl App {
         };
         let lit = self.bars.held.is_some_and(|h| h.0 == pane) || self.hot(&grip);
         let c = &self.theme.colors;
-        let col = if lit { c.muted } else { c.faint };
+        // Barely there until it is wanted.
+        let col = if lit { c.faint } else { crate::tint::mix(c.bg, c.faint, 0.4) };
         let round = if self.theme.shape.radius > 0 { track.w.min(track.h) / 2 } else { 0 };
         cv.rrect(thumb, round, col);
         // A file may be half out of sight.
