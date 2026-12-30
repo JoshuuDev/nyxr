@@ -7,6 +7,7 @@ pub mod encode;
 pub mod pack;
 #[cfg(any(windows, target_os = "macos"))]
 pub use pack as encode;
+mod meter;
 mod pace;
 #[cfg(any(windows, target_os = "macos", test))]
 mod unpack;
@@ -16,6 +17,7 @@ use unpack::Decoder;
 use super::crypto::Secret;
 #[cfg(not(any(windows, target_os = "macos")))]
 use crate::os::find;
+use meter::Meter;
 use pace::Pace;
 use std::collections::VecDeque;
 use std::ffi::c_int;
@@ -488,6 +490,10 @@ pub struct Screen {
     pub asleep: AtomicBool,
     /// A whole picture is needed to go on.
     pub lost: AtomicBool,
+    /// How many pictures a second are shown, or 0 while that isn't known.
+    rate: AtomicU32,
+    /// The window hasn't drawn that number yet.
+    rated: AtomicBool,
 }
 
 impl Screen {
@@ -506,6 +512,8 @@ impl Screen {
             fresh: AtomicBool::new(false),
             asleep: AtomicBool::new(false),
             lost: AtomicBool::new(false),
+            rate: AtomicU32::new(0),
+            rated: AtomicBool::new(false),
         }
     }
     pub fn local(user: u64) -> Arc<Self> {
@@ -545,7 +553,36 @@ impl Screen {
         let mut pic = self.pic.lock().unwrap();
         *pic = Picture::default();
         self.fresh.store(false, Relaxed);
+        self.rate.store(0, Relaxed);
         self.set(state)
+    }
+    /// Says whether that is new.
+    pub fn set_rate(&self, rate: u32) -> bool {
+        let new = self.rate.swap(rate, Relaxed) != rate;
+        if new {
+            self.rated.store(true, Relaxed);
+        }
+        new
+    }
+    /// Whether the size or the rate has to be drawn again. Says so once.
+    pub fn rated(&self) -> bool {
+        self.rated.swap(false, Relaxed)
+    }
+    /// How large the pictures of a stream are and how many a second are shown, both as they
+    /// are now: "1080p 60 FPS". A screen on which nothing moves has only a size.
+    pub fn quality(&self) -> Option<String> {
+        if self.camera || self.state() != State::Playing {
+            return None;
+        }
+        let size = match self.pic.lock().unwrap().h {
+            0 => return None,
+            2160 => "4K".to_string(),
+            h => format!("{h}p"),
+        };
+        Some(match self.rate.load(Relaxed) {
+            0 => size,
+            n => format!("{size} {n} FPS"),
+        })
     }
     pub fn fresh(&self) -> bool {
         self.fresh.load(Relaxed)
@@ -618,6 +655,7 @@ impl Reel {
                 last: None,
                 load: 0,
                 told: None,
+                meter: Meter::default(),
                 next: Picture::default(),
                 hard: 0,
                 work: Duration::ZERO,
@@ -625,6 +663,9 @@ impl Reel {
             };
             p.run(&rx, &left, &done);
             p.able.load.fetch_sub(p.load, Relaxed);
+            if p.screen.set_rate(0) {
+                (p.tell)();
+            }
             // What it took goes back to the system.
             drop(p);
             crate::give_back_memory();
@@ -693,6 +734,7 @@ struct Player<T, N> {
     load: u32,
     /// When the window was told of a picture that it hasn't drawn.
     told: Option<Instant>,
+    meter: Meter,
     /// Room for the next one, so that the window never waits while it is copied.
     next: Picture,
     /// How often in a row this computer was almost too slow.
@@ -710,11 +752,12 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             if stop.load(Relaxed) {
                 return;
             }
+            let still = self.meter.left(Instant::now());
             let wait = match self.queue.front() {
                 Some((_, due)) => (*due - self.work.min(AHEAD)).saturating_duration_since(Instant::now()),
                 // A screen on which nothing moves sends nothing, and requests get lost.
-                None if self.need => self.patience(),
-                None => Duration::MAX,
+                None if self.need => self.patience().min(still),
+                None => still,
             };
             match rx.recv_timeout(wait) {
                 Ok(p) => {
@@ -728,7 +771,12 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let Some((p, due)) = self.queue.pop_front() else {
-                self.ask();
+                if self.meter.stops(Instant::now()) && self.screen.set_rate(0) {
+                    (self.tell)();
+                }
+                if self.need {
+                    self.ask();
+                }
                 continue;
             };
             waiting.fetch_sub(p.cost(), Relaxed);
@@ -897,9 +945,12 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
         };
         (self.bad, self.unfit) = (0, 0);
         self.tally.shown += 1;
+        let new = self.meter.seen(Instant::now()).is_some_and(|n| self.screen.set_rate(n));
         // One word about it is enough until it has been drawn.
         if given {
             self.told = Some(Instant::now());
+        }
+        if given || new {
             (self.tell)();
         } else if self.told.is_some_and(|t| t.elapsed() > UNSEEN) && !self.screen.asleep.swap(true, Relaxed) {
             (self.nudge)();
@@ -1135,6 +1186,29 @@ mod tests {
     }
 
     #[test]
+    fn the_rate_is_known_while_pictures_come_and_gone_when_they_stop() {
+        if av().is_none() {
+            return;
+        }
+        let vp8 = frames().into_iter().find(|f| f.0 == Codec::Vp8).unwrap().2;
+        let screen = Arc::new(Screen::new("a", 77));
+        let mut reel = Reel::start(screen.clone(), None, Arc::default(), || {}, || {});
+        let began = Instant::now();
+        while screen.rate.load(Relaxed) == 0 {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            reel.push(Piece { time: began.elapsed().as_micros() as i64, ..piece(Codec::Vp8, &vp8, true, false) });
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(screen.quality().is_some_and(|q| q.ends_with(" FPS")));
+        let stopped = Instant::now();
+        while screen.rate.load(Relaxed) != 0 {
+            assert!(stopped.elapsed() < Duration::from_secs(5), "a still screen has no rate");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(screen.rated() && screen.quality().is_some_and(|q| q.ends_with('p')));
+    }
+
+    #[test]
     fn a_later_hole_is_remembered_when_something_before_it_fails() {
         if av().is_none() {
             return;
@@ -1155,6 +1229,7 @@ mod tests {
             last: None,
             load: 0,
             told: None,
+            meter: Meter::default(),
             next: Picture::default(),
             hard: 0,
             work: Duration::ZERO,

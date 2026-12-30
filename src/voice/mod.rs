@@ -1544,6 +1544,9 @@ mod tests {
                 }
                 Err(_) => continue,
             }
+            for (n, screen) in screens.iter().enumerate().filter(|(_, s)| s.rated()) {
+                println!("said after {:.1} s: {n} {:?}", began.elapsed().as_secs_f32(), screen.quality());
+            }
             for (n, screen) in screens.iter().enumerate().filter(|(_, s)| s.fresh()) {
                 let p = screen.pic.lock().unwrap();
                 let bit = |i: usize| p.planes[0].get(16 * p.w + i * 32 + 16).is_some_and(|v| *v > 128);

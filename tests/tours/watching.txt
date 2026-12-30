@@ -20,7 +20,7 @@ press Watch(
 watching opened
 shot waiting.png
 check waiting
-screen 1920 1080
+screen 1920 1080 60
 shot picture.png
 check picture
 # Another size in the middle.

@@ -476,6 +476,29 @@ mod tests {
     }
 
     #[test]
+    fn the_quality_follows_the_stream_and_only_its_bar_is_drawn_for_it() {
+        let mut a = watching();
+        let s = a.watch.as_ref().unwrap().screen.clone();
+        assert_eq!(s.quality().as_deref(), Some("180p"));
+        let w = a.watch.as_mut().unwrap();
+        (w.of, w.all, w.area) = ((320, 180), Rect::new(10, 20, 320, 210), Rect::new(10, 50, 0, 0));
+        assert!(s.set_rate(60) && !s.set_rate(60));
+        assert_eq!(s.quality().as_deref(), Some("180p 60 FPS"));
+        a.dirty = Rect::default();
+        a.watch_news();
+        assert_eq!(a.dirty, Rect::new(10, 20, 320, 30));
+        a.dirty = Rect::default();
+        a.watch_news();
+        assert!(a.dirty.empty(), "the same number again is nothing new");
+        s.show(Picture::sample(3840, 2160));
+        assert_eq!(s.quality().as_deref(), Some("4K 60 FPS"));
+        s.hide();
+        assert_eq!(s.quality(), None);
+        s.show(Picture::sample(320, 180));
+        assert_eq!(s.quality().as_deref(), Some("180p"), "the old number says nothing about what comes next");
+    }
+
+    #[test]
     fn video_keys_do_not_type_in_chat_or_open_its_search() {
         use winit::keyboard::{Key, ModifiersState as Mods, NamedKey};
         let mut a = watching();

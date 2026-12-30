@@ -517,6 +517,7 @@ pub fn run(path: &str) {
                         p.planes[2].fill(92 + (i * 43 % 80) as u8);
                     }
                     tile.show(p);
+                    tile.set_rate(60);
                 }
                 a.watch_news();
                 a.all();
@@ -529,7 +530,10 @@ pub fn run(path: &str) {
                     "waiting" => drop(screen.set(State::Waiting)),
                     "foreign" => drop(screen.set(State::Foreign)),
                     "broken" => drop(screen.set(State::Broken)),
-                    _ => screen.show(crate::voice::Picture::sample(n[0] as usize, n[1] as usize)),
+                    _ => {
+                        screen.show(crate::voice::Picture::sample(n[0] as usize, n[1] as usize));
+                        screen.set_rate(n.get(2).map_or(0, |n| *n as u32));
+                    }
                 }
                 a.watch_news();
             }

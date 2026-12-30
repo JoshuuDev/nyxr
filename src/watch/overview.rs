@@ -341,6 +341,11 @@ impl App {
             let silent = self.volume(u) == 0;
             (if silent { Sign::UnmuteStream } else { Sign::MuteStream }, Act::LocalMute(u), silent)
         });
+        let name = match s.quality().map(|q| format!("{name}  {q}")) {
+            // Only where there is room for both.
+            Some(both) if self.tw(&both, Face::Small) + self.px(60.) < r.w => both,
+            _ => name,
+        };
         self.tile_label(cv, r, &name, volume, hot);
         if s.camera {
             return;

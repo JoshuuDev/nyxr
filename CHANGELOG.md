@@ -87,6 +87,9 @@
   them goes back to those by itself, until the next call.
 - Several streams side by side are drawn up to three times as fast.
 - The colours of streams in BT.709 are right.
+- The size of a stream and how many pictures a second are shown stand next to its volume, such
+  as "1080p 60 FPS". Both follow the stream as it gets better or worse. While nothing moves
+  on the screen there is only the size.
 - Someone who lost their connection and came back to a voice channel no longer stays listed
   there after they leave.
 

@@ -524,11 +524,14 @@ impl App {
         if w.grid {
             // A new frame should cost only its own tile.
             for (s, r) in w.shown().to_vec().iter().zip(&w.cells) {
-                if !s.portrait && (s.fresh() || s.state() != State::Playing) {
+                if !s.portrait && (s.rated() || s.fresh() || s.state() != State::Playing) {
                     self.dirty = self.dirty.union(r);
                 }
             }
             return;
+        }
+        if w.screen.rated() {
+            self.dirty = self.dirty.union(&Rect { h: (BAR * self.scale).ceil() as i32, ..w.all });
         }
         let p = w.screen.pic.lock().unwrap();
         if w.screen.state() == State::Playing && w.of == (p.w, p.h) {
@@ -759,6 +762,14 @@ impl App {
                     self.sign(cv, sign, r, Face::Small, col);
                 }
                 self.on(r, Act::LocalMute(u));
+            }
+        }
+        if let Some(s) = w.screen.quality().filter(|_| !w.grid) {
+            // Whose screen it is comes first.
+            let sw = self.tw(&s, Face::Small) + self.px(16.);
+            if right - left >= sw + self.px(88.) {
+                right -= sw;
+                self.centre(cv, &s, Rect::new(right, all.y, sw, bar), Face::Small, c.muted);
             }
         }
         if w.zoom > 1.0 && right - left >= self.px(62.) {
