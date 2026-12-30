@@ -6,7 +6,7 @@
 use super::Shared;
 use crate::net::{spawn, Http};
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -57,7 +57,13 @@ struct Line {
     wake: Condvar,
 }
 
+/// A file that needn't be loaded.
+pub trait Input: Read + Seek + Send {}
+impl<T: Read + Seek + Send + ?Sized> Input for T {}
+
 pub struct Source {
+    /// Read instead of the lines, with its length.
+    file: Option<(Box<dyn Input>, usize)>,
     /// One, and a second one once the player goes back and forth.
     lines: Vec<Arc<Line>>,
     /// The line used last.
@@ -224,17 +230,17 @@ impl Source {
         if !spawn("film-load", move || l.run()) {
             return Err(());
         }
-        Ok(Self { lines: vec![line], now: 0, pos: 0, from: Some((http, url)), shared })
+        Ok(Self { file: None, lines: vec![line], now: 0, pos: 0, from: Some((http, url)), shared })
     }
-    /// A file that is in memory as a whole.
-    pub fn whole(bytes: Vec<u8>) -> Self {
-        let kept = Kept { len: Some(bytes.len()), bytes: bytes.into(), ..Kept::default() };
-        let line = Line { kept: Mutex::new(kept), wake: Condvar::new() };
-        Self { lines: vec![Arc::new(line)], now: 0, pos: 0, from: None, shared: Arc::default() }
+    /// A file that is here as a whole, on the disk or in memory.
+    pub fn whole(mut file: Box<dyn Input>) -> Result<Self, ()> {
+        let len = file.seek(SeekFrom::End(0)).map_err(|_| ())? as usize;
+        file.rewind().map_err(|_| ())?;
+        Ok(Self { file: Some((file, len)), lines: vec![], now: 0, pos: 0, from: None, shared: Arc::default() })
     }
     #[cfg(test)]
     pub fn test(bytes: &[u8]) -> Self {
-        Self::whole(bytes.to_vec())
+        Self::whole(Box::new(std::io::Cursor::new(bytes.to_vec()))).unwrap()
     }
     pub fn exact(&mut self, mut b: &mut [u8]) -> Result<(), ()> {
         while !b.is_empty() {
@@ -291,6 +297,11 @@ impl Source {
         self.lines.len() - 1
     }
     pub fn read(&mut self, b: &mut [u8]) -> Result<usize, ()> {
+        if let Some((file, _)) = &mut self.file {
+            let n = file.read(b).map_err(|_| ())?;
+            self.pos += n;
+            return Ok(n);
+        }
         loop {
             if self.shared.state.lock().unwrap().stop {
                 return Err(());
@@ -320,19 +331,27 @@ impl Source {
         }
     }
     pub fn seek(&mut self, n: i64, how: i32) -> Result<i64, ()> {
-        let k = self.lines[0].kept.lock().unwrap();
+        let (len, end) = match &self.file {
+            Some((_, len)) => (Some(*len), *len),
+            None => {
+                let k = self.lines[0].kept.lock().unwrap();
+                (k.len, k.end())
+            }
+        };
         let base = match how {
             0 => 0,
             1 => self.pos as i64,
-            2 => k.len.ok_or(())? as i64,
-            65536 => return Ok(k.len.ok_or(())? as i64),
+            2 => len.ok_or(())? as i64,
+            65536 => return Ok(len.ok_or(())? as i64),
             _ => return Err(()),
         };
         let pos = base.checked_add(n).ok_or(())?;
-        if !(0..=k.end() as i64).contains(&pos) {
+        if !(0..=end as i64).contains(&pos) {
             return Err(());
         }
-        drop(k);
+        if let Some((file, _)) = &mut self.file {
+            file.seek(SeekFrom::Start(pos as u64)).map_err(|_| ())?;
+        }
         self.pos = pos as usize;
         Ok(pos)
     }
@@ -513,8 +532,9 @@ mod tests {
 
     #[test]
     fn closing_a_movie_ends_a_wait() {
-        let mut s = Source::test(b"abc");
-        s.lines[0].kept.lock().unwrap().len = Some(9);
+        let line = Line { kept: Mutex::new(Kept { len: Some(9), ..Kept::default() }), wake: Condvar::new() };
+        let lines = vec![Arc::new(line)];
+        let mut s = Source { file: None, lines, now: 0, pos: 0, from: None, shared: Arc::default() };
         s.seek(5, 0).unwrap();
         s.shared.state.lock().unwrap().stop = true;
         assert!(s.read(&mut [0; 2]).is_err());

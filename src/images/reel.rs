@@ -10,8 +10,8 @@ use image::Frames;
 use std::io::Read;
 use std::time::Duration;
 
-/// The largest film that plays like a GIF. It is in memory while it moves.
-pub(super) const FILE: u64 = 8 << 20;
+/// The largest film that plays like a GIF.
+pub(super) const FILE: u64 = 24 << 20;
 /// Full HD, with the lines that decoders add.
 const PIXELS: usize = 1920 * 1088;
 /// Frames closer together than this many milliseconds are left out.
@@ -43,9 +43,7 @@ impl Reel {
         if !is_film(&start) {
             return frames(file).map(Self::Frames);
         }
-        let mut bytes = Vec::new();
-        file.open().read_to_end(&mut bytes).ok()?;
-        let movie = Movie::open(film::Source::whole(bytes)).ok()?;
+        let movie = Movie::open(film::Source::whole(Box::new(file.open())).ok()?).ok()?;
         let mut film = Film { movie, size, room: Picture::default(), held: None, wait: Duration::from_millis(100) };
         film.held = film.read(i64::MIN);
         film.held.is_some().then(|| Self::Film(Box::new(film)))

@@ -288,9 +288,10 @@ fn film(bytes: Vec<u8>, r: &ImgReq, path: &Path) -> Option<Decoded> {
     let file = Source::new(bytes, path);
     let mut reel = Reel::open(&file, (r.w, r.h))?;
     let Reel::Film(film) = &reel else { return None };
-    // The file and a picture as it comes out of the decoder stay. A step adds two scaled
-    // ones. What the system's decoder holds comes on top.
-    let canvas = len + film.area() as usize * 3 / 2;
+    // A picture as it comes out of the decoder stays, and the file if it isn't on the disk.
+    // A step adds two scaled ones. What the system's decoder holds comes on top.
+    let held = if matches!(file, Source::Memory(_)) { len } else { 0 };
+    let canvas = held + film.area() as usize * 3 / 2;
     let step = small as usize * 2;
     let (first, wait) = reel.next((r.w, r.h))?;
     if canvas > RUNNING || reel.next((r.w, r.h)).is_none() {
@@ -823,6 +824,28 @@ mod tests {
             assert!(open(file, &req(80, 45, false)).is_none());
             assert!(open(&file[..128], &r).is_none());
         }
+    }
+
+    #[test]
+    fn a_large_film_plays_from_the_disk() {
+        let mut file = include_bytes!("../tests/film.mp4").to_vec();
+        let r = req(80, 45, true);
+        // Only where the system can read this kind.
+        if open(&file, &r).is_none() {
+            return;
+        }
+        let rest = 12 << 20;
+        file.extend((rest as u32).to_be_bytes());
+        file.extend(b"free");
+        file.resize(file.len() + rest - 8, 0);
+        assert!(matches!(open(&file, &r), Some(Decoded::Still(_))), "too much to keep in memory");
+        let path = std::env::temp_dir().join(format!("nyxr-film-{}", std::process::id()));
+        std::fs::write(&path, &file).unwrap();
+        let d = decode(file, &r, &path);
+        let Some(Decoded::Anim(m)) = d else { panic!("it moves") };
+        assert!(m.canvas < 1 << 20);
+        drop(m);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
