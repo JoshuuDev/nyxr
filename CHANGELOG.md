@@ -7,6 +7,11 @@
 - GIFs that are large WebM or MP4 files, up to 24 MB, play in the chat instead of standing
   still like a video.
 - Older messages show their date beside the time, in every layout.
+- Watching streams uses much less processor time — both in a single view and in a grid —
+  and the pop-out window redraws only the stream that moved.
+- Moving GIFs and busy servers use less processor time: large GIFs scale down in one pass,
+  and messages arriving in other channels no longer repaint the whole window.
+- Scrolling, hovering and typing in long chats take less processor time.
 
 ## 0.9.0
 
