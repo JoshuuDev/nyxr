@@ -8,7 +8,8 @@ use crate::rtp_::{Nack, NackEntry, ReportList, SeqNo};
 const MAX_MISORDER: u64 = 1000;
 
 /// The max number of NACKs we perform for a single packet
-const MAX_NACKS: u8 = 5;
+// nyxr: 5 in str0m 0.26.0, at twice the distance. See NYXR.md.
+const MAX_NACKS: u8 = 12;
 
 pub(super) const DEFAULT_RTT: Duration = Duration::from_millis(100);
 const NACK_RETRY_MARGIN: Duration = Duration::from_millis(5);

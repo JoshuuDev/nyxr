@@ -47,6 +47,9 @@ use crate::{RtcConfig, RtcError};
 /// Keep this high enough to avoid additional problems in very bad network conditions.
 const NACK_MIN_INTERVAL: Duration = Duration::from_millis(33);
 
+/// nyxr: the same while something is missing.
+const NACK_PENDING_INTERVAL: Duration = Duration::from_millis(5);
+
 /// Delay between reports of TWCC. This is deliberately very low.
 const TWCC_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -1358,6 +1361,11 @@ impl Session {
         self.streams.paused_at()
     }
 
+    /// nyxr: the round trip that ICE measured.
+    pub(crate) fn set_path_rtt(&mut self, rtt: Option<Duration>) {
+        self.streams.streams_rx().for_each(|s| s.path_rtt = rtt);
+    }
+
     fn nack_at(&self) -> Option<Instant> {
         // Paused streams stop counting as NACK-enabled once their pending retries finish,
         // so an idle session doesn't wake every NACK_MIN_INTERVAL for as long as it lives.
@@ -1365,7 +1373,8 @@ impl Session {
             return None;
         }
 
-        Some(self.last_nack + NACK_MIN_INTERVAL)
+        let pending = self.streams.any_nack_pending();
+        Some(self.last_nack + if pending { NACK_PENDING_INTERVAL } else { NACK_MIN_INTERVAL })
     }
 
     fn twcc_at(&self) -> Option<Instant> {

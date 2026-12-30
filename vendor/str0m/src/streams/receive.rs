@@ -58,6 +58,9 @@ pub struct StreamRx {
     /// Defaults to false.
     suppress_nack: bool,
 
+    /// nyxr: what the path measured, for servers that don't answer the questions of a stream.
+    pub(crate) path_rtt: Option<Duration>,
+
     /// Timestamp when we got some indication of remote using this stream.
     last_used: Instant,
 
@@ -169,6 +172,7 @@ impl StreamRx {
             midrid,
             cname: None,
             suppress_nack,
+            path_rtt: None,
             last_used: already_happened(),
             last_clock_rate: None,
             sender_info: None,
@@ -798,6 +802,15 @@ impl StreamRx {
         }
     }
 
+    fn rtt(&self) -> Option<Duration> {
+        self.stats.rtt.or(self.path_rtt)
+    }
+
+    /// nyxr: whether something is missing that is still asked for.
+    pub(crate) fn nack_pending(&self) -> bool {
+        !self.suppress_nack && self.register.as_ref().is_some_and(|r| r.has_pending_nacks())
+    }
+
     pub(crate) fn recovery_deadline(
         &self,
         range: std::ops::Range<SeqNo>,
@@ -805,10 +818,10 @@ impl StreamRx {
     ) -> Option<Instant> {
         if !self.suppress_nack {
             if let Some(register) = &self.register {
-                return register.recovery_deadline(range, received, self.stats.rtt);
+                return register.recovery_deadline(range, received, self.rtt());
             }
         }
-        let rtt = self.stats.rtt.unwrap_or(super::register_nack::DEFAULT_RTT);
+        let rtt = self.rtt().unwrap_or(super::register_nack::DEFAULT_RTT);
         received.checked_add(rtt.saturating_mul(3))
     }
 
@@ -843,10 +856,12 @@ impl StreamRx {
             return None;
         }
 
+        // nyxr: twice in each round trip, as LiveKit ignores the first ones. See NYXR.md.
+        let rtt = self.rtt().map(|rtt| rtt / 2);
         let nacks = self
             .register
             .as_mut()
-            .and_then(|r| r.nack_report(now, self.stats.rtt))?;
+            .and_then(|r| r.nack_report(now, rtt))?;
 
         for mut nack in nacks {
             nack.sender_ssrc = sender_ssrc;

@@ -765,6 +765,11 @@ impl Streams {
         self.streams_rx.values().any(|s| s.nack_enabled())
     }
 
+    /// nyxr: whether anything is missing that is still asked for.
+    pub(crate) fn any_nack_pending(&self) -> bool {
+        self.streams_rx.values().any(|s| s.nack_pending())
+    }
+
     fn rx_lookup_at(&self) -> Instant {
         self.last_rx_lookup_cleanup + RX_LOOKUP_CLEANUP_INTERVAL
     }
