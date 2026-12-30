@@ -110,7 +110,7 @@ pub struct Form {
     eds: [Editor<'static>; 4],
     /// Where the text of each field is on screen.
     at: [Rect; 4],
-    on: usize,
+    pub(crate) on: usize,
     reveal: bool,
     /// What was sent and isn't answered yet.
     sent: Option<[String; 4]>,
@@ -161,9 +161,9 @@ impl Form {
         (1..=4).map(|i| (self.on + i * by) % 4).find(|i| self.may[*i]).unwrap_or(self.on)
     }
 
-    pub fn insert(&mut self, s: &str) {
+    pub fn insert(&mut self, pages: &mut crate::undo::Pages, s: &str) {
         let s = if self.on == BIO { s.to_string() } else { s.replace('\n', " ") };
-        self.eds[self.on].insert_string(&s, None);
+        pages.put(&mut self.eds[self.on], &s);
         self.reveal = true;
     }
 }
@@ -727,7 +727,11 @@ impl App {
                     ),
                     (
                         look("Preview of your own screen", Choice::Mine),
-                        "Others see a small picture before they watch. It isn't encrypted, not even in encrypted calls.",
+                        if self.d.prefs.no_previews {
+                            "Off, because your account has stream previews turned off in the official app."
+                        } else {
+                            "Others see a small picture before they watch. It isn't encrypted, not even in encrypted calls."
+                        },
                     ),
                 ] {
                     v.push(hint(switch(&name, on, act), about));

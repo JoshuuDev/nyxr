@@ -44,8 +44,8 @@ pub struct Make {
     url: String,
     private: bool,
     /// Whether it is about who gets in now.
-    choosing: bool,
-    on_url: bool,
+    pub(crate) choosing: bool,
+    pub(crate) on_url: bool,
     /// Who gets in, roles and people alike.
     who: Vec<Id>,
     /// People who were found, and those who were chosen.

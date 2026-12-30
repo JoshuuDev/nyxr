@@ -2,7 +2,7 @@
 //! compose/history.rs, because it also has to remember mentions. Only one other field
 //! takes keys at a time, so these share one. Nothing is written to disk.
 
-use crate::app::{KeyIn, K};
+use crate::app::{App, KeyIn, Popup, Screen, K};
 use cosmic_text::{Action, Cursor, Edit, Editor, FontSystem, Motion, Selection};
 use std::time::{Duration, Instant};
 
@@ -92,6 +92,47 @@ pub struct Pages {
     past: Past<Place>,
     /// What the field said last. Anything else means that it is another one.
     was: String,
+    /// Which field it is. Two that are empty say the same.
+    of: String,
+}
+
+impl App {
+    /// A name for the field that keys go to. A menu is about the one below it.
+    fn field_name(&self) -> String {
+        let top = match &self.popup {
+            Some(Popup::Menu { .. }) => self.under.as_deref(),
+            p => p.as_ref(),
+        };
+        let Some(p) = top else {
+            let forum = self.forum.as_ref().map(|f| (f.id, f.writing, f.in_title));
+            let search = self.search.as_ref().is_some_and(|s| s.focus);
+            return format!("{} {search} {forum:?}", self.screen == Screen::Main);
+        };
+        let part = match p {
+            Popup::Profile(s) => s.user.to_string(),
+            Popup::Note(f) => f.user.to_string(),
+            Popup::Bug(f) => f.on.to_string(),
+            Popup::Forward(f) => f.writing.to_string(),
+            Popup::Settings { .. } => format!("{:?}", self.edits.as_ref().map(|f| f.on)),
+            Popup::Admin(a) => format!("{} {:?}", a.guild, a.typing()),
+            Popup::Make(m) => format!("{} {}", m.choosing, m.on_url),
+            Popup::Places(p) => (p.tab as u8).to_string(),
+            Popup::Polls(crate::polls::Panel::Form(c)) => {
+                format!("{c} {:?}", self.polls.drafts.get(c).map(|d| (d.on, d.picking.is_some())))
+            }
+            _ => String::new(),
+        };
+        format!("{:?} {part}", std::mem::discriminant(p))
+    }
+
+    /// Before anything is written: another field starts without a past.
+    pub(crate) fn same_field(&mut self) {
+        let now = self.field_name();
+        if now != self.fonts.pages.of {
+            self.fonts.pages = Pages { of: now, ..Default::default() };
+            self.line.forget();
+        }
+    }
 }
 
 fn words(ed: &Editor<'static>) -> String {

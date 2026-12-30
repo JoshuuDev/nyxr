@@ -42,6 +42,7 @@ impl App {
 
     /// Opens it. The selection stays; without one the cursor goes where the click was.
     pub(crate) fn open_text_menu(&mut self) {
+        self.same_field();
         let line = self.on_line();
         let (undo, redo, chosen, any) = if line {
             if !self.line.picked() {

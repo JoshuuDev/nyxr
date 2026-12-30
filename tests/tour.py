@@ -207,7 +207,7 @@ EXPECT = {
                  r'DELETE /channels/\d+/messages/\d+', r'log cues of fluxer: \[Unmute\]'],
     "boxes": [r'log boxes enlarged: one$', r'log boxes at once: one$', r'log boxes back: all$', r'log boxes twice: one, whole window',
               r'log boxes stay: one, whole window', r'log boxes small: one$', r'log boxes all: all$', r'log boxes twice from all: one, whole window'],
-    "overview": [r'POST /streams/\d+:\d+:\w+/preview "a picture"', r'DELETE /streams/\d+:\d+:\w+/preview', r'GET /streams/\d+:\d+:c1003/preview', r'log tiles offered: 9', r'log feeds offered: \[\]', r'log tiles one: 9', r'log feeds one: \[0\]',
+    "overview": [r'POST /streams/\d+:\d+:\w+/preview "a picture"', r'DELETE /streams/\d+:\d+:\w+/preview "removed"', r'GET /streams/\d+:\d+:c1003/preview', r'log tiles offered: 9', r'log feeds offered: \[\]', r'log tiles one: 9', r'log feeds one: \[0\]',
                  r'log tiles given back: 9', r'log feeds given back: \[0\]', r'log tiles streams: 4', r'log toast most: You can watch 10 streams at once',
                  r'log tiles ten: 16', r'log feeds ten: \[(0, ){9}0\]', r'log pop pop-overview.png: full false, controls true', r'log watching stopped: nothing'],
     "call-grid": [r'log feeds voices: \[\]', r'log tiles mixed: 6', r'log feeds mixed: \[0, 0, 0, 0\]'],

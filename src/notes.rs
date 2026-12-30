@@ -106,9 +106,17 @@ impl App {
 }
 
 pub struct Form {
-    user: Id,
+    pub(crate) user: Id,
     ed: Editor<'static>,
     at: (i32, i32),
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn note_words(&self) -> String {
+        let Some(Popup::Note(f)) = &self.popup else { return "no note".into() };
+        f.ed.with_buffer(|b| b.lines.iter().map(|l| l.text()).collect::<Vec<_>>().join("\n"))
+    }
 }
 
 impl Form {

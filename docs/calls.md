@@ -34,9 +34,11 @@ fills the window, or ends that.
 
 While you share your screen, nyxr sends Fluxer a small picture of it every four minutes, so
 that others have a preview too. Like that of the official app it isn't encrypted, not even
-in encrypted calls. It is removed when you stop sharing. **Preview of your own screen** in
-Settings, under Voice, turns it off. Some previews of others are encrypted, and only the
-official app can open those.
+in encrypted calls. It is removed when you stop sharing, leave the call or quit nyxr. If
+that fails, for example without a connection, Fluxer keeps it for up to a day. **Preview of
+your own screen** in Settings, under Voice, turns it off. It is also off if you turned stream
+previews off in the official app. Some previews of others are encrypted, and only the official
+app can open those.
 
 ## Watching
 

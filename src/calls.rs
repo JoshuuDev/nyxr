@@ -208,6 +208,9 @@ pub struct Voices {
     pub shots: std::collections::HashMap<String, crate::watch::Shot>,
     /// The picture of our own stream that Fluxer has.
     pub sent: Option<crate::watch::Sent>,
+    /// One that is being removed, and how many there were.
+    pub going: Option<crate::watch::Going>,
+    pub goings: u64,
     pub graph: crate::watch::Graph,
     pub tones: crate::watch::Tones,
     /// A call that rings here, until when, and its sound.
@@ -514,6 +517,7 @@ impl App {
         if let Some(c) = self.voice.call.as_mut().filter(|c| c.share.is_some()) {
             let sent = c.sending;
             c.stop_share();
+            self.upload_end();
             if sent {
                 self.tell_voice();
             }
@@ -535,6 +539,7 @@ impl App {
             return self.say("You can't join this voice channel.");
         }
         self.voice.ring = None;
+        self.upload_end();
         let until = Some(Instant::now() + ANSWER);
         match &mut self.voice.call {
             // Within a server, and with an answer to the last request, one can walk over.
@@ -628,8 +633,10 @@ impl App {
 
     /// Leaves without a sound. Says whether we really were in the call.
     fn quit(&mut self) -> bool {
+        self.upload_end();
         let Some(c) = self.voice.call.take() else { return false };
         self.watch = None;
+        self.voice.tones = Default::default();
         self.stop_invites(&c);
         let conn = (!c.conn.is_empty()).then_some(&c.conn);
         let guild = (c.guild != 0).then(|| c.guild.to_string());
@@ -1678,8 +1685,17 @@ mod tests {
     }
 
     pub(super) fn sharing() -> (App, std::sync::mpsc::Receiver<Value>) {
-        let (net, _, sent) = crate::net::fake("http://127.0.0.1:1".into());
+        let (a, _, sent) = sharing_at("http://127.0.0.1:1".into());
+        (a, sent)
+    }
+
+    type Sharing = (App, std::sync::mpsc::Receiver<Ev>, std::sync::mpsc::Receiver<Value>);
+    fn sharing_at(api: String) -> Sharing {
+        let (net, ev, sent) = crate::net::fake(api);
+        net.http.set_token("mine");
         let mut a = App::new(net, crate::app::Config::load(), 1.);
+        // Tests have no settings folder, which isn't what these are about.
+        a.cfg.settings_unreadable = false;
         a.headless = true;
         a.offline = None;
         for id in [1, 2] {
@@ -1698,7 +1714,132 @@ mod tests {
         let c = a.voice.call.as_ref().unwrap();
         assert!(c.video && c.sending);
         sent.try_iter().for_each(drop);
-        (a, sent)
+        (a, ev, sent)
+    }
+
+    /// Notes what is asked of it, with whose session. The removal of a picture takes a while.
+    fn api() -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (mut all, mut buf) = (Vec::new(), [0u8; 65536]);
+                let text = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    all.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&all).to_lowercase();
+                    let long = text.split("content-length: ").nth(1).and_then(|t| t.split("\r\n").next()?.parse().ok());
+                    let there = text.split_once("\r\n\r\n").map(|t| t.1.len());
+                    if n == 0 || there.is_some_and(|n| n >= long.unwrap_or(0)) {
+                        break text;
+                    }
+                };
+                let who = text.split("authorization: ").nth(1).and_then(|t| t.lines().next()).unwrap_or("nobody");
+                if text.starts_with("delete") {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                let _ = tx.send(format!("{} {who}", text.split(' ').take(2).collect::<Vec<_>>().join(" ")));
+                let _ = write!(s, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+            }
+        });
+        (at, rx)
+    }
+
+    /// Lets the time pass as the window does: `tick` only comes when it is due.
+    fn pass(a: &mut App, ev: &std::sync::mpsc::Receiver<Ev>, mut over: impl FnMut(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(8);
+        a.settled();
+        while !over(a) {
+            assert!(Instant::now() < end, "it never came");
+            if let Ok(e) = ev.recv_timeout(Duration::from_millis(10)) {
+                a.on_ev(e);
+            }
+            if a.next_wake().is_some_and(|t| t <= Instant::now()) {
+                a.tick();
+            }
+            a.settled();
+        }
+    }
+
+    const PICTURE: &str = "/v1/streams/3%3a1%3ahere/preview mine";
+
+    #[test]
+    fn the_picture_of_our_screen_goes_before_we_do() {
+        type End = fn(&mut App);
+        let ends: [(&str, End); 4] = [
+            ("leaving", |a| a.leave()),
+            ("another channel", |a| a.join(2)),
+            ("no longer sharing", |a| a.stop_sharing()),
+            ("the setting", |a| a.cfg.overview.mine = false),
+        ];
+        for (what, end) in ends {
+            let (at, asked) = api();
+            let (mut a, ev, sent) = sharing_at(at);
+            let mut got = vec![];
+            pass(&mut a, &ev, |_| {
+                got.extend(asked.try_iter());
+                !got.is_empty()
+            });
+            assert_eq!(got, [format!("post {PICTURE}")], "{what}");
+            sent.try_iter().for_each(drop);
+            end(&mut a);
+            a.settled();
+            // Fluxer would refuse the removal once it knows that we left.
+            assert!(sent.try_iter().next().is_none(), "{what}: said too early");
+            pass(&mut a, &ev, |a| a.voice.going.is_none());
+            assert_eq!(asked.try_iter().collect::<Vec<_>>(), [format!("delete {PICTURE}")], "{what}");
+            let said: Vec<Value> = sent.try_iter().filter(|v| v["op"] == 4).collect();
+            match what {
+                "leaving" => assert_eq!((said.len(), &said[0]["d"]["channel_id"]), (1, &Value::Null)),
+                "another channel" => assert_eq!((said.len(), &said[0]["d"]["channel_id"]), (1, &json!("2"))),
+                "no longer sharing" => assert_eq!((said.len(), &said[0]["d"]["self_stream"]), (1, &json!(false))),
+                _ => assert!(said.is_empty()),
+            }
+        }
+    }
+
+    #[test]
+    fn signing_out_and_quitting_wait_for_the_picture_to_go() {
+        let ends: [fn(&mut App); 2] = [|a| a.act(Act::Logout), |a| a.upload_finish()];
+        for end in ends {
+            let (at, asked) = api();
+            let (mut a, ev, _sent) = sharing_at(at);
+            pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+            end(&mut a);
+            // Already done, and not only on its way.
+            assert_eq!(asked.try_recv(), Ok(format!("delete {PICTURE}")));
+        }
+    }
+
+    #[test]
+    fn no_picture_is_sent_when_the_account_or_the_settings_say_no() {
+        let no: [fn(&mut App); 3] =
+            [|a| a.d.prefs.no_previews = true, |a| a.cfg.overview.mine = false, |a| a.cfg.settings_unreadable = true];
+        for no in no {
+            let (mut a, _) = sharing();
+            no(&mut a);
+            a.settled();
+            assert!(a.voice.sent.is_none());
+        }
+        let (mut a, _) = sharing();
+        a.settled();
+        assert!(a.voice.sent.is_some() && a.upload_wake().is_some());
+    }
+
+    #[test]
+    fn the_computer_stays_awake_from_the_first_moment_of_a_call_to_its_last() {
+        let (mut a, _) = sharing();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::Screen);
+        a.stop_sharing();
+        a.stop_camera();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::System);
+        a.leave();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::Off);
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub use graph::Graph;
 pub use overview::{Choice, Overview};
 pub use shots::{Glimpse, Shot};
 pub use tones::Tones;
-pub use upload::Sent;
+pub use upload::{Going, Sent};
 
 /// How high the bar over the picture is.
 const BAR: f32 = 30.0;
@@ -323,6 +323,7 @@ impl App {
         if self.watch.take().is_none() {
             return;
         }
+        self.voice.tones = Default::default();
         if let Some(s) = self.sound() {
             s.watch(vec![]);
         }

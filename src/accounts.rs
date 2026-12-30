@@ -414,6 +414,7 @@ impl App {
         self.stop_camera();
         self.stop_sharing();
         self.give_up();
+        self.upload_finish();
         self.net.disconnected();
         if from.is_none() && !self.headless {
             // Nobody is left who could open them.

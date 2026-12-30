@@ -124,6 +124,6 @@ check pop overview
 pop-shot pop-overview.png
 press StopWatching
 watching stopped
-press StopSharing
-wait 300
+# Without ending the share first: its picture has to go before we do.
 press Leave
+wait 600

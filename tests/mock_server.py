@@ -1368,10 +1368,13 @@ class H(BaseHTTPRequestHandler):
                 fine = photo[:2] == b"\xff\xd8" and b["content_type"] == "image/jpeg" and b["channel_id"] == m[1].split(":")[1]
                 LOG.append(["POST", path, "a picture" if fine else "not a picture"])
                 return self.out(None, 204)
-            LOG.append([method, path, q])
-            if method == "DELETE":
-                return self.out(None, 204)
             conn = m[1].split(":", 2)[2]
+            if method == "DELETE":
+                # Fluxer only lets someone do that who is still there.
+                there = VOICE.get(conn, {}).get("channel_id") == m[1].split(":")[1]
+                LOG.append(["DELETE", path, "removed" if there else "refused"])
+                return self.out(None, 204) if there else self.out({"code": "ACCESS_DENIED", "message": "Access denied"}, 403)
+            LOG.append([method, path, q])
             if conn == "c1002":
                 return self.out({"code": "UNKNOWN_STREAM", "message": "Unknown stream"}, 404)
             return self.out(b"FXSP" + bytes(80) if conn == "c1005" else picture("/previews/" + conn, 640, 360, False), kind="image/jpeg")

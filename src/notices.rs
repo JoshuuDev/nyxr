@@ -125,6 +125,9 @@ impl App {
             }
         }
         v.retain(|s| !self.cfg.shut.contains(&s.key) && !self.shut.contains(&s.key));
+        // Nobody who watches has to know what is wrong with the account.
+        let own = |k: &str| k == "email" || k == "limited" || k.starts_with("mfa:");
+        v.retain(|s| !(self.cfg.streamer && own(&s.key)));
         v.truncate(MOST);
         v
     }

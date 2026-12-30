@@ -532,7 +532,7 @@ pub struct Polls {
     /// Votes heard while their channel was loading.
     missed: HashSet<(Id, Id)>,
     /// Half-written polls, by channel.
-    drafts: HashMap<Id, Draft>,
+    pub(crate) drafts: HashMap<Id, Draft>,
 }
 
 impl Polls {
@@ -564,13 +564,13 @@ pub struct Draft {
     fields: Vec<Editor<'static>>,
     emoji: Vec<Option<Emoji>>,
     at: Vec<Rect>,
-    on: usize,
+    pub(crate) on: usize,
     hours: u32,
     multi: bool,
     anonymous: bool,
     shows: Option<u8>,
     /// The answer an emoji is being chosen for, and the search.
-    picking: Option<usize>,
+    pub(crate) picking: Option<usize>,
     q: String,
     error: Option<String>,
     sending: bool,

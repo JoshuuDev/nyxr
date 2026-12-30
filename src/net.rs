@@ -42,6 +42,8 @@ pub enum Ev {
     From(std::sync::Weak<()>, Box<Ev>),
     Discovered(String, Res<Box<Http>>),
     Ready(Box<Ready>),
+    /// The picture of a stream was removed, or can't be. Goes with the number it had.
+    Unshown(u64),
     /// One's own account changed.
     Own(Box<crate::notices::Own>),
     Resumed,
@@ -594,6 +596,22 @@ impl Http {
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Res<Vec<u8>> {
         self.run(method, path, body.map_or(Body::None, Body::Json), &mut String::new())
     }
+    /// One request of a session that may have ended here since. Gives the status, or
+    /// nothing if no answer came in time.
+    pub fn once(&self, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Option<u16> {
+        let rq = ureq::http::Request::builder().method(method).uri(format!("{}/v1{path}", self.api));
+        let rq = rq.header(KNOW.0, KNOW.1).header("Authorization", token);
+        let sent = match body {
+            None => self.agent.run(self.agent.configure_request(rq.body(()).ok()?).timeout_global(Some(limit)).build()),
+            Some(v) => {
+                let rq = rq.header("Content-Type", "application/json").body(v.to_string()).ok()?;
+                self.agent.run(self.agent.configure_request(rq).timeout_global(Some(limit)).build())
+            }
+        };
+        let status = sent.ok().map(|r| r.status().as_u16());
+        trace::note(|| format!("{method} {} {status:?}", trace::path(path)));
+        status
+    }
     /// Like `call`, with a reason for the audit log.
     pub fn because(&self, method: &str, path: &str, body: Option<Value>, why: &str) -> Res<Vec<u8>> {
         self.run_for(method, path, body.map_or(Body::None, Body::Json), &mut String::new(), why)
@@ -856,6 +874,9 @@ fn queue(name: &str, http: &Arc<Http>, tx: &Tx) -> mpsc::Sender<Job> {
     jobs
 }
 
+/// The kind of message in which the gateway hears where we are in a call.
+const VOICE: u8 = 4;
+
 /// Handle the interface uses to start network work. Nothing here blocks.
 pub struct Net {
     pub http: Arc<Http>,
@@ -863,6 +884,7 @@ pub struct Net {
     post: mpsc::Sender<Job>,
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
+    held: Mutex<Option<Vec<Value>>>,
     live: Arc<Live>,
     /// For what belongs to the account: a late answer reaches nobody after a change.
     pub tx: Tx,
@@ -897,7 +919,18 @@ impl Net {
             }
         });
         let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
-        Net { http: Arc::new(Http::empty()), api, post, img, cmd: None, live: Default::default(), tx, desktop, scope }
+        Net {
+            http: Arc::new(Http::empty()),
+            api,
+            post,
+            img,
+            cmd: None,
+            held: Default::default(),
+            live: Default::default(),
+            tx,
+            desktop,
+            scope,
+        }
     }
 
     pub fn lifetime(&self) -> std::sync::Weak<()> {
@@ -989,10 +1022,30 @@ impl Net {
     }
 
     pub fn gateway(&self, op: u8, d: Value) {
+        let v = json!({"op": op, "d": d});
+        if op == VOICE {
+            if let Some(held) = &mut *self.held.lock().unwrap() {
+                return held.push(v);
+            }
+        }
+        self.tell(v);
+    }
+
+    fn tell(&self, v: Value) {
         if let Some((tx, wake)) = &self.cmd {
-            let _ = tx.send(json!({"op": op, "d": d}));
+            let _ = tx.send(v);
             wake.ring();
         }
+    }
+
+    /// Keeps back what is said about calls, in its order, until `let_go`.
+    pub fn hold(&self) {
+        self.held.lock().unwrap().get_or_insert_default();
+    }
+
+    pub fn let_go(&self) {
+        let held = self.held.lock().unwrap().take();
+        held.into_iter().flatten().for_each(|v| self.tell(v));
     }
 
     pub fn connect(&mut self, token: String) {

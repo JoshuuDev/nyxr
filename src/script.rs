@@ -637,8 +637,12 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
     if let Ok(e) = event {
         a.on_ev(e);
     }
+    // As the window does it, or a tour wouldn't notice what never gets its turn.
+    if a.next_wake().is_some_and(|t| t <= Instant::now()) {
+        a.tick();
+    }
     a.change_over();
-    a.tick();
+    a.settled();
     paint(a, buf);
     start.elapsed()
 }

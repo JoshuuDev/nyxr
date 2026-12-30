@@ -39,7 +39,7 @@ pub struct Form {
     events: Option<String>,
     fields: [Editor<'static>; 3],
     at: [(i32, i32); 3],
-    on: usize,
+    pub(crate) on: usize,
     /// Posting was tried without saying what happened.
     missing: bool,
 }

@@ -3509,6 +3509,7 @@ impl App {
             Ev::Me(r, say) => self.me_came(r, say),
             Ev::MineHere(guild, r, say) => self.here_came(guild, r, say),
             Ev::HereSaved(guild, r) => self.here_saved(guild, r),
+            Ev::Unshown(no) => self.upload_gone(no),
             Ev::Own(own) => {
                 self.standing = *own;
                 self.all();
@@ -3754,6 +3755,7 @@ impl App {
             members.insert(m.user.id, m.into());
         }
         let was = old.map(|i| (self.d.guilds[i].level, self.d.guilds[i].large)).unwrap_or_default();
+        let id = g.id;
         let g = Guild {
             id: g.id,
             owner: g.properties.owner_id,
@@ -3786,6 +3788,7 @@ impl App {
         if current {
             self.refresh_quality();
         }
+        self.strips_heal(id);
         self.check_watch();
     }
 
@@ -4794,6 +4797,7 @@ impl App {
                 self.posting.clear();
                 self.file_text = Default::default();
                 self.listening = Default::default();
+                self.upload_finish();
                 self.net.sign_out();
                 self.all();
             }
@@ -5662,6 +5666,7 @@ impl App {
 
     /// Any other key.
     pub fn plain_key(&mut self, e: KeyIn) {
+        self.same_field();
         if matches!(self.popup, Some(Popup::Movie)) {
             use crate::film::Control;
             match (e.k, e.text.as_str()) {
@@ -5841,6 +5846,7 @@ impl App {
         if self.cfg.streamer && self.popup.as_ref().is_some_and(Popup::private_form) {
             return;
         }
+        self.same_field();
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
         if let Screen::Server { address, error, warn, busy: false } = &mut self.screen {
@@ -5904,9 +5910,11 @@ impl App {
             Some(Popup::Settings { page: me::Page::Look, .. }) => return self.add_theme(&t),
             Some(Popup::Polls(_)) => self.poll_paste(&t),
             Some(_) => {
+                let mut pages = std::mem::take(&mut self.fonts.pages);
                 if let Some(f) = self.form() {
-                    f.insert(&t);
+                    f.insert(&mut pages, &t);
                 }
+                self.fonts.pages = pages;
             }
             None => {
                 if let Some(s) = self.search.as_mut().filter(|s| s.focus) {
@@ -6210,6 +6218,12 @@ impl App {
         self.focused && !self.voice.hidden && self.cfg.animate && !self.dots.is_empty()
     }
 
+    /// After every batch of events. Most of them bring no `tick`, which is only for times.
+    pub fn settled(&mut self) {
+        self.upload_tick(Instant::now());
+        self.stay_awake();
+    }
+
     pub fn tick(&mut self) {
         let now = Instant::now();
         if self.confirmed.as_ref().is_some_and(|p| p.until <= now) {
@@ -6223,8 +6237,6 @@ impl App {
         self.voice_tick(now);
         self.shots_tick(now);
         self.graph_tick(now);
-        self.upload_tick(now);
-        self.stay_awake();
         self.back_tick(now);
         self.pop_tick(now);
         self.audio_tick(now);

@@ -26,7 +26,7 @@ pub struct Forward {
     q: String,
     sel: usize,
     comment: Editor<'static>,
-    writing: bool,
+    pub(crate) writing: bool,
     at: Rect,
     picked: Vec<Dest>,
 }

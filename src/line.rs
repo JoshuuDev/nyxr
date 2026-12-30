@@ -44,6 +44,10 @@ impl Line {
         *q = to;
     }
 
+    pub fn forget(&mut self) {
+        self.past = Default::default();
+    }
+
     pub fn picked(&self) -> bool {
         self.at != self.from
     }

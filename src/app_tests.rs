@@ -3619,3 +3619,55 @@ fn a_failed_save_is_told_after_the_settings_were_closed() {
     d.on(Ev::Desk(TEA, Box::new(News::Saved(vec![], Some("No room.".into())))));
     assert_eq!(d.a.toast.as_ref().unwrap().0, "Not everything was saved: No room.");
 }
+
+#[test]
+fn an_empty_field_brings_nothing_back_from_another() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let ctrl = |a: &mut App, key: &str| {
+        a.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
+    };
+    let back = |a: &mut App| a.key(KeyIn { k: K::Back, text: String::new(), ctrl: false, shift: false, alt: false });
+    // Notes about two people, which are editors.
+    let note = |a: &App| a.note_words();
+    d.a.act(Act::EditNote(MIRA));
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    assert_eq!(note(&d.a), "");
+    d.a.act(Act::Close);
+    d.a.act(Act::EditNote(ME));
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "");
+    // In the same one it comes back, also after something was pasted.
+    d.a.typed("one ");
+    d.a.pasted("two");
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "one ");
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "");
+    d.a.act(Act::Close);
+    // Search and the switcher, which are lines.
+    d.a.act(Act::Search);
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    d.a.act(Act::Switcher);
+    ctrl(&mut d.a, "z");
+    assert!(matches!(&d.a.popup, Some(Popup::Switcher { q, .. }) if q.is_empty()));
+}
+
+#[test]
+fn a_closed_strip_is_of_one_account_and_of_one_pause() {
+    let mut d = desk();
+    d.a.cfg.shut = ["invites:10", "mfa:10", "notice:7"].map(String::from).into();
+    let mut paused = ready();
+    paused["guilds"][0]["properties"]["features"] = json!(["INVITES_DISABLED"]);
+    d.on(Ev::Ready(Box::new(from(paused))));
+    assert!(d.a.cfg.shut.contains("invites:10") && !d.a.cfg.shut.contains("mfa:10"));
+    // Invites were enabled again while nyxr was closed.
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    assert_eq!(d.a.cfg.shut, ["notice:7"].map(String::from).into());
+    d.a.cfg.settle(Default::default());
+    assert!(d.a.cfg.shut.is_empty());
+}

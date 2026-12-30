@@ -197,6 +197,7 @@ fn take_places(t: &mut toml::Table) -> toml::Table {
         "tab_account",
         "channel_tabs",
         "closed",
+        "strips_closed",
     ]
     .into_iter()
     .filter_map(|k| Some((k.to_owned(), t.remove(k)?)))
@@ -613,13 +614,14 @@ mod tests {
             tab_account = "8"
             channel_tabs = ["20", "21"]
             follow_zone = "home zone"
+            strips_closed = ["invites:20"]
         "#;
         write(&global, legacy).unwrap();
         let mut cfg = Config::load_in(&root);
         let expected = take_places(&mut cfg.table());
         assert_eq!(cfg.last, 20);
         assert_eq!(cfg.volumes.get(&5), Some(&85));
-        assert_eq!(expected.len(), 13);
+        assert_eq!(expected.len(), 14);
         // Block the temporary file first for the private copy and then for
         // the shared settings. Neither failure should commit the switch.
         for path in [places(&root, HOME), global.clone()] {
