@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
 - Watch several shared screens side by side, up to four at a time. Press **Choose
   streams** above a stream and tick who you want to see. Each has its own volume, and it
