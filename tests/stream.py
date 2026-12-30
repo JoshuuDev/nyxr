@@ -22,12 +22,15 @@ CASES = {
     "bursts60": ("vp8", 1920, 1080, 60, 6_000_000, "delay 25ms loss gemodel 0.5% 20%"),
     "far60": ("vp8", 1920, 1080, 60, 6_000_000, "delay 75ms 5ms loss 1%"),
     "narrow60": ("vp8", 1920, 1080, 60, 6_000_000, "delay 20ms rate 8mbit limit 200"),
+    "h264_60": ("h264", 1920, 1080, 60, 6_000_000, "delay 25ms loss 2%"),
     "small60": ("vp8", 1280, 720, 60, 4_500_000, "delay 25ms 5ms loss 1%"),
     "vp9": ("vp9", 1920, 1080, 30, 4_500_000, "delay 25ms 5ms loss 1%"),
     "av1": ("av1", 1920, 1080, 30, 4_500_000, "delay 25ms 5ms loss 1%"),
     "h265": ("h265", 1920, 1080, 30, 4_500_000, "delay 25ms 5ms loss 1%"),
 }
 SECONDS, WARM = 16, 4
+# How many share the same at once: STREAMS=10.
+CONNS = ["a" + str(i or "") for i in range(int(os.environ.get("STREAMS", 1)))]
 
 
 def token(who, room):
@@ -71,18 +74,22 @@ class Game:
 
 async def send(url, codec, w, h, fps, bits, secret, seconds, log):
     from livekit import rtc
-    lk = rtc.Room()
     e2ee = None
     if secret != "-":
         opt = rtc.KeyProviderOptions(shared_key=secret.encode(), ratchet_window_size=0)
         e2ee = rtc.E2EEOptions(key_provider_options=opt)
-    await lk.connect(url, token("user_77_a", "r"), rtc.RoomOptions(e2ee=e2ee))
     src = rtc.VideoSource(w, h, is_screencast=True)
-    t = rtc.LocalVideoTrack.create_video_track("screen", src)
     opt = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_SCREENSHARE, video_codec=CODECS.index(codec), simulcast=False,
                                   video_encoding=rtc.VideoEncoding(max_bitrate=bits, max_framerate=fps),
                                   video_encoder=rtc.VideoEncoderBackend.ENCODER_BACKEND_SOFTWARE)
-    await lk.local_participant.publish_track(t, opt)
+    # Everyone shares the same.
+    rooms = []
+    for conn in CONNS:
+        lk = rtc.Room()
+        await lk.connect(url, token("user_77_" + conn, "r"), rtc.RoomOptions(e2ee=e2ee, auto_subscribe=False))
+        t = rtc.LocalVideoTrack.create_video_track("screen", src)
+        await lk.local_participant.publish_track(t, opt)
+        rooms.append(lk)
     game, sent, began = Game(w, h), [], time.monotonic()
     n = 0
     while time.monotonic() < began + seconds:
@@ -99,13 +106,14 @@ async def send(url, codec, w, h, fps, bits, secret, seconds, log):
                     print(f"sender: {o.frames_encoded} encoded of {n}, {o.frames_per_second} fps, target {o.target_bitrate / 1e6:.1f} Mbit/s, "
                           f"sent {r.outbound_rtp.sent.bytes_sent * 8e-6 * fps / n:.1f}, {o.encoder_implementation}, encoding {o.total_encode_time / max(o.frames_encoded, 1) * 1000:.1f} ms", flush=True)
     json.dump(sent, open(log, "w"))
-    await lk.disconnect()
+    for lk in rooms:
+        await lk.disconnect()
 
 
-def numbers(sent, seen, fps):
-    """What the viewer saw between WARM and the end."""
-    begin = sent[0] + WARM * 1000
-    end = sent[-1] - 1500
+def numbers(sent, seen, fps, there):
+    """What the viewer saw between WARM and the end. `there` is when it began and stopped looking."""
+    begin = max(sent[0], there[0]) + WARM * 1000
+    end = min(sent[-1], there[1]) - 1500
     sent = [s for s in sent if begin <= s <= end]
     known = set(sent)
     rows, last = [], None
@@ -142,7 +150,7 @@ tc qdisc add dev veths root netem ${LINK/limit/ limit}
 "$SERVER" --config-body "$CONF" --node-ip 10.9.0.1 > $DIR/server.log 2>&1 & S=$!
 for i in $(seq 50); do (exec 3<>/dev/tcp/10.9.0.1/7880) 2>/dev/null && break; sleep 0.1; done
 "$PY" ${SENDER:-"$ME" --send} ws://10.9.0.1:7880 $SEND $DIR/sent > $DIR/sender.log 2>&1 & X=$!
-sleep 1.5
+sleep ${LEAD:-1.5}
 nsenter -t $P -n "$VIEWER" --ignored --nocapture --exact voice::tests::watch_someone > $DIR/viewer.log 2>&1 || true
 wait $X || true
 kill $S $P 2>/dev/null || true
@@ -177,10 +185,18 @@ def run(server, viewer, name, secret="-", window=(2560, 1440), keep=None):
         link += " limit 5000"
     env = {**os.environ, "SERVER": server, "VIEWER": viewer, "PY": sys.executable, "ME": os.path.abspath(__file__), "DIR": d, "LINK": link,
            "CONF": json.dumps(conf), "SEND": f"{codec} {w} {h} {fps} {bits} {secret} {SECONDS + 1}",
-           "NYXR_WATCH": f"ws://10.9.0.1:7880 {token('user_55_b', 'r')} {secret} a {SECONDS} {window[0]} {window[1]} {d}/seen"}
+           "NYXR_WATCH": f"ws://10.9.0.1:7880 {token('user_55_b', 'r')} {secret} {",".join(CONNS)} {SECONDS} {window[0]} {window[1]} {d}/seen"}
     subprocess.run(["unshare", "-Urn", "bash", "-c", INSIDE], env=env, timeout=70, check=False)
     try:
-        got = numbers(json.load(open(d + "/sent")), [l.split() for l in open(d + "/seen")], fps)
+        sent, seen = json.load(open(d + "/sent")), [l.split() for l in open(d + "/seen")]
+        there = [int(seen[i][0]) / 1000 for i in (0, -1)]
+        all = [numbers(sent, [l for l in seen if l[5] == str(n)], fps, there) for n in range(len(CONNS))]
+        # Of several, the one that was shown worst.
+        got = min(all, key=lambda r: r["shown"])
+        if len(all) > 1:
+            got = {**got, "all_shown": [r["shown"] for r in all], "all_freezes": sum(r.get("freezes", 0) for r in all)}
+        used = [l[6:].strip() for l in open(d + "/viewer.log") if l.startswith("used: ")]
+        got["used"] = used[0] if used else ""
     except (OSError, ValueError) as e:
         got = {"failed": str(e)}
     # When the sender leaves out pictures itself, the rest says nothing about nyxr.

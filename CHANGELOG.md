@@ -84,7 +84,8 @@
 - Pictures that get lost on the way are asked for sooner, so that a stream no longer stops.
 - On Linux nyxr shows AV1, H.265 and VP9 too, also encrypted. Before, everyone in the call got
   H.264 or VP8 because of nyxr, which is less sharp. A computer that is too slow for one of
-  them goes back to those by itself.
+  them goes back to those by itself, until the next call.
+- Several streams side by side are drawn up to three times as fast.
 - The colours of streams in BT.709 are right.
 - Someone who lost their connection and came back to a voice channel no longer stays listed
   there after they leave.

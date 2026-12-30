@@ -1162,8 +1162,8 @@ fn draw_here(lines: &mut [u32], wide: usize, x: usize, top: usize, p: &Picture, 
 }
 
 /// From this many pixels on, several threads draw a picture. One would take most of the
-/// time until the next.
-const LARGE: usize = 1 << 20;
+/// time until the next, and several streams are drawn one after another.
+const LARGE: usize = 1 << 16;
 
 impl Canvas<'_> {
     /// Draws a picture of a screen at any size.
