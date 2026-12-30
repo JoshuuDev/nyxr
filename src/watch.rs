@@ -501,8 +501,25 @@ impl App {
     /// There is another picture, or something else about it changed.
     pub fn watch_news(&mut self) {
         let Some(w) = &mut self.watch else { return };
-        if let Some(p) = &mut w.pop {
-            p.dirty = true;
+        if let Some(mut p) = w.pop.take() {
+            if w.grid {
+                for (s, r) in w.shown().iter().zip(&w.cells) {
+                    if !s.portrait && (s.fresh() || s.state() != State::Playing) {
+                        p.dirty = p.dirty.union(r);
+                    }
+                }
+                if p.dirty.empty() && w.cells[0].empty() {
+                    p.all = true;
+                }
+            } else {
+                let pic = w.screen.frame();
+                if w.screen.state() == State::Playing && w.of == (pic.w, pic.h) && !w.area.empty() {
+                    p.dirty = p.dirty.union(&w.area);
+                } else {
+                    p.all = true;
+                }
+            }
+            w.pop = Some(p);
             return;
         }
         if w.grid {
@@ -943,7 +960,22 @@ impl App {
             };
             self.hits.push(Hit { r, act: Act::Tile(w.page * 4 + i), alt: Some(alt) });
             // The button on a stream is needed also when only something else is drawn.
-            if !cv.visible(&r) && stream.is_none() {
+            if !cv.visible(&r) {
+                let _ = self.hot(&r);
+                if let Some(u) = stream {
+                    let p = s.frame();
+                    let high = tall(r.w, (p.w, p.h)).min(r.h);
+                    let wide = broad(high, (p.w, p.h)).min(r.w);
+                    let dst = Rect::new(r.x + (width - wide) / 2, r.y + (height - high) / 2, wide, high);
+                    let name = format!("{}'s screen", self.d.user_name(s.user, guild));
+                    let h = self.px(24.);
+                    let sign = if self.volume(u) == 0 { Sign::UnmuteStream } else { Sign::MuteStream };
+                    let sw = self.sign_w(sign);
+                    let label_w = (self.tw(&name, Face::Small) + pad + sw).min(dst.w - pad);
+                    let b = Rect::new(dst.x + pad / 2 + label_w - sw, dst.bottom() - h - pad / 2, sw, h);
+                    let _ = self.hot(&b);
+                    self.on(b, Act::LocalMute(u));
+                }
                 continue;
             }
             if s.portrait {

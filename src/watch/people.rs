@@ -29,7 +29,7 @@ impl App {
     pub fn speakers_changed(&mut self) {
         if let Some(w) = self.watch.as_mut().filter(|w| w.everyone) {
             if let Some(p) = &mut w.pop {
-                p.dirty = true;
+                p.all = true;
             } else {
                 self.dirty = self.dirty.union(&w.all);
             }
