@@ -2128,6 +2128,7 @@ impl Rtc {
 
         sctp.handle_timeout(now, &mut readiness.wake());
         chan.handle_timeout(now, sctp, &mut readiness.wake());
+        session.set_path_rtt(ice.nominated_pair_rtt());
         session.handle_timeout(now, &mut readiness.wake())?;
 
         if let Some(stats) = stats {

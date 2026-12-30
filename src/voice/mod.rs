@@ -335,6 +335,9 @@ impl Leg {
             .enable_opus(true, false)
             .enable_vp8(side == Side::Up || can(video::Codec::Vp8))
             .enable_h264(can(video::Codec::H264))
+            .enable_av1(can(video::Codec::Av1))
+            .enable_h265(can(video::Codec::H265))
+            .enable_vp9(can(video::Codec::Vp9))
             // A whole picture can take a few hundred packets.
             .set_reordering_size_video(500)
             // Read the existing ICE keepalive measurements, also for listeners.
@@ -992,9 +995,7 @@ impl Run {
                 want.extend(from.and_then(|p| p.sound.clone()));
             }
             let mut known = t.mimes.iter().filter(|m| !m.is_empty()).peekable();
-            if known.peek().is_some()
-                && !known.any(|m| video::Codec::of_mime(m).is_some_and(|c| formats().contains(&c)))
-            {
+            if known.peek().is_some() && !known.any(|m| video::Codec::of_mime(m).is_some()) {
                 clear(State::Foreign);
                 if !w.camera && !std::mem::replace(&mut s.begged, true) {
                     s.greet(Duration::from_secs(1));
@@ -1030,6 +1031,10 @@ impl Run {
     }
 
     fn film(&self, s: &mut Session) -> Result<(), String> {
+        if s.refused != video::refused() {
+            s.refused = video::refused();
+            s.greet(Duration::ZERO);
+        }
         for (sid, f) in &mut s.films {
             let w = &f.screen;
             if w.asleep.load(Relaxed) {
@@ -1137,11 +1142,16 @@ impl Run {
                         let codec = match d.params.spec().codec {
                             Codec::H264 => Some(video::Codec::H264),
                             Codec::Vp8 => Some(video::Codec::Vp8),
+                            Codec::Av1 => Some(video::Codec::Av1),
+                            Codec::H265 => Some(video::Codec::H265),
+                            Codec::Vp9 => Some(video::Codec::Vp9),
                             _ => None,
                         };
                         if let Some(codec) = codec {
                             if let Some(r) = s.films.get_mut(track).and_then(|f| f.reel.as_mut()) {
-                                r.push(Piece { codec, key: d.is_keyframe(), gap: !d.contiguous, data: d.data });
+                                let time = (d.time.numer() as u128 * 1_000_000 / d.time.denom() as u128) as i64;
+                                let (at, key, gap) = (Instant::now(), d.is_keyframe(), !d.contiguous);
+                                r.push(Piece { codec, at, time, key, gap, data: d.data });
                             }
                             continue;
                         }
@@ -1247,6 +1257,8 @@ struct Session {
     open: bool,
     /// When to say what we can show.
     hello: Option<Instant>,
+    /// What it doesn't name, though it did at first.
+    refused: u8,
     /// We have asked for a screen in a format that can be shown.
     begged: bool,
     /// What we get of the screen on show, and its picture.
@@ -1282,6 +1294,7 @@ impl Session {
             channel: None,
             open: false,
             hello: None,
+            refused: video::refused(),
             begged: false,
             subs: vec![],
             films: HashMap::new(),
@@ -1324,7 +1337,7 @@ impl Session {
         let Some(id) = self.channel.filter(|_| self.open) else { return Ok(()) };
         self.hello = None;
         if let Some(mut c) = self.up.rtc.channel(id) {
-            c.write(true, &data::hello(formats(), "", self.shares.iter().any(Option::is_some)))
+            c.write(true, &data::hello(&video::offered(self.refused), "", self.shares.iter().any(Option::is_some)))
                 .map_err(|e| e.to_string())?;
         }
         self.up.pump()
@@ -1478,6 +1491,62 @@ mod tests {
         }
         drop(call);
         std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// Watches a stream of tests/stream.py as a window would, and notes when each picture was
+    /// drawn and when it was sent, which the picture says in stripes at its top. NYXR_WATCH holds
+    /// the address, token, secret, connection, seconds, width and height of the window, and a file.
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "needs a voice server"]
+    fn watch_someone() {
+        use crate::canvas::{Canvas, Rect};
+        use std::io::Write;
+        let v = std::env::var("NYXR_WATCH").unwrap();
+        let v: Vec<&str> = v.split(' ').collect();
+        let grant =
+            Grant { endpoint: v[0].into(), token: v[1].into(), key: Some(v[2].to_string()).filter(|k| k != "-") };
+        let ports = Ports { tone: Some(440), file: "/dev/null".into(), ..Ports::default() };
+        let choice = Choice { bits: 64000, gain: 100, output: 100, ports, ..Choice::default() };
+        let (tx, news) = mpsc::channel();
+        let tell = move |n| drop(tx.send(n));
+        let call = Call::start(grant, choice, HashMap::new(), Arc::default(), tell).unwrap();
+        // LiveKit's command line tool sends everything as a camera.
+        let camera = std::env::var_os("NYXR_CAMERA").is_some();
+        let screen = if camera { Screen::camera(v[3], 77) } else { Arc::new(Screen::new(v[3], 77)) };
+        call.watch(vec![(screen.clone(), 2)]);
+        let (w, h): (i32, i32) = (v[5].parse().unwrap(), v[6].parse().unwrap());
+        let mut buf = vec![0; (w * h) as usize];
+        let mut out = std::io::BufWriter::new(std::fs::File::create(v[7]).unwrap());
+        let until = Instant::now() + Duration::from_secs(v[4].parse().unwrap());
+        while Instant::now() < until {
+            match news.recv_timeout(Duration::from_millis(100)) {
+                Ok(News::Picture) => {}
+                Ok(other) => {
+                    if !matches!(other, News::Talking(..)) {
+                        println!("{other:?}");
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            let p = screen.pic.lock().unwrap();
+            let bit = |i: usize| p.planes[0].get(16 * p.w + i * 32 + 16).is_some_and(|v| *v > 128);
+            let stamp = (0..32).fold(0u32, |n, i| n << 1 | bit(i) as u32);
+            let clip = Rect::new(0, 0, w, h);
+            Canvas { buf: &mut buf, w, clip }.video(clip, &p);
+            let size = (p.w, p.h);
+            drop(p);
+            if screen.drawn() {
+                call.seen();
+            }
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: a valid clock and room for its time.
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+            let us = t.tv_sec * 1_000_000 + t.tv_nsec / 1000;
+            writeln!(out, "{us} {stamp} {} {} {:?}", size.0, size.1, screen.state()).unwrap();
+        }
+        println!("ended {:?}", screen.state());
     }
 
     /// Twenty seconds of a shared screen, on a clock of its own. One in `rare` packets is lost, and

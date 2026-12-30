@@ -7,6 +7,7 @@ pub mod encode;
 pub mod pack;
 #[cfg(any(windows, target_os = "macos"))]
 pub use pack as encode;
+mod pace;
 #[cfg(any(windows, target_os = "macos", test))]
 mod unpack;
 #[cfg(any(windows, target_os = "macos"))]
@@ -15,6 +16,8 @@ use unpack::Decoder;
 use super::crypto::Secret;
 #[cfg(not(any(windows, target_os = "macos")))]
 use crate::os::find;
+use pace::Pace;
+use std::collections::VecDeque;
 use std::ffi::c_int;
 #[cfg(not(any(windows, target_os = "macos")))]
 use std::ffi::{c_char, c_void};
@@ -30,8 +33,14 @@ type Res<T> = Result<T, String>;
 
 /// The largest picture that is shown, in pixels.
 const MOST: usize = 4096 * 2304;
-/// The least time between two pictures. More than 30 a second would only cost.
-const APART: Duration = Duration::from_millis(24);
+/// A computer that is too slow for a stream still shows something this often.
+const SOMETHING: Duration = Duration::from_millis(100);
+/// How much earlier than it is due a picture may be unpacked.
+const AHEAD: Duration = Duration::from_millis(20);
+/// A stream that takes more than this part of the time to unpack soon falls behind.
+const HARD: f32 = 0.8;
+/// How often to note how a stream does, for reports about problems.
+const NOTED: Duration = Duration::from_secs(5);
 /// The window has not drawn for this long: nobody sees it.
 const UNSEEN: Duration = Duration::from_secs(3);
 /// More bytes than this waiting means that this computer is too slow. Each frame
@@ -48,20 +57,42 @@ const TINY: c_int = 16;
 pub enum Codec {
     H264,
     Vp8,
+    Av1,
+    H265,
+    Vp9,
 }
 
 impl Codec {
-    pub const ALL: [Codec; 2] = [Codec::H264, Codec::Vp8];
-    /// What libavcodec calls it, and what Fluxer does.
+    #[cfg(any(test, not(any(windows, target_os = "macos"))))]
+    pub const ALL: [Codec; 5] = [Codec::H264, Codec::Vp8, Codec::Av1, Codec::H265, Codec::Vp9];
+    /// What Fluxer calls it.
     pub fn name(self) -> &'static str {
         match self {
             Codec::H264 => "h264",
             Codec::Vp8 => "vp8",
+            Codec::Av1 => "av1",
+            Codec::H265 => "h265",
+            Codec::Vp9 => "vp9",
         }
+    }
+    /// What libavcodec calls what unpacks it, the best first. Its own "av1" needs a graphics card.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn decoders(self) -> &'static [&'static std::ffi::CStr] {
+        match self {
+            Codec::H264 => &[c"h264"],
+            Codec::Vp8 => &[c"vp8"],
+            Codec::Av1 => &[c"libdav1d", c"libaom-av1"],
+            Codec::H265 => &[c"hevc"],
+            Codec::Vp9 => &[c"vp9"],
+        }
+    }
+    /// Whether every client of Fluxer can show it, so that there is always something to go back to.
+    pub fn common(self) -> bool {
+        matches!(self, Codec::H264 | Codec::Vp8)
     }
     pub fn of_mime(s: &str) -> Option<Codec> {
         let s = s.to_ascii_lowercase();
-        Codec::ALL.into_iter().find(|c| s.strip_prefix("video/") == Some(c.name()))
+        formats().iter().copied().find(|c| s.strip_prefix("video/") == Some(c.name()))
     }
 }
 
@@ -69,7 +100,7 @@ impl Codec {
 pub fn formats() -> &'static [Codec] {
     static H264: OnceLock<bool> = OnceLock::new();
     if *H264.get_or_init(crate::os::has_h264) {
-        &Codec::ALL
+        &[Codec::H264, Codec::Vp8]
     } else {
         &[Codec::Vp8]
     }
@@ -77,7 +108,7 @@ pub fn formats() -> &'static [Codec] {
 
 #[cfg(target_os = "macos")]
 pub fn formats() -> &'static [Codec] {
-    &Codec::ALL
+    &[Codec::H264, Codec::Vp8]
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -110,10 +141,25 @@ pub fn formats() -> &'static [Codec] {
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn look() -> Vec<Codec> {
     let Ok(av) = Av::load() else { return vec![] };
-    Codec::ALL.into_iter().filter(|c| Decoder::new(av, *c).is_ok()).collect()
+    // The newer ones look better, but are more work. Whoever shares has the others too.
+    let strong = std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+    let known = Codec::ALL.into_iter().filter(|c| strong || c.common());
+    known.filter(|c| Decoder::new(av, *c).is_ok()).collect()
 }
 
 // ---- libavcodec ----
+
+/// The ones that turned out to be of no use on this computer, a bit for each.
+static REFUSED: AtomicU8 = AtomicU8::new(0);
+
+pub fn refused() -> u8 {
+    REFUSED.load(Relaxed)
+}
+
+/// What to tell others that we can show.
+pub fn offered(refused: u8) -> Vec<Codec> {
+    formats().iter().copied().filter(|c| refused >> *c as u8 & 1 == 0).collect()
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 type Free = unsafe extern "C" fn(*mut *mut c_void);
@@ -151,6 +197,7 @@ pub(crate) struct Av {
     pub(crate) open: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> c_int,
     pub(crate) free: Free,
     pub(crate) set: unsafe extern "C" fn(*mut c_void, *const c_char, *const c_char, c_int) -> c_int,
+    pub(crate) get: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, *mut i64) -> c_int,
     pub(crate) packet: unsafe extern "C" fn() -> *mut Packet,
     pub(crate) packet_room: unsafe extern "C" fn(*mut Packet, c_int) -> c_int,
     pub(crate) packet_empty: unsafe extern "C" fn(*mut Packet),
@@ -195,6 +242,7 @@ impl Av {
             open: find(l, "avcodec_open2")?,
             free: find(l, "avcodec_free_context")?,
             set: find(u, "av_opt_set")?,
+            get: find(u, "av_opt_get_int")?,
             packet: find(l, "av_packet_alloc")?,
             packet_room: find(l, "av_new_packet")?,
             packet_empty: find(l, "av_packet_unref")?,
@@ -225,22 +273,26 @@ impl Decoder {
     }
 
     fn named(av: Av, codec: Option<Codec>) -> Res<Decoder> {
-        let name = std::ffi::CString::new(codec.map_or("mjpeg", Codec::name)).unwrap();
+        let names = codec.map_or(&[c"mjpeg"][..], Codec::decoders);
         // SAFETY: each pointer comes from the library and is checked before it is used.
         // What was made is freed by Drop, which takes null.
         unsafe {
-            let c = (av.find)(name.as_ptr());
-            if c.is_null() {
-                return Err(format!("libavcodec has no {}", name.to_string_lossy()));
-            }
+            let mut found = names.iter().map(|name| (av.find)(name.as_ptr()));
+            let Some(c) = found.find(|c| !c.is_null()) else {
+                return Err(format!("libavcodec has no {}", codec.map_or("mjpeg", Codec::name)));
+            };
             let (frame, next) = ((av.frame)(), (av.frame)());
             let d = Decoder { av, codec, ctx: (av.new)(c), packet: (av.packet)(), frame, next };
             if d.ctx.is_null() || d.packet.is_null() || frame.is_null() || next.is_null() {
                 return Err("no memory".into());
             }
-            // One thread gives every picture at once; more would hold some back.
+            // Threads that share one picture give each at once. Those that take one each would hold some back.
             let most = std::ffi::CString::new(MOST.to_string()).map_err(|e| e.to_string())?;
-            for (k, v) in [(c"threads", c"1"), (c"flags", c"+low_delay"), (c"max_pixels", &*most)] {
+            let hands = std::ffi::CString::new(crate::os::hands().to_string()).map_err(|e| e.to_string())?;
+            let hands = if codec.is_some() { &*hands } else { c"1" };
+            for (k, v) in
+                [(c"threads", hands), (c"thread_type", c"slice"), (c"flags", c"+low_delay"), (c"max_pixels", &*most)]
+            {
                 (av.set)(d.ctx, k.as_ptr(), v.as_ptr(), 0);
             }
             match (av.open)(d.ctx, c, null_mut()) {
@@ -293,7 +345,14 @@ impl Decoder {
                     return Err("a broken picture".into());
                 }
             }
-            (p.w, p.h, p.full) = (w, h, f.format == 12);
+            // Some decoders say these only here. 1 is BT.709 and 2 the full range.
+            let says = |what: &std::ffi::CStr| {
+                let mut v = 0;
+                (self.av.get)(self.ctx, what.as_ptr(), 0, &mut v);
+                v
+            };
+            let full = f.format == 12 || says(c"color_range") == 2;
+            (p.w, p.h, p.full, p.hd) = (w, h, full, says(c"colorspace") == 1);
             for (i, to) in p.planes.iter_mut().enumerate() {
                 let (w, h) = if i == 0 { (w, h) } else { (w.div_ceil(2), h.div_ceil(2)) };
                 let line = f.line[i] as isize;
@@ -331,6 +390,8 @@ pub struct Picture {
     pub planes: [Vec<u8>; 3],
     /// Whether black is 0 and white 255, instead of 16 and 235.
     pub full: bool,
+    /// Whether its colours are those of BT.709, instead of BT.601.
+    pub hd: bool,
 }
 
 impl Picture {
@@ -338,7 +399,7 @@ impl Picture {
     /// rows. Every pixel is the average of a square, so that text doesn't flicker.
     fn shrink(&mut self, (w, h): (usize, usize), from: [(&[u8], usize); 3]) {
         let k = w.div_ceil(480).max(h.div_ceil(270)).min(w / 2).min(h / 2).max(1);
-        (self.w, self.h, self.full) = ((w / k) & !1, (h / k) & !1, false);
+        (self.w, self.h, self.full, self.hd) = ((w / k) & !1, (h / k) & !1, false, false);
         let (w, h) = (self.w, self.h);
         for (i, (to, (data, stride))) in self.planes.iter_mut().zip(from).enumerate() {
             let (w, h) = if i == 0 { (w, h) } else { (w / 2, h / 2) };
@@ -497,6 +558,9 @@ impl Screen {
 pub struct Piece {
     pub codec: Codec,
     pub data: Arc<[u8]>,
+    /// When it came, and when it was made by the clock of whoever sends it, in microseconds.
+    pub at: Instant,
+    pub time: i64,
     pub key: bool,
     /// Something before it is missing.
     pub gap: bool,
@@ -529,7 +593,23 @@ impl Reel {
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         crate::net::spawn("screen", move || {
-            let mut p = Player { screen, secret, tell, nudge, dec: None, need: true, asked: None, bad: 0, told: None };
+            let mut p = Player {
+                screen,
+                secret,
+                tell,
+                nudge,
+                dec: None,
+                queue: VecDeque::new(),
+                pace: Pace::default(),
+                need: true,
+                asked: None,
+                bad: 0,
+                told: None,
+                next: Picture::default(),
+                hard: 0,
+                work: Duration::ZERO,
+                tally: Tally::default(),
+            };
             p.run(&rx, &left, &done);
             // What it took goes back to the system.
             drop(p);
@@ -558,61 +638,156 @@ impl Drop for Reel {
     }
 }
 
+/// How a stream did since the last note.
+#[derive(Default)]
+struct Tally {
+    since: Option<Instant>,
+    came: u32,
+    bytes: usize,
+    shown: u32,
+    holes: u32,
+    asked: u32,
+    work: Duration,
+}
+
 struct Player<T, N> {
     screen: Arc<Screen>,
     secret: Option<Arc<Secret>>,
     tell: T,
     nudge: N,
     dec: Option<Decoder>,
-    /// Nothing can be shown before the next whole picture.
+    /// What came, and when to show it.
+    queue: VecDeque<(Piece, Instant)>,
+    pace: Pace,
+    /// What comes is of no use before the next whole picture.
     need: bool,
     asked: Option<Instant>,
     /// Whole pictures in a row that were of no use.
     bad: u32,
     /// When the window was told of a picture that it hasn't drawn.
     told: Option<Instant>,
+    /// Room for the next one, so that the window never waits while it is copied.
+    next: Picture,
+    /// How often in a row this computer was almost too slow.
+    hard: u32,
+    /// How long it takes to unpack one.
+    work: Duration,
+    tally: Tally,
 }
 
 impl<T: Fn(), N: Fn()> Player<T, N> {
     fn run(&mut self, rx: &mpsc::Receiver<Piece>, waiting: &AtomicUsize, stop: &AtomicBool) {
         let mut held = false;
-        let mut last = Instant::now() - APART;
+        let mut last = Instant::now();
         loop {
             if stop.load(Relaxed) {
                 return;
             }
-            let due = last + APART;
-            let wait = match (held, self.need) {
-                (true, _) => due.saturating_duration_since(Instant::now()),
+            let wait = match self.queue.front() {
+                Some((_, due)) => (*due - self.work.min(AHEAD)).saturating_duration_since(Instant::now()),
                 // A screen on which nothing moves sends nothing, and requests get lost.
-                (_, true) => self.patience(),
-                _ => Duration::MAX,
+                None if self.need => self.patience(),
+                None => Duration::MAX,
             };
             match rx.recv_timeout(wait) {
                 Ok(p) => {
-                    waiting.fetch_sub(p.cost(), Relaxed);
-                    match self.take(&p) {
-                        Ok(new) => held |= new,
-                        Err(e) => self.stuck(&e, p.key),
+                    let cost = p.cost();
+                    if !self.admit(p) {
+                        waiting.fetch_sub(cost, Relaxed);
                     }
+                    continue;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) if !held => self.ask(),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
-            if held && Instant::now() >= due {
-                (held, last) = (false, Instant::now());
-                self.publish(stop);
+            let Some((p, due)) = self.queue.pop_front() else {
+                self.ask();
+                continue;
+            };
+            waiting.fetch_sub(p.cost(), Relaxed);
+            let began = Instant::now();
+            match self.take(&p) {
+                Ok(new) => held |= new,
+                Err(e) => {
+                    self.stuck(&e, p.key);
+                    if self.bad > 2 {
+                        self.refuse(p.codec);
+                    }
+                    // What follows builds on it, up to the next whole picture.
+                    let useless = self.queue.iter().position(|(p, _)| p.key).unwrap_or(self.queue.len());
+                    let cost = self.queue.drain(..useless).map(|(p, _)| p.cost()).sum();
+                    waiting.fetch_sub(cost, Relaxed);
+                    self.need = self.queue.is_empty();
+                }
             }
+            let now = Instant::now();
+            // Longer at once, shorter bit by bit, so that few are late.
+            self.work = (now - began).max(self.work.mul_f32(0.98));
+            self.tally.work += now - began;
+            // Of several that are due, only the last is worth showing.
+            let behind = self.queue.front().is_some_and(|(_, due)| *due <= now) && now < last + SOMETHING;
+            if held && !behind {
+                held = false;
+                if self.ready() {
+                    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                    last = Instant::now();
+                    self.publish(stop);
+                }
+            }
+            self.note(p.codec);
         }
     }
 
-    fn take(&mut self, p: &Piece) -> Res<bool> {
+    /// Puts a piece in line. Says whether it is of any use.
+    fn admit(&mut self, p: Piece) -> bool {
+        self.tally.came += 1;
+        self.tally.bytes += p.data.len();
+        self.tally.holes += p.gap as u32;
+        let due = self.pace.due(p.at, p.time);
+        // Known here already, so that a whole picture is asked for without delay.
         self.need |= p.gap;
         if self.need && !p.key {
             self.ask();
-            return Ok(false);
+            return false;
         }
+        self.need = false;
+        self.queue.push_back((p, due));
+        true
+    }
+
+    /// For reports about problems: how well the stream comes and is shown.
+    fn note(&mut self, codec: Codec) {
+        let since = *self.tally.since.get_or_insert_with(Instant::now);
+        let secs = since.elapsed().as_secs_f32();
+        if secs < NOTED.as_secs_f32() {
+            return;
+        }
+        let t = std::mem::replace(&mut self.tally, Tally { since: Some(Instant::now()), ..Tally::default() });
+        let wait = self.pace.wait().as_millis();
+        self.hard = if t.work.as_secs_f32() > HARD * secs { self.hard + 1 } else { 0 };
+        if self.hard > 1 {
+            self.refuse(codec);
+        }
+        let text = || {
+            let (w, h) = self.screen.pic.lock().map_or((0, 0), |p| (p.w, p.h));
+            format!(
+                "stream: {} {w}x{h}, {:.1} Mbit/s, {:.0} pictures a second, {:.0} shown, {} holes, asked {} times for a whole one, {:.1} ms to unpack each, {wait} ms of waiting",
+                codec.name(),
+                t.bytes as f32 * 8e-6 / secs,
+                t.came as f32 / secs,
+                t.shown as f32 / secs,
+                t.holes,
+                t.asked,
+                t.work.as_secs_f32() * 1000. / t.came.max(1) as f32,
+            )
+        };
+        if cfg!(test) {
+            println!("{}", text());
+        }
+        crate::trace::note(text);
+    }
+
+    fn take(&mut self, p: &Piece) -> Res<bool> {
         let open = match &self.secret {
             Some(s) => s.open_picture(p.codec, &p.data).ok_or("it is locked with another key")?,
             None => p.data.to_vec(),
@@ -629,26 +804,40 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             let d = Decoder::new(p.codec)?;
             self.dec = Some(d);
         }
-        let new = self.dec.as_mut().map_or(Ok(false), |d| d.decode(&open))?;
-        self.need = false;
-        Ok(new)
+        self.dec.as_mut().map_or(Ok(false), |d| d.decode(&open))
+    }
+
+    /// Asks for something else than this, if every client has something else.
+    fn refuse(&self, codec: Codec) {
+        let bit = 1 << codec as u8;
+        if !codec.common() && REFUSED.fetch_or(bit, Relaxed) & bit == 0 {
+            crate::trace::note(|| format!("stream: no more {} on this computer", codec.name()));
+            (self.nudge)();
+        }
+    }
+
+    /// Copies the picture out of the decoder.
+    fn ready(&mut self) -> bool {
+        let Some(d) = &mut self.dec else { return false };
+        let given = d.give(&mut self.next);
+        if let Err(e) = &given {
+            self.stuck(e, true);
+        }
+        given.is_ok()
     }
 
     fn publish(&mut self, stop: &AtomicBool) {
-        let Some(d) = &mut self.dec else { return };
         let given = {
             let mut p = self.screen.pic.lock().unwrap();
             if stop.load(Relaxed) || self.screen.asleep.load(Relaxed) {
                 return;
             }
-            if let Err(e) = d.give(&mut p) {
-                drop(p);
-                return self.stuck(&e, true);
-            }
+            std::mem::swap(&mut *p, &mut self.next);
             self.screen.set(State::Playing);
             !self.screen.fresh.swap(true, Relaxed)
         };
         self.bad = 0;
+        self.tally.shown += 1;
         // One word about it is enough until it has been drawn.
         if given {
             self.told = Some(Instant::now());
@@ -666,6 +855,7 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
     fn ask(&mut self) {
         if self.asked.is_none_or(|t| t.elapsed() >= self.patience()) {
             self.asked = Some(Instant::now());
+            self.tally.asked += 1;
             self.screen.lost.store(true, Relaxed);
             (self.nudge)();
         }
@@ -752,7 +942,7 @@ mod tests {
             own.last = None;
             own.show(|p| {
                 copies += 1;
-                *p = Picture { w: 2, h: 2, planes: [vec![light; 4], vec![128], vec![128]], full: false };
+                *p = Picture { w: 2, h: 2, planes: [vec![light; 4], vec![128], vec![128]], ..Picture::default() };
             })
         };
         assert!(!show(&mut own, 10), "nothing has come");
@@ -787,21 +977,71 @@ mod tests {
             let got = unpack(&mut d, twice);
             assert_eq!(got.len(), 2 * all.len(), "one picture for each frame, at once");
             let sizes: Vec<_> = got.iter().map(|p| (p.w, p.h)).collect();
-            let of = |i: usize| if codec == Codec::Vp8 { (67, 51) } else { [(66, 50), (98, 34)][i / 5 % 2] };
+            let of = |i: usize| match codec {
+                Codec::Vp8 => (67, 51),
+                Codec::H264 => [(66, 50), (98, 34)][i / 5 % 2],
+                _ => (66, 50),
+            };
             for (i, p) in got.iter().enumerate() {
                 sound(p);
                 assert_eq!(sizes[i], of(i));
                 // A flat colour with something white near the top. This is the colour.
                 let low = [(p.h - 3) * p.w + 5, (p.h / 2 - 2) * p.w.div_ceil(2) + 3];
                 let got = [p.planes[0][low[0]], p.planes[1][low[1]], p.planes[2][low[1]]];
-                let want =
-                    [[76, 192, 109], [92, 104, 198], [123, 96, 75]][if codec == Codec::Vp8 { 2 } else { i / 5 % 2 }];
+                let want = match codec {
+                    Codec::Vp8 => [123, 96, 75],
+                    Codec::H264 => [[76, 192, 109], [92, 104, 198]][i / 5 % 2],
+                    _ => [120, 100, 140],
+                };
                 assert!(
                     got.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 12),
                     "{codec:?} {i}: {got:?} is not {want:?}"
                 );
             }
         }
+    }
+
+    /// Pictures of one colour that are said to be BT.709 in the full range.
+    #[test]
+    fn a_stream_says_how_its_colours_are_meant() {
+        let Some(av) = av() else { return };
+        for (codec, data) in [
+            (Codec::H264, "AAAAAWdkAAqssgpPERGAtwEBAUAAAAMAQAAADyPEiZIAAAABaOvDyyLAAAABZYiEBL/+6Mn8yxAp9QgOhTPOaccwj0dMOngKTrM2yJk2NV+65IoMwQ=="),
+            (Codec::Av1, "EgAKDQAAAAMsHEavkQEBAYQyFhAAi8AIIEEAAAgAKNW/eAnykAEmc0A="),
+            (Codec::H265, "AAAAAUABDAH//wFgAAADAJAAAAMAAAMAHpKAkAAAAAFCAQEBYAAAAwCQAAADAAADAB6gJIOckmWSrkyvAW4CAgIIAAADAAgAAAMA8EAAAAABRAHBc9GJAAABKAGvdFhA9wQD/xj//ohFKUpIShnckoCouW2x7SqTjA7C0g=="),
+            (Codec::Vp9, "gkmDQlAEEAMWADgkHBhKAAAwYAAAeTv/QE////pwP//88HP0uiSA"),
+        ] {
+            let Ok(mut d) = Decoder::new(av, codec) else { continue };
+            let data = crate::prefs::unbase64(data).unwrap();
+            let got = unpack(&mut d, [&data[..]]);
+            assert_eq!(got.iter().map(|p| (p.full, p.hd)).collect::<Vec<_>>(), [(true, true)], "{codec:?}");
+            let plain = frames().into_iter().find(|f| f.0 == codec).unwrap().2;
+            let got = unpack(&mut Decoder::new(av, codec).unwrap(), [&plain[..]]);
+            assert_eq!(got.iter().map(|p| (p.full, p.hd)).collect::<Vec<_>>(), [(false, false)], "{codec:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_codec_that_is_of_no_use_is_not_offered_again() {
+        if av().is_none() || !look().contains(&Codec::Vp9) {
+            return;
+        }
+        let bad = |codec| {
+            (0..4).map(move |_| Piece {
+                codec,
+                data: vec![0; 99].into(),
+                at: Instant::now(),
+                time: 0,
+                key: true,
+                gap: false,
+            })
+        };
+        play(bad(Codec::H264).collect(), None);
+        assert_eq!(refused(), 0, "there is always something that everyone can show");
+        play(bad(Codec::Vp9).collect(), None);
+        assert_eq!(refused(), 1 << Codec::Vp9 as u8);
+        let left = offered(refused());
+        assert!(!left.contains(&Codec::Vp9) && left.contains(&Codec::H264) && left.contains(&Codec::Vp8));
     }
 
     #[test]
@@ -879,7 +1119,7 @@ mod tests {
         while r.waiting.load(Relaxed) > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));
         }
-        std::thread::sleep(2 * APART);
+        std::thread::sleep(Duration::from_millis(50));
         drop(r);
         while done.recv_timeout(Duration::from_secs(5)).is_ok() {}
         let w = screen.pic.lock().unwrap().w;
@@ -892,7 +1132,9 @@ mod tests {
             return;
         }
         let all = || frames().into_iter().filter(|f| f.0 == Codec::H264);
-        let sealed = |f: (Codec, bool, _, Vec<u8>)| Piece { codec: f.0, data: f.3.into(), key: f.1, gap: false };
+        let (at, time) = (Instant::now(), 0);
+        let sealed =
+            |f: (Codec, bool, _, Vec<u8>)| Piece { codec: f.0, data: f.3.into(), at, time, key: f.1, gap: false };
         assert_eq!(play(all().map(sealed).collect(), Some("the key")), (State::Playing, 98, false));
         // Without the first frame there is nothing to begin with, up to the next whole one.
         assert_eq!(play(all().skip(1).take(4).map(sealed).collect(), Some("the key")), (State::Waiting, 0, true));
@@ -917,7 +1159,8 @@ mod queue {
     fn what_waits_has_a_limit() {
         let (tx, rx) = mpsc::channel();
         let mut r = Reel { tx, waiting: Arc::default(), skipped: false, stop: Arc::default() };
-        let piece = |n: usize| Piece { codec: Codec::Vp8, data: vec![0; n].into(), key: true, gap: false };
+        let (at, time) = (Instant::now(), 0);
+        let piece = |n: usize| Piece { codec: Codec::Vp8, data: vec![0; n].into(), at, time, key: true, gap: false };
         (0..200).for_each(|_| r.push(piece(10)));
         assert_eq!(rx.try_iter().count(), BEHIND / LEAST + 1);
         r.waiting.store(0, Relaxed);
