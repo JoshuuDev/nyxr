@@ -90,6 +90,11 @@ impl Desk {
     fn ids(&mut self) -> Vec<Id> {
         self.a.log().msgs.iter().map(|m| m.id).collect()
     }
+    /// So that there is somewhere to go back and forward to.
+    fn open_trail(&mut self) {
+        let visit = |chan| Visit { chan, reading: None };
+        (self.a.trail, self.a.at) = (vec![visit(RANDOM), visit(GENERAL), visit(QUARTZ)], 1);
+    }
     /// The subscriptions sent since the last look.
     fn subs(&self) -> Vec<Value> {
         self.sent.try_iter().filter(|v| v["op"] == 14).map(|mut v| v["d"]["subscriptions"].take()).collect()
@@ -3520,4 +3525,96 @@ fn a_post_shows_nothing_of_a_deleted_or_blocked_first_message() {
     assert!(shows(&mut d, false, false));
     assert!(!shows(&mut d, true, false));
     assert!(!shows(&mut d, false, true));
+}
+
+/// The settings of the first server, which is ours, with a change to a role that isn't saved.
+fn settings_with_a_change(page: crate::admin::Page) -> Desk {
+    use crate::admin::desk::Of;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let g = d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap();
+    g.owner = ME;
+    g.roles.insert(50, Role { id: 50, name: "Helpers".into(), ..Default::default() });
+    g.roles.insert(51, Role { id: 51, name: "Guides".into(), ..Default::default() });
+    d.a.admin(TEA, page);
+    d.a.desk_set(Of::Role(50), "name", json!("Hosts"));
+    assert!(unsaved(&d));
+    d
+}
+
+fn unsaved(d: &Desk) -> bool {
+    use crate::admin::desk::Of;
+    d.a.window_ref().is_some_and(|a| a.desk.has(Of::Role(50), "name"))
+}
+
+#[test]
+fn no_shortcut_throws_unsaved_settings_away() {
+    use crate::keys::Cmd;
+    let mut d = settings_with_a_change(crate::admin::Page::Roles);
+    d.open_trail();
+    for cmd in [
+        Cmd::Saved,
+        Cmd::Emoji,
+        Cmd::Gifs,
+        Cmd::Inbox,
+        Cmd::Search,
+        Cmd::Find,
+        Cmd::Settings,
+        Cmd::Themes,
+        Cmd::Shortcuts,
+        Cmd::People,
+        Cmd::Mods,
+        Cmd::Back,
+        Cmd::Forward,
+    ] {
+        d.a.run_command(cmd);
+        assert!(unsaved(&d), "{cmd:?} lost them");
+    }
+    for act in [Act::Message(MIRA), Act::Mod(crate::modview::Do::Show(MIRA, 0))] {
+        let name = format!("{act:?}");
+        d.a.act(act);
+        assert!(unsaved(&d), "{name} lost them");
+    }
+}
+
+#[test]
+fn a_deleted_channel_takes_only_its_own_changes_along() {
+    use crate::admin::{desk::Of, Page};
+    let mut d = settings_with_a_change(Page::Channel(RANDOM));
+    d.a.desk_set(Of::Channel(RANDOM), "name", json!("other"));
+    d.on(Ev::ChannelDel(RANDOM));
+    assert!(unsaved(&d));
+    let a = d.a.window_ref().unwrap();
+    assert!(a.page == Page::Channels && !a.desk.changed(Of::Channel(RANDOM)));
+    // With nothing to lose the window closes, as before.
+    let mut d = desk();
+    d.a.admin(TEA, Page::Channel(RANDOM));
+    d.on(Ev::ChannelDel(RANDOM));
+    assert!(d.a.window_ref().is_none());
+}
+
+#[test]
+fn rules_go_with_their_role_and_when_they_were_replaced() {
+    use crate::admin::desk::{News, Of};
+    let mut d = settings_with_a_change(crate::admin::Page::Roles);
+    for chan in [GENERAL, RANDOM] {
+        for who in [50, 51] {
+            d.a.desk_set(Of::Channel(chan), &format!("rule:{who}"), json!({"type": 0, "allow": "1024", "deny": "0"}));
+        }
+    }
+    let has = |d: &Desk, chan, who| d.a.window_ref().unwrap().desk.has(Of::Channel(chan), &format!("rule:{who}"));
+    d.on(Ev::Desk(TEA, Box::new(News::Ruled(GENERAL, 51))));
+    assert!(!has(&d, GENERAL, 51) && has(&d, RANDOM, 51) && has(&d, GENERAL, 50));
+    d.on(Ev::RoleDel { guild: TEA, role: 50 });
+    assert!(!has(&d, GENERAL, 50) && !has(&d, RANDOM, 50) && has(&d, RANDOM, 51));
+}
+
+#[test]
+fn a_failed_save_is_told_after_the_settings_were_closed() {
+    use crate::admin::desk::News;
+    let mut d = desk();
+    d.on(Ev::Desk(TEA, Box::new(News::Saved(vec![], None))));
+    assert!(d.a.toast.is_none());
+    d.on(Ev::Desk(TEA, Box::new(News::Saved(vec![], Some("No room.".into())))));
+    assert_eq!(d.a.toast.as_ref().unwrap().0, "Not everything was saved: No room.");
 }

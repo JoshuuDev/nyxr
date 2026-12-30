@@ -673,6 +673,15 @@ impl App {
                 a.desk.forget(desk::Of::Channel(c));
             }
         }
+        // What else waits to be saved stays.
+        let lost = |a: &&Admin| {
+            a.desk.dirty()
+                && self.d.guild(a.guild).is_some()
+                && a.page.channel().is_some_and(|c| !self.d.channels.contains_key(&c))
+        };
+        if let Some(guild) = self.window_ref().filter(lost).map(|a| a.guild) {
+            return self.admin(guild, Page::Channels);
+        }
         let gone = |p: &Popup| match p {
             Popup::Admin(a) => {
                 self.d.guild(a.guild).is_none() || a.page.channel().is_some_and(|c| !self.d.channels.contains_key(&c))
@@ -769,10 +778,18 @@ impl App {
             self.popup = self.under.take().map(|p| *p);
         }
         let page = self.admin_page();
-        if let Some(change) = r.change.take() {
-            return self.net.job(move |h| Some(Ev::Done(page, change.send(r, h))));
-        }
         let (from, tx) = (self.chan, self.net.tx.clone());
+        if let Some(change) = r.change.take() {
+            let Change::Channel { chan, who, .. } = *change;
+            let guild = self.guild_of(chan);
+            return self.net.job(move |h| {
+                let res = change.send(r, h);
+                if res.is_ok() {
+                    tx(Ev::Desk(guild, Box::new(desk::News::Ruled(chan, who))));
+                }
+                Some(Ev::Done(page, res))
+            });
+        }
         self.net.side(move |h| {
             let body = (!r.body.is_null()).then_some(r.body);
             let res = h.call(r.method, &r.path, body);

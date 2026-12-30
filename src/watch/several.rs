@@ -143,9 +143,9 @@ impl App {
             let tiles = self.overview_tiles();
             let Some(w) = &mut self.watch else { return };
             w.tiles = tiles;
-            let page =
-                if w.grid { w.tiles.iter().position(|t| Arc::ptr_eq(t, &first)).unwrap_or(0) / w.per } else { 0 };
-            return if w.grid { self.camera_page(page) } else { self.video_changed() };
+            // Also when another box was enlarged, or nothing would seem to happen.
+            let page = w.tiles.iter().position(|t| Arc::ptr_eq(t, &first)).unwrap_or(0) / w.per;
+            return self.camera_page(page);
         }
         let at = w.screens();
         let page = at / w.per;
@@ -383,6 +383,40 @@ mod tests {
         assert_eq!(boxes(&a), all, "they are offered again");
         a.voice_state(peer("one", 50, false));
         assert_eq!(boxes(&a).len(), 5);
+    }
+
+    fn paint(a: &mut App) {
+        let (w, h) = a.size;
+        let mut buf = vec![0; (w * h) as usize];
+        let clip = crate::canvas::Rect::new(0, 0, w, h);
+        a.dirty = clip;
+        a.paint(&mut Canvas { buf: &mut buf, w, clip });
+    }
+
+    #[test]
+    fn a_real_click_on_an_offered_stream_watches_it() {
+        let mut a = call(&["one", "two"]);
+        (a.screen, a.chan) = (crate::app::Screen::Main, 7);
+        a.act(Act::CallGrid);
+        paint(&mut a);
+        let offer = |h: &&crate::app::Hit| matches!(&h.act, Act::WatchToo(c) if c == "two");
+        let r = a.hits.iter().find(offer).expect("no box for it").r;
+        a.pointer(r.x + r.w / 2, r.y + r.h / 2);
+        a.down();
+        a.up();
+        assert!(a.watches("two") && !a.watches("one"));
+    }
+
+    #[test]
+    fn a_stream_chosen_while_a_box_is_large_comes_into_view() {
+        let mut a = call(&["one", "two"]);
+        a.act(Act::CallGrid);
+        a.act(Act::Tile(0));
+        assert!(!a.watch.as_ref().unwrap().grid);
+        a.watch("two");
+        let w = a.watch.as_ref().unwrap();
+        assert!(w.shown().iter().any(|t| t.conn == "two" && !t.offer), "it must be on show");
+        assert_eq!(a.watch_keys(), json!(["dm:7:two"]));
     }
 
     #[test]

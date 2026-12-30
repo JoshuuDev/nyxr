@@ -386,9 +386,9 @@ impl App {
     pub fn watch_down(&mut self) -> bool {
         let Some(hold) = self.watch_at() else { return false };
         let (x, y) = self.mouse;
-        let button = self
-            .hit(x, y)
-            .is_some_and(|h| matches!(h.act, Act::Tile(_)) || h.alt.is_none() && !matches!(h.act, Act::Block));
+        let button = self.hit(x, y).is_some_and(|h| {
+            matches!(h.act, Act::Tile(_) | Act::WatchToo(_)) || h.alt.is_none() && !matches!(h.act, Act::Block)
+        });
         if button && matches!(hold, Hold::Move(..)) {
             return false;
         }

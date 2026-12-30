@@ -245,6 +245,9 @@ impl App {
 
     pub fn make_key(&mut self, e: &KeyIn) {
         let Some(Popup::Make(m)) = &mut self.popup else { return };
+        if e.k == K::Enter && m.choosing && !m.q.trim().is_empty() {
+            return self.pick_guest();
+        }
         if e.k == K::Enter {
             let on = m.private && m.kind != 4 && !m.choosing;
             return self.make_act(if on { Do::Next } else { Do::Create });
@@ -252,6 +255,30 @@ impl App {
         if self.line.edit(m.field(), e) {
             self.make_typed();
         }
+    }
+
+    /// Lets in the first who fits what is typed, and is ready for the next.
+    fn pick_guest(&mut self) {
+        let Some(Popup::Make(m)) = &self.popup else { return };
+        let Some(g) = self.d.guild(m.guild) else { return };
+        let q = m.q.trim().to_lowercase();
+        let free = |id: Id| !m.who.contains(&id);
+        let role = Self::ranked(g)
+            .into_iter()
+            .find(|r| r.id != g.id && free(r.id) && r.name.to_lowercase().contains(&q))
+            .map(|r| r.id);
+        // What was found may still be for fewer letters.
+        let fits = |u: &&User| {
+            let name = self.d.user_name(u.id, g.id);
+            [name.as_str(), u.display(), &u.username].iter().any(|n| n.to_lowercase().contains(&q))
+        };
+        let mut people = m.found.iter().flatten().filter(|u| u.id != self.d.me.id && free(u.id));
+        let Some(id) = role.or_else(|| people.find(fits).map(|u| u.id)) else { return };
+        self.make_act(Do::Who(id));
+        if let Some(Popup::Make(m)) = &mut self.popup {
+            m.q.clear();
+        }
+        self.make_typed();
     }
 
     pub fn make_paste(&mut self, s: &str) {
@@ -492,5 +519,45 @@ mod tests {
         assert_eq!(v[1], json!({"id": "20", "type": 0, "allow": (1024 | 1 << 20).to_string(), "deny": "0"}));
         assert_eq!(v[2]["type"], json!(1));
         assert_eq!(doors(9, 0, &[(20, true)])[1]["allow"], json!("1024"));
+    }
+
+    #[test]
+    fn enter_lets_in_who_was_searched_for_before_it_creates() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, crate::app::Config::from_table(Default::default()), 1.);
+        a.headless = true;
+        let mut g = Guild { id: 9, ..Default::default() };
+        g.roles.insert(20, Role { id: 20, name: "Guides".into(), ..Default::default() });
+        a.d.guilds.push(g);
+        let mira = User { id: 5, username: "mira".into(), ..Default::default() };
+        a.popup = Some(Popup::Make(Box::new(Make {
+            guild: 9,
+            name: "den".into(),
+            private: true,
+            choosing: true,
+            found: Some(vec![mira]),
+            ..Default::default()
+        })));
+        let enter = || KeyIn { k: K::Enter, text: String::new(), ctrl: false, shift: false, alt: false };
+        let set = |a: &mut App, q: &str| {
+            if let Some(Popup::Make(m)) = &mut a.popup {
+                m.q = q.into();
+            }
+        };
+        let state = |a: &App| match &a.popup {
+            Some(Popup::Make(m)) => (m.who.clone(), m.q.clone(), m.busy),
+            _ => panic!("it closed"),
+        };
+        set(&mut a, "nobody");
+        a.make_key(&enter());
+        assert_eq!(state(&a), (vec![], "nobody".into(), false));
+        set(&mut a, "Mir");
+        a.make_key(&enter());
+        assert_eq!(state(&a), (vec![5], String::new(), false));
+        set(&mut a, "gui");
+        a.make_key(&enter());
+        assert_eq!(state(&a), (vec![5, 20], String::new(), false));
+        a.make_key(&enter());
+        assert!(state(&a).2, "with nothing typed it creates");
     }
 }

@@ -1897,6 +1897,9 @@ impl App {
         if self.popup.is_some() && by < 0 {
             return self.close();
         }
+        if self.desk_stays() {
+            return;
+        }
         let mut i = self.at;
         while let Some(n) = i.checked_add_signed(by).filter(|n| *n < self.trail.len()) {
             i = n;
@@ -4231,6 +4234,12 @@ impl App {
                 | Act::Viewer(_)
                 | Act::Friends(_)
                 | Act::Threads(..)
+                | Act::Picker(..)
+                | Act::Search
+                | Act::SearchField
+                | Act::Message(_)
+                | Act::Inbox(crate::inbox::Do::Open | crate::inbox::Do::OpenLeft | crate::inbox::Do::Visit(..))
+                | Act::Mod(crate::modview::Do::Show(..))
         );
         if leaves && self.desk_stays() {
             return;

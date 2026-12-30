@@ -120,6 +120,8 @@ pub enum News {
     Shown(Of, String, Option<(Img, u32, u32)>),
     /// A role was given to someone, or taken away.
     Gave(Id, Id, bool),
+    /// What a channel says about someone was replaced at once.
+    Ruled(Id, Id),
     /// Someone whose name was asked for.
     Known(Box<User>),
 }
@@ -235,6 +237,17 @@ impl Desk {
         if let Of::Channel(c) = of {
             self.was.retain(|k, _| k.0 != c);
         }
+    }
+
+    /// The same for what channels say about a role or a person, in one channel or in all.
+    pub fn forget_rule(&mut self, chan: Option<Id>, who: Id) {
+        let key = format!("rule:{who}");
+        for (of, f) in &mut self.new {
+            if matches!(of, Of::Channel(c) if chan.is_none_or(|x| x == *c)) {
+                f.remove(&key);
+            }
+        }
+        self.was.retain(|(c, k), _| *k != key || chan.is_some_and(|x| x != *c));
     }
 
     /// Another page of the same window. What was changed stays.
@@ -868,6 +881,7 @@ impl App {
                     News::Gave(role, user, on) => {
                         a.desk.given.insert((role, user), on);
                     }
+                    News::Ruled(chan, who) => a.desk.forget_rule(Some(chan), who),
                     News::Holders(role, r) => {
                         if let Ok(v) = &r {
                             // What it knows by now needs no reminder.
@@ -919,7 +933,13 @@ impl App {
                 }
             }
         }
-        let Some(a) = self.window().filter(|a| a.guild == guild) else { return };
+        let Some(a) = self.window().filter(|a| a.guild == guild) else {
+            // It was closed meanwhile, but what failed must still be known.
+            if let Some(e) = problem {
+                self.say(format!("Not everything was saved: {e}"));
+            }
+            return;
+        };
         a.desk.busy = false;
         for (of, sent, v) in done {
             match (&mut a.rows, of) {

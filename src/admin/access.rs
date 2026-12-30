@@ -102,6 +102,7 @@ impl App {
     pub(crate) fn role_gone(&mut self, guild: Id, role: Id) {
         let Some(a) = self.window().filter(|a| a.guild == guild) else { return };
         a.desk.forget(desk::Of::Role(role));
+        a.desk.forget_rule(None, role);
         let back = match a.page {
             Page::Role(id) | Page::AsRole(id) if id == role => Page::Roles,
             Page::CopyAccess(c, id) | Page::Access(c, id) if id == role => Page::Access(c, 0),
