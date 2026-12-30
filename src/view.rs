@@ -279,16 +279,30 @@ pub fn guild_rows(d: &Data, g: Id, collapsed: &HashSet<Id>, open: Id) -> Vec<Id>
     let shown = |c: &&Channel| c.guild_id == g && (matches!(c.kind, 0 | 2 | 4 | 5 | 13 | 998) || c.is_forum());
     let mut all: Vec<&Channel> = d.channels.values().filter(shown).collect();
     all.sort_by_key(|c| (c.is_voice(), c.position, c.id));
-    let cats: HashSet<Id> = all.iter().filter(|c| c.kind == 4).map(|c| c.id).collect();
-    let mut out: Vec<Id> = all.iter().filter(|c| c.kind != 4 && !cats.contains(&c.parent_id)).map(|c| c.id).collect();
+    let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
+    for c in all.iter().filter(|c| c.kind == 4) {
+        children.insert(c.id, Vec::new());
+    }
+    let mut out: Vec<Id> = Vec::with_capacity(all.len());
+    for c in all.iter().filter(|c| c.kind != 4) {
+        if let Some(list) = children.get_mut(&c.parent_id) {
+            list.push(c.id);
+        } else {
+            out.push(c.id);
+        }
+    }
     for cat in all.iter().filter(|c| c.kind == 4) {
         out.push(cat.id);
         // What is new stays in sight when the rest is folded away.
         let quiet = d.hushed(cat.id);
-        let kept = |c: &Channel| {
-            !collapsed.contains(&cat.id) || c.id == open || d.badge_mentions(c.id) > 0 || !quiet && d.lit(c.id)
-        };
-        out.extend(all.iter().filter(|c| c.kind != 4 && c.parent_id == cat.id && kept(c)).map(|c| c.id));
+        let folded = collapsed.contains(&cat.id);
+        if let Some(list) = children.get(&cat.id) {
+            for &id in list {
+                if !folded || id == open || d.badge_mentions(id) > 0 || !quiet && d.lit(id) {
+                    out.push(id);
+                }
+            }
+        }
     }
     let threads = d.followed(g, open);
     if threads.is_empty() {
@@ -1435,6 +1449,18 @@ impl App {
             let Some(ch) = self.d.channels.get(&id).cloned() else { continue };
             let cy = r.y + r.h / 2;
             let hit = r.intersect(&list);
+            if !shown && place != Place::Favs && self.typing.is_empty() && !ch.is_dm() {
+                let _ = self.hot(&r);
+                let act = match ch.kind {
+                    4 => Act::Collapse(id),
+                    998 if !ch.url.is_empty() => self.leads(false, &ch.url),
+                    998 => Act::Block,
+                    2 | 13 => Act::Voice(id),
+                    _ => Act::Open(id),
+                };
+                self.hits.push(Hit { r: hit, act, alt: Some(Act::ChanMenu(id)) });
+                continue;
+            }
             if ch.kind == 4 {
                 let n = if t.shape.lowercase_categories { ch.name.to_lowercase() } else { ch.name.clone() };
                 let open = !self.cfg.collapsed.contains(&id);
@@ -1689,7 +1715,11 @@ impl App {
                 8.0
             });
         let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic).clone();
-        let topic = text::plain(&self.cfg.display, &self.veil(&about), &|s| self.d.mention(s, ch.guild_id).0);
+        let topic = if about.is_empty() {
+            String::new()
+        } else {
+            text::plain(&self.cfg.display, &self.veil(&about), &|s| self.d.mention(s, ch.guild_id).0)
+        };
         let mut right = end;
         let search = (Sign::Search, Act::Search, self.search.is_some());
         let mut tools = Vec::new();
@@ -4274,12 +4304,16 @@ impl App {
             let s = if self.people_hidden(chan) { "You can't see the members here." } else { "Loading" };
             self.txt(cv, s, area.x + 2 * pad, area.y + self.px(24.0), area.w - 3 * pad, Face::Small, c.muted);
         }
+        let shown = cv.visible(&area);
         for (i, row) in rows {
             let y = area.y + top + i as i32 * rh - scroll;
             let r = Rect::new(area.x + pad, y, area.w - 2 * pad, rh - if flux { self.px(2.) } else { 0 });
             let x = r.x + pad;
             match row {
                 MemberRow::Group(name, n, role) => {
+                    if !shown {
+                        continue;
+                    }
                     let cy = r.bottom() - self.px(12.);
                     let mut x = x;
                     let group = self.d.guild(guild).and_then(|g| g.roles.get(&role)).filter(|_| role != 0);
@@ -4303,8 +4337,16 @@ impl App {
                     self.txt(cv, &s, x, cy, r.right() - pad - x, Face::Small, c.muted);
                 }
                 MemberRow::Person(id, mark, status) => {
-                    let here = mark != Some(Mark::Away);
                     let hot = self.hot(&r) && self.popup.is_none();
+                    if !shown && !hot {
+                        self.hits.push(Hit {
+                            r: r.intersect(&area),
+                            act: Act::Profile(id),
+                            alt: Some(Act::PersonMenu(id, guild)),
+                        });
+                        continue;
+                    }
+                    let here = mark != Some(Mark::Away);
                     if hot {
                         cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
                     }

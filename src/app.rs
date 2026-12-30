@@ -2764,6 +2764,7 @@ impl App {
                     if known {
                         self.lay.clear();
                     }
+                    self.all();
                 }
             }
         }
@@ -3915,11 +3916,14 @@ impl App {
             let guild = self.guild_of(m.channel_id);
             people_in(&m).skip(1).for_each(|u| self.ask.want(guild, u));
         }
+        let has_thread = m.thread.is_some();
         self.take_threads(m.channel_id, std::iter::once(&mut m));
         self.links_seen(std::iter::once(m.displayed()));
         let (id, chan) = (m.id, m.channel_id);
         let mine = m.author.id == self.d.me.id;
+        let typing_before = self.typing.len();
         self.typing.retain(|t| (t.0, t.1) != (chan, m.author.id));
+        let typing_changed = self.typing.len() != typing_before;
         if let Some(n) = m.nonce.as_str().filter(|_| mine) {
             self.pending.retain(|p| p.nonce != n);
         }
@@ -3940,6 +3944,7 @@ impl App {
         if !mine && !blocked {
             self.unread_came(&m);
         }
+        let was_unread = self.d.unread(chan);
         let Some(c) = self.d.channels.get_mut(&chan) else { return };
         let before = c.last_message_id;
         c.last_message_id = before.max(id);
@@ -4031,7 +4036,38 @@ impl App {
         if looking {
             self.want_ack();
         }
-        self.all();
+        // Only repaint what this message can actually change.
+        let full = self.screen != Screen::Main
+            || self.popup.is_some()
+            || self.tip.is_some()
+            || self.search.is_some()
+            || self.modview.is_some()
+            || self.in_forum()
+            || c.is_thread()
+            || has_thread
+            || back
+            || self.area_msgs.empty();
+        if full {
+            self.all();
+        } else if chan == self.chan {
+            self.dirty = self.dirty.union(&self.area_msgs);
+            if mine || typing_changed {
+                self.dirty = self.dirty.union(&self.lay.draft);
+            }
+            if typing_changed || !looking {
+                if self.cfg.tabs.is_some() {
+                    self.all();
+                } else {
+                    self.dirty = self.dirty.union(&self.area_side).union(&self.area_rail);
+                }
+            }
+        } else if !was_unread || ping || c.is_dm() || typing_changed || mine {
+            if self.cfg.tabs.is_some() {
+                self.all();
+            } else {
+                self.dirty = self.dirty.union(&self.area_rail).union(&self.area_side);
+            }
+        }
     }
 
     /// Tells about something that is not a message.
@@ -6367,5 +6403,177 @@ mod tests {
         assert!(!d.pings_me(&m));
         m.mentions.push(User { id: 1, ..Default::default() });
         assert!(d.pings_me(&m));
+    }
+
+    #[test]
+    fn background_messages_only_dirty_the_lists_when_something_changes() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::from_table(Default::default()), 1.);
+        a.headless = true;
+        a.screen = Screen::Main;
+        a.d.me.id = 1;
+        a.d.guilds.push(Guild { id: 9, name: "G".into(), ..Default::default() });
+        a.d.channels.insert(10, Channel { id: 10, guild_id: 9, name: "open".into(), ..Default::default() });
+        a.d.channels.insert(11, Channel { id: 11, guild_id: 9, name: "other".into(), ..Default::default() });
+        a.chan = 10;
+        a.place = Place::Guild(9);
+        a.resize(1200, 800, 1.);
+        a.area_rail = Rect::new(0, 0, 64, 800);
+        a.area_side = Rect::new(64, 0, 220, 800);
+        a.area_msgs = Rect::new(284, 48, 700, 680);
+        a.dirty = Rect::default();
+        let msg = |id, channel_id| Message {
+            id,
+            channel_id,
+            guild_id: 9,
+            author: User { id: 2, username: "bob".into(), ..Default::default() },
+            content: "hi".into(),
+            ..Default::default()
+        };
+        // First unread message in another channel dirties rail and sidebar, not chat.
+        a.on_ev(Ev::Create(Box::new(msg(100, 11))));
+        assert!(a.dirty == a.area_rail.union(&a.area_side));
+        // A second message in that already-unread channel needs no repaint at all.
+        a.dirty = Rect::default();
+        a.on_ev(Ev::Create(Box::new(msg(101, 11))));
+        assert!(a.dirty.empty());
+        // A message in the open channel dirties only the message list.
+        a.on_ev(Ev::Create(Box::new(msg(102, 10))));
+        assert!(a.dirty == a.area_msgs);
+    }
+
+    #[test]
+    fn chat_partial_repaints_leave_no_stale_pixels_and_keep_off_clip_hits() {
+        use crate::canvas::Canvas;
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::from_table(Default::default()), 1.);
+        a.headless = true;
+        a.focused = true;
+        a.screen = Screen::Main;
+        a.d.me = User { id: 1, username: "me".into(), ..Default::default() };
+        a.d.guilds.push(Guild { id: 9, name: "G".into(), ..Default::default() });
+        a.d.channels.insert(10, Channel { id: 10, guild_id: 9, name: "open".into(), ..Default::default() });
+        a.d.channels.insert(11, Channel { id: 11, guild_id: 9, name: "other".into(), ..Default::default() });
+        a.d.users.insert(2, User { id: 2, username: "bob".into(), ..Default::default() });
+        a.chan = 10;
+        a.place = Place::Guild(9);
+        a.cfg.people = true;
+        a.people = Some(People {
+            guild: 9,
+            chan: 10,
+            thread: false,
+            rows: HashMap::from([
+                (0, MemberRow::Group("Online".into(), 1, 0)),
+                (1, MemberRow::Person(2, Some(Mark::Online), String::new())),
+            ]),
+            total: 2,
+            scroll: 0.0,
+            asked: vec![],
+            all: vec![],
+        });
+        let mut log = Log { loaded: true, ..Default::default() };
+        log.msgs.push(Message {
+            id: 100 << 22,
+            channel_id: 10,
+            guild_id: 9,
+            author: User { id: 2, username: "bob".into(), ..Default::default() },
+            content: "hello".into(),
+            ..Default::default()
+        });
+        a.logs.insert(10, log);
+        a.resize(1200, 800, 1.);
+
+        let check = |a: &mut App, buf: &mut Vec<u32>, label: &str| {
+            let (w, h) = a.size;
+            let full = Rect::new(0, 0, w, h);
+            let resized = buf.len() != (w * h) as usize;
+            if resized {
+                *buf = vec![0; (w * h) as usize];
+            }
+            let dirty = std::mem::take(&mut a.dirty).intersect(&full);
+            let clip = if resized { full } else { dirty };
+            if !clip.empty() {
+                a.paint(&mut Canvas { buf, w, clip });
+            }
+            let mut fresh = vec![0; (w * h) as usize];
+            a.paint(&mut Canvas { buf: &mut fresh, w, clip: full });
+            assert!(*buf == fresh, "stale pixels after {label} (clip {clip:?})");
+        };
+
+        let side_hits = |a: &App| -> Vec<(Rect, u8, Id)> {
+            a.hits
+                .iter()
+                .filter(|h| !a.area_msgs.contains(h.r.x, h.r.y))
+                .filter_map(|h| match h.act {
+                    Act::Open(id) if id == 10 || id == 11 => Some((h.r, 1, id)),
+                    Act::Profile(2) => Some((h.r, 2, 2)),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let mut buf = Vec::new();
+        check(&mut a, &mut buf, "initial");
+        let full_side_hits = side_hits(&a);
+        assert_eq!(full_side_hits.len(), 3);
+
+        // New message in open channel triggers partial repaint of area_msgs only; off-clip hits stay intact.
+        let m2_id = 200 << 22;
+        a.on_ev(Ev::Create(Box::new(Message {
+            id: m2_id,
+            channel_id: 10,
+            guild_id: 9,
+            author: User { id: 2, username: "bob".into(), ..Default::default() },
+            content: "second message".into(),
+            ..Default::default()
+        })));
+        assert!(a.dirty == a.area_msgs);
+        let partial_clip = std::mem::take(&mut a.dirty);
+        let w = a.size.0;
+        a.paint(&mut Canvas { buf: &mut buf, w, clip: partial_clip });
+        assert_eq!(side_hits(&a), full_side_hits);
+        let mut fresh = vec![0; buf.len()];
+        a.paint(&mut Canvas { buf: &mut fresh, w, clip: Rect::new(0, 0, a.size.0, a.size.1) });
+        assert!(buf == fresh, "stale pixels after new message");
+
+        // Edit message.
+        a.on_ev(Ev::Update(Box::new(MessagePatch {
+            id: m2_id,
+            channel_id: 10,
+            content: Some("edited message".into()),
+            ..Default::default()
+        })));
+        check(&mut a, &mut buf, "edit");
+
+        // Reaction add and remove.
+        let rev = ReactionEv {
+            user_id: 1,
+            channel_id: 10,
+            message_id: m2_id,
+            emoji: Emoji { id: 0, name: "👍".into(), animated: false },
+        };
+        a.on_ev(Ev::Reaction { ev: rev.clone(), add: true });
+        check(&mut a, &mut buf, "reaction add");
+        a.on_ev(Ev::Reaction { ev: rev, add: false });
+        check(&mut a, &mut buf, "reaction remove");
+
+        // Delete message.
+        a.on_ev(Ev::Delete { channel: 10, ids: vec![m2_id] });
+        check(&mut a, &mut buf, "delete");
+
+        // Open and close a menu popup.
+        a.popup = Some(Popup::Menu { x: 400, y: 200, items: vec![("Item".into(), Act::Block)] });
+        a.all();
+        check(&mut a, &mut buf, "menu open");
+        a.popup = None;
+        a.all();
+        check(&mut a, &mut buf, "menu close");
+
+        // Theme change and resize.
+        std::rc::Rc::make_mut(&mut a.theme).colors.bg = 0xff18_1c24;
+        a.all();
+        check(&mut a, &mut buf, "theme change");
+        a.resize(960, 640, 1.);
+        check(&mut a, &mut buf, "resize");
     }
 }
