@@ -143,6 +143,9 @@ pub struct Cache {
     /// Long ones that are shown whole.
     whole: HashSet<Id>,
     day: i64,
+    tz_min: i64,
+    /// Local day number cached per 15-minute UTC bucket to avoid repeated localtime_r calls.
+    days: HashMap<i64, i64>,
     /// Only messages containing relative times need another layout on a timer.
     changes: HashMap<Id, i64>,
 }
@@ -155,6 +158,21 @@ impl Cache {
         self.heights.clear();
         self.cards.clear();
         self.tall.clear();
+        self.days.clear();
+    }
+
+    fn local_day(&mut self, secs: i64) -> i64 {
+        // Every timezone offset and DST shift falls on a 15-minute boundary.
+        let bucket = secs.div_euclid(900);
+        if let Some(&day) = self.days.get(&bucket) {
+            return day;
+        }
+        if self.days.len() >= 512 {
+            self.days.clear();
+        }
+        let day = crate::local(secs).0;
+        self.days.insert(bucket, day);
+        day
     }
     /// Other messages are looked for, or none.
     pub fn forget_found(&mut self) {
@@ -167,13 +185,14 @@ impl Cache {
         self.cards.clear();
         self.tall.clear();
     }
-    /// "today" is part of what is laid out. Says whether it is another day.
-    pub fn turn(&mut self, day: i64) -> bool {
-        let new = std::mem::replace(&mut self.day, day) != day;
-        if new {
+    /// "today" is part of what is laid out. Says whether it is another day or timezone offset.
+    pub fn turn(&mut self, day: i64, tz_min: i64) -> bool {
+        let new_day = std::mem::replace(&mut self.day, day) != day;
+        let new_tz = std::mem::replace(&mut self.tz_min, tz_min) != tz_min;
+        if new_day || new_tz {
             self.clear();
         }
-        new
+        new_day || new_tz
     }
     pub fn forget(&mut self, id: Id) {
         self.lays.remove(&id);
@@ -566,7 +585,8 @@ impl App {
             }
             self.lay.lays.contains_key(id)
         });
-        if self.lay.turn(day) {
+        let tz_min = day * 1440 + hour as i64 * 60 + min as i64 - now.div_euclid(60);
+        if self.lay.turn(day, tz_min) {
             self.midnight = None;
             if !whole {
                 self.all();
@@ -2260,12 +2280,12 @@ impl App {
         self.fluxer() && !m.reactions.is_empty() && self.may_react(m)
     }
 
-    fn flags(&self, log: &Log, i: usize) -> u8 {
+    fn flags(&mut self, log: &Log, i: usize) -> u8 {
         let m = &log.msgs[i];
         let mut f = if self.reaction_button(m) { ADD_REACTION } else { 0 };
         let Some(p) = i.checked_sub(1).map(|i| &log.msgs[i]) else { return f | HEAD | DAY };
         let (a, b) = (unix_secs(p.id), unix_secs(m.id));
-        if crate::local(a).0 != crate::local(b).0 {
+        if a.div_euclid(900) != b.div_euclid(900) && self.lay.local_day(a) != self.lay.local_day(b) {
             f |= DAY | HEAD;
         }
         if log.mark != 0 && p.id <= log.mark && m.id > log.mark {
@@ -5659,5 +5679,27 @@ mod tests {
         assert_eq!(fit(4000, 2000, 400, 300, 1.0), (400, 200));
         assert_eq!(fit(10, 10, 400, 300, 1.0), (24, 24));
         assert_eq!(fit(1, 90000, 400, 300, 1.0).1, 300);
+    }
+
+    #[test]
+    fn cached_local_day_matches_system_local_across_a_day_and_resets_on_day_or_tz_change() {
+        let mut cache = Cache::default();
+        let base = 1_700_000_000i64;
+        for step in (0..=90_000).step_by(300) {
+            let t = base + step;
+            assert_eq!(cache.local_day(t), crate::local(t).0);
+        }
+        assert!(!cache.days.is_empty());
+        // Midnight crossing clears cached day numbers.
+        assert!(cache.turn(20_000, 120));
+        assert!(cache.days.is_empty());
+        let _ = cache.local_day(base);
+        assert!(!cache.days.is_empty());
+        // Same day, same timezone offset keeps cache intact.
+        assert!(!cache.turn(20_000, 120));
+        assert!(!cache.days.is_empty());
+        // Same day, different timezone offset clears cached day numbers.
+        assert!(cache.turn(20_000, 180));
+        assert!(cache.days.is_empty());
     }
 }

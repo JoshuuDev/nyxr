@@ -1103,7 +1103,7 @@ fn a_new_day_lays_messages_out_again() {
     d.a.dirty = Rect::new(0, 0, 10, 10);
     d.paint();
     assert!(d.a.dirty.empty());
-    d.a.lay.turn(1);
+    d.a.lay.turn(1, 0);
     d.a.dirty = Rect::new(0, 0, 10, 10);
     // Asleep over midnight, the computer would wake too late for the next one.
     d.a.midnight = Some(wake + Duration::from_secs(90_000));
