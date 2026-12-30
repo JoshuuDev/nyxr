@@ -615,7 +615,8 @@ impl App {
         let t = self.theme.clone();
         let (w, h) = self.size;
         self.popup_goes(cv);
-        if self.screen != Screen::Main {
+        // The main view covers all of it itself, unless its lists let something through.
+        if self.screen != Screen::Main || (t.colors.rail & t.colors.sidebar) >> 24 != 255 {
             cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
         }
         match self.screen.clone() {

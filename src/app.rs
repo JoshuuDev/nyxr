@@ -4054,7 +4054,8 @@ impl App {
             if mine || typing_changed {
                 self.dirty = self.dirty.union(&self.lay.draft);
             }
-            if typing_changed || !looking {
+            // Chats are listed by their last message.
+            if typing_changed || !looking || mine || c.is_dm() {
                 if self.cfg.tabs.is_some() {
                     self.all();
                 } else {
@@ -6443,6 +6444,35 @@ mod tests {
     }
 
     #[test]
+    fn a_message_in_the_open_chat_repaints_the_order_of_chats() {
+        let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
+        let mut a = App::new(net, Config::from_table(Default::default()), 1.);
+        a.headless = true;
+        a.focused = true;
+        a.screen = Screen::Main;
+        a.d.me.id = 1;
+        for (id, last) in [(10, 50), (11, 60)] {
+            a.d.channels.insert(id, Channel { id, kind: 1, last_message_id: last, ..Default::default() });
+        }
+        a.chan = 10;
+        a.place = Place::Dms;
+        a.resize(1200, 800, 1.);
+        a.area_side = Rect::new(64, 0, 220, 800);
+        a.area_msgs = Rect::new(284, 48, 700, 680);
+        a.dirty = Rect::default();
+        assert_eq!(a.d.dms(), [11, 10]);
+        a.on_ev(Ev::Create(Box::new(Message {
+            id: 100,
+            channel_id: 10,
+            author: User { id: 2, username: "bob".into(), ..Default::default() },
+            content: "hi".into(),
+            ..Default::default()
+        })));
+        assert_eq!(a.d.dms(), [10, 11]);
+        assert!(a.dirty.intersect(&a.area_side) == a.area_side);
+    }
+
+    #[test]
     fn chat_partial_repaints_leave_no_stale_pixels_and_keep_off_clip_hits() {
         use crate::canvas::Canvas;
         let (net, _, _) = crate::net::fake("http://127.0.0.1:1".into());
@@ -6568,6 +6598,13 @@ mod tests {
         a.popup = None;
         a.all();
         check(&mut a, &mut buf, "menu close");
+
+        // Lists that let the background through don't pile up.
+        std::rc::Rc::make_mut(&mut a.theme).colors.sidebar = 0x8022_3344;
+        a.all();
+        check(&mut a, &mut buf, "see-through lists");
+        a.all();
+        check(&mut a, &mut buf, "see-through lists again");
 
         // Theme change and resize.
         std::rc::Rc::make_mut(&mut a.theme).colors.bg = 0xff18_1c24;

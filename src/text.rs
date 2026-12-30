@@ -789,7 +789,7 @@ impl Label {
     }
 }
 
-/// Fast non-cryptographic hasher for small bounded UI caches (labels and cap heights).
+/// Fast hasher to look up keys that are compared in full. Too weak to stand in for a text.
 #[derive(Default)]
 struct FastHasher(u64);
 
@@ -1170,8 +1170,9 @@ impl Fonts {
     }
 
     fn label_key(s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> (u64, u32, u32) {
-        use std::hash::{Hash, Hasher};
-        let mut h = FastHasher::default();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // Nothing compares the text itself, so this one has to tell all of them apart.
+        let mut h = DefaultHasher::new();
         (s, family, bold, middle).hash(&mut h);
         (h.finish(), size.to_bits(), max_w.max(1) as u32)
     }
@@ -1243,8 +1244,8 @@ impl Fonts {
 
     /// How tall its capitals are.
     pub fn cap(&mut self, family: &str, size: f32, bold: bool) -> i32 {
-        use std::hash::{Hash, Hasher};
-        let mut h = FastHasher::default();
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
         (family, bold).hash(&mut h);
         let key = (h.finish(), size.to_bits());
         if let Some(n) = self.caps.get(&key) {
@@ -1839,5 +1840,16 @@ mod font_tests {
         );
         let coloured = buf.iter().filter(|p| (*p >> 16 & 255).abs_diff(*p & 255) > 40).count();
         assert!(coloured > 50, "{coloured} pixels");
+    }
+
+    #[test]
+    fn names_that_are_almost_alike_keep_their_own_label() {
+        let mut seen = HashSet::new();
+        for a in 'a'..='z' {
+            for b in 'a'..='z' {
+                let s = format!("general{a}{b}chat");
+                assert!(seen.insert(Fonts::label_key(&s, "Inter", 14., false, 200, false)), "{s}");
+            }
+        }
     }
 }
