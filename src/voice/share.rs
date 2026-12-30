@@ -118,6 +118,7 @@ impl Slot {
         let mut refresh = began;
         let mut encoder = None;
         let mut bad = 0;
+        let mut preview_buf = Arc::default();
         let take = |pic: crate::os::CameraFrame| {
             if self.stop.load(Relaxed) || self.frame.lock().unwrap().is_some() {
                 return Ok(());
@@ -133,10 +134,13 @@ impl Slot {
             }
             bad = 0;
             if !preview.asleep.load(Relaxed) && !preview.fresh() {
-                e.mirror(&mut preview.pic.lock().unwrap());
+                e.mirror(Arc::make_mut(&mut preview_buf));
+                std::mem::swap(&mut *preview.pic.lock().unwrap(), &mut preview_buf);
                 if preview.preview() {
                     tell(News::Picture);
                 }
+            } else if preview.asleep.load(Relaxed) {
+                preview_buf = Arc::default();
             }
             let now = Instant::now();
             let whole = self.whole.swap(false, Relaxed) || now >= refresh;

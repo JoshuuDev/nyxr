@@ -324,7 +324,7 @@ impl Drop for Decoder {
 // ---- watching ----
 
 /// A picture: brightness, and two of colour with half the width and height.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Picture {
     pub w: usize,
     pub h: usize,
@@ -357,7 +357,7 @@ impl Picture {
 /// What we share ourselves, small, for the window.
 pub struct Own {
     to: Arc<Screen>,
-    next: Picture,
+    next: Arc<Picture>,
     /// There is something that it doesn't show yet.
     pub stale: bool,
     last: Option<Instant>,
@@ -365,7 +365,7 @@ pub struct Own {
 
 impl Own {
     pub fn new(to: Arc<Screen>) -> Own {
-        Own { to, next: Picture::default(), stale: false, last: None }
+        Own { to, next: Arc::default(), stale: false, last: None }
     }
 
     /// Ten times a second is enough to see what is shared. Says whether there is news.
@@ -375,7 +375,7 @@ impl Own {
             return false;
         }
         (self.stale, self.last) = (false, Some(Instant::now()));
-        copy(&mut self.next);
+        copy(Arc::make_mut(&mut self.next));
         let mut pic = self.to.pic.lock().unwrap();
         // On a screen that shows this window, each preview would lead to another.
         if (pic.w, pic.h) == (self.next.w, self.next.h) && pic.planes == self.next.planes {
@@ -407,7 +407,7 @@ pub struct Screen {
     pub portrait: bool,
     pub local: bool,
     pub user: u64,
-    pub pic: Mutex<Picture>,
+    pub pic: Mutex<Arc<Picture>>,
     #[cfg(windows)]
     pub problem: Mutex<String>,
     state: AtomicU8,
@@ -465,9 +465,12 @@ impl Screen {
         self.asleep.store(true, Relaxed);
         self.clear(State::Waiting);
     }
+    pub fn frame(&self) -> Arc<Picture> {
+        self.pic.lock().unwrap().clone()
+    }
     pub(super) fn clear(&self, state: State) -> bool {
         let mut pic = self.pic.lock().unwrap();
-        *pic = Picture::default();
+        *pic = Arc::default();
         self.fresh.store(false, Relaxed);
         self.set(state)
     }
@@ -481,7 +484,7 @@ impl Screen {
     }
     /// For tests: a picture without a call.
     pub fn show(&self, p: Picture) {
-        *self.pic.lock().unwrap() = p;
+        *self.pic.lock().unwrap() = Arc::new(p);
         self.set(State::Playing);
     }
 }
@@ -522,7 +525,18 @@ impl Reel {
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
         crate::net::spawn("screen", move || {
-            let mut p = Player { screen, secret, tell, nudge, dec: None, need: true, asked: None, bad: 0, told: None };
+            let mut p = Player {
+                screen,
+                secret,
+                tell,
+                nudge,
+                dec: None,
+                buf: Arc::default(),
+                need: true,
+                asked: None,
+                bad: 0,
+                told: None,
+            };
             p.run(&rx, &left, &done);
             // What it took goes back to the system.
             drop(p);
@@ -557,6 +571,8 @@ struct Player<T, N> {
     tell: T,
     nudge: N,
     dec: Option<Decoder>,
+    /// Reused picture buffer so decoding never blocks the window while it draws.
+    buf: Arc<Picture>,
     /// Nothing can be shown before the next whole picture.
     need: bool,
     asked: Option<Instant>,
@@ -629,15 +645,21 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
 
     fn publish(&mut self, stop: &AtomicBool) {
         let Some(d) = &mut self.dec else { return };
+        if stop.load(Relaxed) || self.screen.asleep.load(Relaxed) {
+            self.buf = Arc::default();
+            return;
+        }
+        if let Err(e) = d.give(Arc::make_mut(&mut self.buf)) {
+            return self.stuck(&e, true);
+        }
         let given = {
             let mut p = self.screen.pic.lock().unwrap();
             if stop.load(Relaxed) || self.screen.asleep.load(Relaxed) {
+                drop(p);
+                self.buf = Arc::default();
                 return;
             }
-            if let Err(e) = d.give(&mut p) {
-                drop(p);
-                return self.stuck(&e, true);
-            }
+            std::mem::swap(&mut *p, &mut self.buf);
             self.screen.set(State::Playing);
             !self.screen.fresh.swap(true, Relaxed)
         };
@@ -647,6 +669,7 @@ impl<T: Fn(), N: Fn()> Player<T, N> {
             self.told = Some(Instant::now());
             (self.tell)();
         } else if self.told.is_some_and(|t| t.elapsed() > UNSEEN) && !self.screen.asleep.swap(true, Relaxed) {
+            self.buf = Arc::default();
             (self.nudge)();
         }
     }
@@ -918,5 +941,33 @@ mod queue {
         let got: Vec<Piece> = rx.try_iter().collect();
         assert!(got[0].gap && !got[1].gap, "what was left out is known");
         assert!(got.iter().map(Piece::cost).sum::<usize>() <= BEHIND + (3 << 20));
+    }
+
+    #[test]
+    fn screen_frame_is_never_mutated_while_drawn_and_reuses_buffers_when_released() {
+        let screen = Screen::new("s", 1);
+        let mut buf: Arc<Picture> = Arc::default();
+        let publish = |buf: &mut Arc<Picture>, fill: u8| {
+            let p = Arc::make_mut(buf);
+            *p = Picture::sample(64, 36);
+            p.planes[0].fill(fill);
+            std::mem::swap(&mut *screen.pic.lock().unwrap(), buf);
+        };
+        publish(&mut buf, 10);
+        // Reader holds frame 10 while frame 20 and frame 30 are published.
+        let held = screen.frame();
+        assert!(held.planes[0].iter().all(|&v| v == 10));
+        publish(&mut buf, 20);
+        publish(&mut buf, 30);
+        assert!(held.planes[0].iter().all(|&v| v == 10));
+        assert!(screen.frame().planes[0].iter().all(|&v| v == 30));
+        drop(held);
+        // Once dropped, both slots have unique ownership so swap reuses them without extra copies.
+        publish(&mut buf, 40);
+        let ptr_before = Arc::as_ptr(&buf);
+        let live_before = Arc::as_ptr(&*screen.pic.lock().unwrap());
+        publish(&mut buf, 50);
+        assert_eq!(Arc::as_ptr(&*screen.pic.lock().unwrap()), ptr_before);
+        assert_eq!(Arc::as_ptr(&buf), live_before);
     }
 }
