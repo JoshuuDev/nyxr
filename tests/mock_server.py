@@ -1044,6 +1044,9 @@ class H(BaseHTTPRequestHandler):
             if text == "!cameras":
                 for i in [1, 2, 3, 5]:
                     emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_video=True, self_stream=i == 3))
+            if text == "!streams":
+                for i in [1, 2, 3, 5]:
+                    emit("VOICE_STATE_UPDATE", in_voice(USERS[i], LOUNGE["id"], G0["id"], self_stream=True))
             if text == "!devices":
                 # Mira comes with a phone, Jonas shares from his second device, and we are there elsewhere too.
                 for u, conn, kw in [(USERS[1], "bison-rudd-9pm0", {"is_mobile": True, "self_mute": True, "self_deaf": True}),

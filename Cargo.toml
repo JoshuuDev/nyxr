@@ -1,6 +1,6 @@
 [package]
 name = "nyxr"
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 description = "A small native client for Fluxer"
 license = "AGPL-3.0-or-later"
@@ -82,6 +82,9 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAppleEventDescriptor", "NSAppleEventManager", "NSBundle", "NSData", "NSDictionary", "NSError", "NSObject", "NSString", "NSURL", "NSUUID"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 objc2-video-toolbox = { version = "0.3", default-features = false, features = ["std", "VTDecompressionSession", "VTErrors", "objc2-core-media", "objc2-core-video"] }
+
+[patch.crates-io]
+str0m = { path = "vendor/str0m" }
 
 [profile.dev]
 debug = "line-tables-only"

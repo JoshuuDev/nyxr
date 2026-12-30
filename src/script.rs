@@ -345,6 +345,11 @@ pub fn run(path: &str) {
                 a.pop_redraw();
             }
             "pop-move" => a.pop_move(n[0], n[1]),
+            "pop-press" => {
+                a.pop_move(n[0], n[1]);
+                a.pop_down();
+                a.pop_up(false);
+            }
             "pop-hidden" => a.pop_hidden(n[0] != 0),
             "pop-full" => a.pop_set_full(n[0] != 0),
             "pop-close" => a.watch_pop(false),

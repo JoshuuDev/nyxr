@@ -316,6 +316,9 @@ impl App {
             if self.has_cameras() {
                 v.push(("Watch cameras".into(), Act::Cameras));
             }
+            if self.may_choose(self.watch.as_ref()) {
+                v.push(("Choose streams".into(), Act::ChooseStreams));
+            }
             if c.live {
                 v.push(("Show everyone".into(), Act::CallGrid));
             }

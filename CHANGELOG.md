@@ -41,6 +41,18 @@
   on, reports also have the requests, errors and who joined or left voice in the last five
   minutes, without your session or what anyone wrote. Reporting a problem can have a key in Settings, Keys.
 
+## 0.9.0
+
+- Watch several shared screens side by side, up to four at a time. Press **Choose
+  streams** above a stream and tick who you want to see. Each has its own volume, and it
+  works in the pop-out window too.
+
+## 0.8.2
+
+- Watching a stream over a bad connection stops far less. nyxr gave up on what got lost
+  after about a third of a second, even if the server was still sending it again, and then
+  skipped pictures until a whole new one came.
+
 ## 0.8.1
 
 - nyxr starts from the menu of desktops that don't look for programs in `~/.local/bin`,
