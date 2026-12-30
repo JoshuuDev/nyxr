@@ -2275,6 +2275,14 @@ impl App {
         f
     }
 
+    /// When a message came, with its day unless that is clear without it.
+    pub(crate) fn stamped(&self, at: i64) -> String {
+        if !self.fluxer() && crate::local(at).0 == self.lay.day {
+            return self.cfg.display.clock(at);
+        }
+        self.cfg.display.by_name(at, self.lay.day)
+    }
+
     fn height(&mut self, log: &Log, i: usize, width: i32) -> i32 {
         let m = &log.msgs[i];
         let f = self.flags(log, i);
@@ -3597,6 +3605,7 @@ impl App {
             // Muted text that wraps, with the time after it.
             let mut runs = system::line(m, &self.d, guild);
             runs.push(Run { text: "  ".into(), st: 0, span: None });
+            let when = if compact { when } else { self.stamped(at) };
             runs.push(Run { text: when, st: 0, span: Some(Span::When(at)) });
             let text = self.rich(&runs, self.theme.fonts.size * 0.95, c.muted, w, guild, false);
             let (tw, th) = (text.w, text.h);
@@ -3702,8 +3711,8 @@ impl App {
             if icon.is_some() {
                 name_w -= icon_size + gap;
             }
-            let when = if self.fluxer() && !compact && f & display::SAMPLE == 0 {
-                let full = self.cfg.display.by_name(at, self.lay.day);
+            let when = if !compact && f & display::SAMPLE == 0 {
+                let full = self.stamped(at);
                 if !separate && name_w - self.tw(&full, Face::MsgSmall) - gap >= self.px(72.) {
                     full
                 } else {

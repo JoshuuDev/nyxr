@@ -4,6 +4,7 @@
 
 - An enlarged stream stays where you put it. In some window sizes it crept towards a
   corner by itself.
+- Older messages show their date beside the time, in every layout.
 
 ## 0.9.0
 

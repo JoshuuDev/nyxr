@@ -246,6 +246,18 @@ fn timestamps_follow_the_chat_clock_when_it_changes() {
 }
 
 #[test]
+fn older_messages_say_their_day() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.paint();
+    let now = crate::now();
+    let (old, clock) = (now - 40 * 86400, |d: &Desk, t| d.a.cfg.display.clock(t));
+    assert!(!d.a.fluxer());
+    assert_eq!(d.a.stamped(old), format!("{} at {}", crate::date(old), clock(&d, old)));
+    assert_eq!(d.a.stamped(now), clock(&d, now));
+}
+
+#[test]
 fn show_more_anchors_the_first_line_and_lasts_for_this_visit() {
     for code in [false, true] {
         let mut d = desk();
