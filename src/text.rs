@@ -848,6 +848,40 @@ impl Label {
     }
 }
 
+/// Fast hasher to look up keys that are compared in full. Too weak to stand in for a text.
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl std::hash::Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        // SplitMix64 finalizer so 64-bit keys in `labels` avalanche well.
+        let mut z = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = self.0;
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        for &c in chunks {
+            h = (h.rotate_left(5) ^ u64::from_ne_bytes(c)).wrapping_mul(K);
+        }
+        for &b in tail {
+            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHasher>>;
+
 pub struct Fonts {
     pub fs: FontSystem,
     /// The font list before any font was opened, to start over from.
@@ -863,9 +897,9 @@ pub struct Fonts {
     met: Vec<&'static str>,
     sought: HashSet<(fontdb::ID, Weight)>,
     cache: SwashCache,
-    labels: HashMap<(u64, u32, u32), Label>,
+    labels: FastMap<(u64, u32, u32), Label>,
     /// How tall capitals are, for a font and size.
-    caps: HashMap<(u64, u32), i32>,
+    caps: FastMap<(u64, u32), i32>,
     advance: HashMap<String, f32>,
     /// What was typed before in fields that are editors. It goes wherever their fonts go.
     pub pages: crate::undo::Pages,
@@ -890,8 +924,8 @@ impl Fonts {
             met: vec![],
             sought: HashSet::new(),
             cache: SwashCache::new(),
-            labels: HashMap::new(),
-            caps: HashMap::new(),
+            labels: FastMap::default(),
+            caps: FastMap::default(),
             advance: HashMap::new(),
             pages: Default::default(),
         }
@@ -1067,8 +1101,8 @@ impl Fonts {
     pub fn trim(&mut self) {
         self.previewing = false;
         self.close();
-        self.labels = HashMap::new();
-        self.caps = HashMap::new();
+        self.labels = FastMap::default();
+        self.caps = FastMap::default();
         self.cache = SwashCache::new();
     }
 
@@ -1202,17 +1236,36 @@ impl Fonts {
         TextBlock { buf, spans: vec![], veiled: vec![], w: w.ceil() as i32, h: h.ceil() as i32 }
     }
 
-    fn label(&mut self, s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> (u64, u32, u32) {
+    fn label_key(s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> (u64, u32, u32) {
         use std::hash::{DefaultHasher, Hash, Hasher};
+        // Nothing compares the text itself, so this one has to tell all of them apart.
         let mut h = DefaultHasher::new();
         (s, family, bold, middle).hash(&mut h);
-        let key = (h.finish(), size.to_bits(), max_w.max(1) as u32);
+        (h.finish(), size.to_bits(), max_w.max(1) as u32)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_label(
+        &mut self,
+        key: (u64, u32, u32),
+        s: &str,
+        family: &str,
+        size: f32,
+        bold: bool,
+        max_w: i32,
+        middle: bool,
+    ) {
+        if self.labels.len() > 500 {
+            self.labels.clear();
+        }
+        let t = Label::new(self.shape_label(s, family, size, bold, max_w, middle));
+        self.labels.insert(key, t);
+    }
+
+    fn label(&mut self, s: &str, family: &str, size: f32, bold: bool, max_w: i32, middle: bool) -> (u64, u32, u32) {
+        let key = Self::label_key(s, family, size, bold, max_w, middle);
         if !self.labels.contains_key(&key) {
-            if self.labels.len() > 500 {
-                self.labels.clear();
-            }
-            let t = Label::new(self.shape_label(s, family, size, bold, max_w, middle));
-            self.labels.insert(key, t);
+            self.insert_label(key, s, family, size, bold, max_w, middle);
         }
         key
     }
@@ -1237,7 +1290,11 @@ impl Fonts {
     }
 
     pub fn width(&mut self, s: &str, family: &str, size: f32, bold: bool) -> i32 {
-        let k = self.label(s, family, size, bold, 4000, false);
+        let k = Self::label_key(s, family, size, bold, 4000, false);
+        if let Some(t) = self.labels.get(&k) {
+            return t.w;
+        }
+        self.insert_label(k, s, family, size, bold, 4000, false);
         self.labels[&k].w
     }
 
@@ -1299,8 +1356,14 @@ impl Fonts {
         c: Color,
         middle: bool,
     ) -> i32 {
-        let k = self.label(s, family, size, bold, max_w, middle);
-        let t = &self.labels[&k];
+        let k = Self::label_key(s, family, size, bold, max_w, middle);
+        let t = match self.labels.get(&k) {
+            Some(t) => t,
+            None => {
+                self.insert_label(k, s, family, size, bold, max_w, middle);
+                &self.labels[&k]
+            }
+        };
         let (w, h) = (t.w, t.h);
         let y = if family == EMOJI_FONT { cy - h / 2 } else { cy + low - t.line };
         if cv.visible(&Rect::new(x, y, w.max(1), h)) {
@@ -1905,5 +1968,16 @@ mod font_tests {
         );
         let coloured = buf.iter().filter(|p| (*p >> 16 & 255).abs_diff(*p & 255) > 40).count();
         assert!(coloured > 50, "{coloured} pixels");
+    }
+
+    #[test]
+    fn names_that_are_almost_alike_keep_their_own_label() {
+        let mut seen = HashSet::new();
+        for a in 'a'..='z' {
+            for b in 'a'..='z' {
+                let s = format!("general{a}{b}chat");
+                assert!(seen.insert(Fonts::label_key(&s, "Inter", 14., false, 200, false)), "{s}");
+            }
+        }
     }
 }

@@ -183,7 +183,7 @@ impl App {
             (s.asked, s.due) = (true, now + FIRST);
             return;
         }
-        let picture = photo(&own.pic.lock().unwrap());
+        let picture = photo(&own.frame());
         s.asked = false;
         let Some(photo) = picture else {
             s.tries = s.tries.saturating_add(1);

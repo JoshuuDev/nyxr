@@ -124,7 +124,7 @@ impl App {
         let own = self.voice.call.as_ref().and_then(|c| c.own_screen()).filter(|_| s.user == self.d.me.id);
         if let Some(own) = &own {
             cv.fill(r, c.bg);
-            let p = own.pic.lock().unwrap();
+            let p = own.frame();
             let high = tall(r.w, (p.w, p.h)).min(r.h);
             let wide = broad(high, (p.w, p.h)).min(r.w);
             cv.video(Rect::new(r.x + (r.w - wide) / 2, r.y + (r.h - high) / 2, wide, high), &p);
@@ -175,7 +175,7 @@ impl App {
         };
         let Some(area) = area else { return };
         match &mut w.pop {
-            Some(p) => p.dirty = true,
+            Some(p) => p.dirty = p.dirty.union(&area),
             None => self.dirty = self.dirty.union(&area),
         }
     }

@@ -156,6 +156,9 @@ pub struct Cache {
     /// What they answer. Fluxer leaves that out of what was found.
     pub(crate) answers: HashMap<Id, found::Answer>,
     day: i64,
+    tz_min: i64,
+    /// Local day number cached per 15-minute UTC bucket to avoid repeated localtime_r calls.
+    days: HashMap<i64, i64>,
     /// Only messages containing relative times need another layout on a timer.
     changes: HashMap<Id, i64>,
 }
@@ -168,6 +171,21 @@ impl Cache {
         self.heights.clear();
         self.cards.clear();
         self.tall.clear();
+        self.days.clear();
+    }
+
+    fn local_day(&mut self, secs: i64) -> i64 {
+        // Every timezone offset and DST shift falls on a 15-minute boundary.
+        let bucket = secs.div_euclid(900);
+        if let Some(&day) = self.days.get(&bucket) {
+            return day;
+        }
+        if self.days.len() >= 512 {
+            self.days.clear();
+        }
+        let day = crate::local(secs).0;
+        self.days.insert(bucket, day);
+        day
     }
     /// Other messages are looked for, or none.
     pub fn forget_found(&mut self) {
@@ -185,13 +203,14 @@ impl Cache {
         self.cards.clear();
         self.tall.clear();
     }
-    /// "today" is part of what is laid out. Says whether it is another day.
-    pub fn turn(&mut self, day: i64) -> bool {
-        let new = std::mem::replace(&mut self.day, day) != day;
-        if new {
+    /// "today" is part of what is laid out. Says whether it is another day or timezone offset.
+    pub fn turn(&mut self, day: i64, tz_min: i64) -> bool {
+        let new_day = std::mem::replace(&mut self.day, day) != day;
+        let new_tz = std::mem::replace(&mut self.tz_min, tz_min) != tz_min;
+        if new_day || new_tz {
             self.clear();
         }
-        new
+        new_day || new_tz
     }
     pub fn forget(&mut self, id: Id) {
         self.lays.remove(&id);
@@ -278,16 +297,30 @@ pub fn guild_rows(d: &Data, g: Id, collapsed: &HashSet<Id>, open: Id) -> Vec<Id>
     let shown = |c: &&Channel| c.guild_id == g && (matches!(c.kind, 0 | 2 | 4 | 5 | 13 | 998) || c.is_forum());
     let mut all: Vec<&Channel> = d.channels.values().filter(shown).collect();
     all.sort_by_key(|c| (c.is_voice(), c.position, c.id));
-    let cats: HashSet<Id> = all.iter().filter(|c| c.kind == 4).map(|c| c.id).collect();
-    let mut out: Vec<Id> = all.iter().filter(|c| c.kind != 4 && !cats.contains(&c.parent_id)).map(|c| c.id).collect();
+    let mut children: HashMap<Id, Vec<Id>> = HashMap::new();
+    for c in all.iter().filter(|c| c.kind == 4) {
+        children.insert(c.id, Vec::new());
+    }
+    let mut out: Vec<Id> = Vec::with_capacity(all.len());
+    for c in all.iter().filter(|c| c.kind != 4) {
+        if let Some(list) = children.get_mut(&c.parent_id) {
+            list.push(c.id);
+        } else {
+            out.push(c.id);
+        }
+    }
     for cat in all.iter().filter(|c| c.kind == 4) {
         out.push(cat.id);
         // What is new stays in sight when the rest is folded away.
         let quiet = d.hushed(cat.id);
-        let kept = |c: &Channel| {
-            !collapsed.contains(&cat.id) || c.id == open || d.badge_mentions(c.id) > 0 || !quiet && d.lit(c.id)
-        };
-        out.extend(all.iter().filter(|c| c.kind != 4 && c.parent_id == cat.id && kept(c)).map(|c| c.id));
+        let folded = collapsed.contains(&cat.id);
+        if let Some(list) = children.get(&cat.id) {
+            for &id in list {
+                if !folded || id == open || d.badge_mentions(id) > 0 || !quiet && d.lit(id) {
+                    out.push(id);
+                }
+            }
+        }
     }
     let threads = d.followed(g, open);
     if threads.is_empty() {
@@ -586,7 +619,8 @@ impl App {
             }
             self.lay.lays.contains_key(id)
         });
-        if self.lay.turn(day) {
+        let tz_min = day * 1440 + hour as i64 * 60 + min as i64 - now.div_euclid(60);
+        if self.lay.turn(day, tz_min) {
             self.midnight = None;
             if !whole {
                 self.all();
@@ -601,7 +635,10 @@ impl App {
         let t = self.theme.clone();
         let (w, h) = self.size;
         self.popup_goes(cv);
-        cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
+        // The main view covers all of it itself, unless its lists let something through.
+        if self.screen != Screen::Main || (t.colors.rail & t.colors.sidebar) >> 24 != 255 {
+            cv.fill(Rect::new(0, 0, w, h), t.colors.bg);
+        }
         match self.screen.clone() {
             Screen::Login { code, error, busy } => self.login_view(cv, code, error, busy),
             Screen::Server { address, error, warn, busy } => self.server_view(cv, &address, error, warn, busy),
@@ -799,8 +836,9 @@ impl App {
         let side = if w < self.px(640.0) { 0 } else { self.px(self.cfg.lists[0] as f32).min(w / 3) };
         let side_area = Rect::new(rail, 0, side, h);
         let rail_h = if side > 0 && self.fluxer() {
-            cv.fill(Rect::new(0, 0, rail, h), self.theme.colors.rail);
-            self.footer(side_area).0.y.max(0)
+            let rail_h = self.footer(side_area).0.y.max(0);
+            cv.fill(Rect::new(0, rail_h, rail, h - rail_h), self.theme.colors.rail);
+            rail_h
         } else {
             h
         };
@@ -814,7 +852,9 @@ impl App {
         let bars = if side == 0 { self.bars_height(w - rail) } else { 0 };
         let h = h - bars;
         if bars > 0 {
-            self.bars_view(cv, Rect::new(rail, h, w - rail, bars));
+            let r = Rect::new(rail, h, w - rail, bars);
+            cv.fill(r, self.theme.colors.bg);
+            self.bars_view(cv, r);
         }
         let x = rail + side;
         let left = w - x;
@@ -839,15 +879,19 @@ impl App {
             right = if self.search.as_ref().is_some_and(|s| s.focus) { left } else { 0 };
         }
         let shared = list && self.fluxer() && self.chan != 0;
+        let top = if shared && right > 0 { (self.px(self.metrics().header) + self.px(1.)).min(h) } else { 0 };
         if right < left {
             let chat = Rect::new(x, 0, left - right, h);
+            cv.fill(chat, self.theme.colors.bg);
+            if shared && right > 0 {
+                cv.fill(Rect::new(w - right, 0, right, top), self.theme.colors.bg);
+            }
             self.chat_view(cv, chat, if shared { right } else { 0 });
             self.drop_view(cv, chat);
         } else {
             (self.area_msgs, self.area_ed) = (Rect::default(), Rect::default());
             self.area_box = Rect::default();
         }
-        let top = if shared && right > 0 { (self.px(self.metrics().header) + self.px(1.)).min(h) } else { 0 };
         self.area_right = Rect::new(w - right, top, right, h - top);
         if right == 0 || !list {
             self.follow_people(None);
@@ -1439,6 +1483,18 @@ impl App {
             let Some(ch) = self.d.channels.get(&id).cloned() else { continue };
             let cy = r.y + r.h / 2;
             let hit = r.intersect(&list);
+            if !shown && place != Place::Favs && self.typing.is_empty() && !ch.is_dm() {
+                let _ = self.hot(&r);
+                let act = match ch.kind {
+                    4 => Act::Collapse(id),
+                    998 if !ch.url.is_empty() => self.leads(false, &ch.url),
+                    998 => Act::Block,
+                    2 | 13 => Act::Voice(id),
+                    _ => Act::Open(id),
+                };
+                self.hits.push(Hit { r: hit, act, alt: Some(Act::ChanMenu(id)) });
+                continue;
+            }
             if ch.kind == 4 {
                 let n = if t.shape.lowercase_categories { ch.name.to_lowercase() } else { ch.name.clone() };
                 let open = !self.cfg.collapsed.contains(&id);
@@ -1702,7 +1758,11 @@ impl App {
                 8.0
             });
         let about = self.d.stages.get(&ch.id).and_then(|s| s.topic.as_ref()).unwrap_or(&ch.topic).clone();
-        let topic = text::plain(&self.cfg.display, &self.veil(&about), &|s| self.d.mention(s, ch.guild_id).0);
+        let topic = if about.is_empty() {
+            String::new()
+        } else {
+            text::plain(&self.cfg.display, &self.veil(&about), &|s| self.d.mention(s, ch.guild_id).0)
+        };
         let mut right = end;
         let search = (Sign::Search, Act::Search, self.search.is_some());
         let mut tools = Vec::new();
@@ -2306,12 +2366,12 @@ impl App {
         self.fluxer() && !m.reactions.is_empty() && self.may_react(m)
     }
 
-    fn flags(&self, log: &Log, i: usize) -> u8 {
+    fn flags(&mut self, log: &Log, i: usize) -> u8 {
         let m = &log.msgs[i];
         let mut f = if self.reaction_button(m) { ADD_REACTION } else { 0 };
         let Some(p) = i.checked_sub(1).map(|i| &log.msgs[i]) else { return f | HEAD | DAY };
         let (a, b) = (unix_secs(p.id), unix_secs(m.id));
-        if crate::local(a).0 != crate::local(b).0 {
+        if a.div_euclid(900) != b.div_euclid(900) && self.lay.local_day(a) != self.lay.local_day(b) {
             f |= DAY | HEAD;
         }
         if log.mark != 0 && p.id <= log.mark && m.id > log.mark {
@@ -4449,12 +4509,16 @@ impl App {
             let s = if self.people_hidden(chan) { "You can't see the members here." } else { "Loading" };
             self.txt(cv, s, area.x + 2 * pad, area.y + self.px(24.0), area.w - 3 * pad, Face::Small, c.muted);
         }
+        let shown = cv.visible(&area);
         for (i, row) in rows {
             let y = area.y + top + i as i32 * rh - scroll;
             let r = Rect::new(area.x + pad, y, area.w - 2 * pad, rh - if flux { self.px(2.) } else { 0 });
             let x = r.x + pad;
             match row {
                 MemberRow::Group(name, n, role) => {
+                    if !shown {
+                        continue;
+                    }
                     let cy = r.bottom() - self.px(12.);
                     let mut x = x;
                     let group = self.d.guild(guild).and_then(|g| g.roles.get(&role)).filter(|_| role != 0);
@@ -4478,8 +4542,16 @@ impl App {
                     self.txt(cv, &s, x, cy, r.right() - pad - x, Face::Small, c.muted);
                 }
                 MemberRow::Person(id, mark, status) => {
-                    let here = mark != Some(Mark::Away);
                     let hot = self.hot(&r) && self.popup.is_none();
+                    if !shown && !hot {
+                        self.hits.push(Hit {
+                            r: r.intersect(&area),
+                            act: Act::Profile(id),
+                            alt: Some(Act::PersonMenu(id, guild)),
+                        });
+                        continue;
+                    }
+                    let here = mark != Some(Mark::Away);
                     if hot {
                         cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
                     }
@@ -5461,5 +5533,27 @@ mod tests {
         assert_eq!(fit(4000, 2000, 400, 300, 1.0), (400, 200));
         assert_eq!(fit(10, 10, 400, 300, 1.0), (24, 24));
         assert_eq!(fit(1, 90000, 400, 300, 1.0).1, 300);
+    }
+
+    #[test]
+    fn cached_local_day_matches_system_local_across_a_day_and_resets_on_day_or_tz_change() {
+        let mut cache = Cache::default();
+        let base = 1_700_000_000i64;
+        for step in (0..=90_000).step_by(300) {
+            let t = base + step;
+            assert_eq!(cache.local_day(t), crate::local(t).0);
+        }
+        assert!(!cache.days.is_empty());
+        // Midnight crossing clears cached day numbers.
+        assert!(cache.turn(20_000, 120));
+        assert!(cache.days.is_empty());
+        let _ = cache.local_day(base);
+        assert!(!cache.days.is_empty());
+        // Same day, same timezone offset keeps cache intact.
+        assert!(!cache.turn(20_000, 120));
+        assert!(!cache.days.is_empty());
+        // Same day, different timezone offset clears cached day numbers.
+        assert!(cache.turn(20_000, 180));
+        assert!(cache.days.is_empty());
     }
 }

@@ -572,8 +572,27 @@ impl App {
     /// There is another picture, or something else about it changed.
     pub fn watch_news(&mut self) {
         let Some(w) = &mut self.watch else { return };
-        if let Some(p) = &mut w.pop {
-            p.dirty = true;
+        if let Some(mut p) = w.pop.take() {
+            if w.grid {
+                for (s, r) in w.shown().iter().zip(&w.cells) {
+                    if !s.portrait && (s.rated() || s.fresh() || s.state() != State::Playing) {
+                        p.dirty = p.dirty.union(r);
+                    }
+                }
+                if w.cells.is_empty() {
+                    p.all = true;
+                }
+            } else {
+                let pic = w.screen.frame();
+                // Its rate is in the bar on top, which comes and goes.
+                let same = w.of == (pic.w, pic.h) && !w.screen.rated();
+                if w.screen.state() == State::Playing && same && !w.area.empty() {
+                    p.dirty = p.dirty.union(&w.area);
+                } else {
+                    p.all = true;
+                }
+            }
+            w.pop = Some(p);
             return;
         }
         if w.grid {
@@ -588,11 +607,10 @@ impl App {
         if w.screen.rated() {
             self.dirty = self.dirty.union(&Rect { h: (BAR * self.scale).ceil() as i32, ..w.all });
         }
-        let p = w.screen.pic.lock().unwrap();
+        let p = w.screen.frame();
         if w.screen.state() == State::Playing && w.of == (p.w, p.h) {
             self.dirty = self.dirty.union(&w.area);
         } else {
-            drop(p);
             self.all();
         }
     }
@@ -728,7 +746,7 @@ impl App {
         let bar = self.px(BAR);
         w.all = all;
         let room = Rect { y: all.y + bar, h: (all.h - bar).max(1), ..all };
-        cv.fill(all, c.sidebar);
+        cv.fill(Rect { h: bar, ..all }, c.sidebar);
         self.watch_picture(cv, w, room);
         self.watch_bar(cv, w, Rect { h: bar, ..all });
     }
@@ -867,24 +885,19 @@ impl App {
         (w.pic, w.mid) = (Rect::new(x, y, pw, ph), (mx, my));
         w.area = room.intersect(&w.pic);
 
-        if w.pop.is_some() {
-            // The scaler overwrites every pixel in the picture. Only clear
-            // the letterbox on the usual path, especially at full screen.
-            let bg = NIGHT;
-            if w.grid || w.screen.portrait || state != State::Playing {
-                cv.fill(room, bg);
-            } else {
-                let r = w.area;
-                cv.fill(Rect { h: r.y - room.y, ..room }, bg);
-                cv.fill(Rect { y: r.bottom(), h: room.bottom() - r.bottom(), ..room }, bg);
-                cv.fill(Rect { x: room.x, w: r.x - room.x, ..r }, bg);
-                cv.fill(Rect { x: r.right(), w: room.right() - r.right(), ..r }, bg);
-            }
-        }
+        let bg = if w.pop.is_some() { NIGHT } else { c.sidebar };
         if w.grid {
             w.area = room;
+            cv.fill(room, bg);
             self.draw_tiles(cv, w, room);
             return;
+        }
+        // The scaler overwrites every pixel in the picture. Only clear
+        // the letterbox on the usual path, especially at full screen.
+        if w.screen.portrait || state != State::Playing {
+            cv.fill(room, bg);
+        } else {
+            fill_around(cv, room, w.area, bg);
         }
         if w.screen.portrait {
             self.graph_start(w);
@@ -896,7 +909,8 @@ impl App {
         }
         if state == State::Playing && cv.visible(&w.area) {
             let old = cv.push_clip(w.area);
-            cv.video(w.pic, &w.screen.pic.lock().unwrap());
+            let p = w.screen.frame();
+            cv.video(w.pic, &p);
             cv.clip = old;
             self.tile_fade(cv, w);
             if w.screen.drawn() {
@@ -1042,7 +1056,7 @@ impl Watch {
             self.of = (16 * cols, 9 * n.div_ceil(cols));
             return;
         }
-        let p = self.screen.pic.lock().unwrap();
+        let p = self.screen.frame();
         self.of = (p.w, p.h);
     }
 }
@@ -1063,11 +1077,29 @@ fn broad(h: i32, of: (usize, usize)) -> i32 {
 
 // ---- drawing ----
 
+/// Fills only the strips of `outer` that lie outside `inner`.
+fn fill_around(cv: &mut Canvas, outer: Rect, inner: Rect, c: crate::canvas::Color) {
+    let r = outer.intersect(&inner);
+    if r.empty() {
+        return cv.fill(outer, c);
+    }
+    cv.fill(Rect { h: r.y - outer.y, ..outer }, c);
+    cv.fill(Rect { y: r.bottom(), h: outer.bottom() - r.bottom(), ..outer }, c);
+    cv.fill(Rect { x: outer.x, w: r.x - outer.x, ..r }, c);
+    cv.fill(Rect { x: r.right(), w: outer.right() - r.right(), ..r }, c);
+}
+
 /// Which pixels of a row or column make up each new one, and how much of 256 each
 /// of them counts. Shrinking takes all of them in, so that small text survives.
 struct Mix {
     from: Vec<(usize, usize, usize)>,
     part: Vec<u32>,
+    /// Fixed-width taps for the common cases (up to 4 taps), avoiding inner loops.
+    /// Relative to `min_src` when shrinking; absolute into the row when growing.
+    taps: Vec<(usize, [u32; 4])>,
+    min_src: usize,
+    max_src: usize,
+    max_taps: usize,
     /// It doesn't get smaller, or keeps its size.
     grows: bool,
     same: bool,
@@ -1077,9 +1109,19 @@ struct Mix {
 impl Mix {
     /// For the new pixels `a..b` of `len`, from `own` old ones.
     fn new(a: i32, b: i32, len: i32, own: usize) -> Mix {
-        let (from, part) = (Vec::with_capacity((b - a) as usize), Vec::new());
-        let mut m =
-            Mix { from, part, grows: own as i32 <= len, same: own as i32 == len, half: own == 2 * len as usize };
+        let count = (b - a).max(0) as usize;
+        let (from, part) = (Vec::with_capacity(count), Vec::with_capacity(count * 2));
+        let mut m = Mix {
+            from,
+            part,
+            taps: Vec::new(),
+            min_src: usize::MAX,
+            max_src: 0,
+            max_taps: 0,
+            grows: own as i32 <= len,
+            same: own as i32 == len,
+            half: own == 2 * len as usize,
+        };
         let (len, last) = (len as f64, own - 1);
         let step = own as f64 / len;
         for i in a..b {
@@ -1105,7 +1147,35 @@ impl Mix {
                     left -= part;
                 }
             }
-            m.from.push((first, at, m.part.len()));
+            let end = m.part.len();
+            let n = end - at;
+            m.min_src = m.min_src.min(first);
+            m.max_src = m.max_src.max(first + n);
+            m.max_taps = m.max_taps.max(n);
+            m.from.push((first, at, end));
+        }
+        if m.min_src == usize::MAX {
+            m.min_src = 0;
+        }
+        // Pack fixed-width taps for the common scaling ratios (up to 3:1 shrink or any upscale).
+        if !m.same && m.max_taps <= 4 {
+            m.taps.reserve(m.from.len());
+            for &(first, at, end) in &m.from {
+                let mut k = [0u32; 4];
+                for (slot, &w) in k.iter_mut().zip(&m.part[at..end]) {
+                    *slot = w;
+                }
+                if m.grows {
+                    // Shift the very last pixel back by one so row[f + 1] is always in bounds.
+                    if own >= 2 && first + 1 == own {
+                        m.taps.push((own - 2, [0, k[0], 0, 0]));
+                    } else {
+                        m.taps.push((first, k));
+                    }
+                } else {
+                    m.taps.push((first - m.min_src, k));
+                }
+            }
         }
         m
     }
@@ -1124,58 +1194,194 @@ struct Rows {
 /// One row of the picture at its new width, in 1/256.
 #[inline(always)]
 fn widen(to: &mut Vec<u32>, row: &[u8], across: &Mix) {
-    to.clear();
-    if across.same {
-        let first = across.from[0].0;
-        return to.extend(row[first..][..across.from.len()].iter().map(|p| *p as u32 * 256));
+    let len = across.from.len();
+    to.resize(len, 0);
+    if row.len() == 1 {
+        to.fill(row[0] as u32 * 256);
+        return;
     }
-    to.extend(across.from.iter().map(|&(first, a, b)| {
-        let more = if b - a == 2 { row[first + 1] as u32 * across.part[a + 1] } else { 0 };
-        row[first] as u32 * across.part[a] + more
-    }));
+    for (dst, &(f, k)) in to.iter_mut().zip(&across.taps) {
+        *dst = row[f] as u32 * k[0] + row[f + 1] as u32 * k[1];
+    }
 }
 
 /// Makes row `y` of a plane that is `w` wide.
 #[inline(always)]
 fn plane(r: &mut Rows, data: &[u8], w: usize, y: usize, down: &Mix, across: &Mix) {
     let (first, a, b) = down.from[y];
-    let parts = down.part[a..b].iter().enumerate().map(|(i, k)| (first + i, k));
-    r.sum.clear();
-    r.out.clear();
-    // At half size, each pixel is exactly four samples of brightness and one of each colour.
+    let dp = &down.part[a..b];
+    let len = across.from.len();
+    r.out.resize(len, 0);
+    // At 1:1 or half size, no intermediate buffers are needed.
     if across.same && down.same {
         let start = first * w + across.from[0].0;
-        return r.out.extend(data[start..][..across.from.len()].iter().map(|&v| v as i32));
+        for (dst, &v) in r.out.iter_mut().zip(&data[start..][..len]) {
+            *dst = v as i32;
+        }
+        return;
     }
     if across.half && down.half {
         let start = first * w + across.from[0].0;
-        let row = |at: usize| data[at..][..2 * across.from.len()].as_chunks::<2>().0.iter();
-        return r.out.extend(
-            row(start).zip(row(start + w)).map(|(a, b)| (a[0] as i32 + a[1] as i32 + b[0] as i32 + b[1] as i32) >> 2),
-        );
+        let top = data[start..][..2 * len].as_chunks::<2>().0;
+        let bot = data[start + w..][..2 * len].as_chunks::<2>().0;
+        for ((dst, a), b) in r.out.iter_mut().zip(top).zip(bot) {
+            *dst = (a[0] as i32 + a[1] as i32 + b[0] as i32 + b[1] as i32) >> 2;
+        }
+        return;
+    }
+    // Same width, different height: combine source rows directly without widening.
+    if across.same {
+        let x0 = across.from[0].0;
+        match *dp {
+            [_] => {
+                for (dst, &v) in r.out.iter_mut().zip(&data[first * w + x0..][..len]) {
+                    *dst = v as i32;
+                }
+            }
+            [k0, k1] => {
+                let r0 = &data[first * w + x0..][..len];
+                let r1 = &data[(first + 1) * w + x0..][..len];
+                for ((dst, &p0), &p1) in r.out.iter_mut().zip(r0).zip(r1) {
+                    *dst = ((p0 as u32 * k0 + p1 as u32 * k1) >> 8) as i32;
+                }
+            }
+            [k0, k1, k2] => {
+                let r0 = &data[first * w + x0..][..len];
+                let r1 = &data[(first + 1) * w + x0..][..len];
+                let r2 = &data[(first + 2) * w + x0..][..len];
+                for (((dst, &p0), &p1), &p2) in r.out.iter_mut().zip(r0).zip(r1).zip(r2) {
+                    *dst = ((p0 as u32 * k0 + p1 as u32 * k1 + p2 as u32 * k2) >> 8) as i32;
+                }
+            }
+            _ => {
+                r.sum.resize(len, 0);
+                r.sum[..len].fill(0);
+                for (i, &k) in dp.iter().enumerate() {
+                    let row = &data[(first + i) * w + x0..][..len];
+                    for (s, &p) in r.sum[..len].iter_mut().zip(row) {
+                        *s += p as u32 * k;
+                    }
+                }
+                for (dst, &s) in r.out.iter_mut().zip(&r.sum[..len]) {
+                    *dst = (s >> 8) as i32;
+                }
+            }
+        }
+        return;
     }
     if across.grows {
-        r.sum.resize(across.from.len(), 0);
-        for (i, k) in parts {
-            let (is, row) = &mut r.wide[i % 2];
-            if *is != Some(i) {
-                *is = Some(i);
-                widen(row, &data[i * w..][..w], across);
+        match *dp {
+            [_] => {
+                let (is, row) = &mut r.wide[first % 2];
+                if *is != Some(first) {
+                    *is = Some(first);
+                    widen(row, &data[first * w..][..w], across);
+                }
+                for (dst, &p) in r.out.iter_mut().zip(&row[..len]) {
+                    *dst = (p >> 8) as i32;
+                }
             }
-            r.sum.iter_mut().zip(row).for_each(|(s, p)| *s += *p * k);
+            [k0, k1] => {
+                let (s0, s1) = (first % 2, (first + 1) % 2);
+                if r.wide[s0].0 != Some(first) {
+                    r.wide[s0].0 = Some(first);
+                    widen(&mut r.wide[s0].1, &data[first * w..][..w], across);
+                }
+                if r.wide[s1].0 != Some(first + 1) {
+                    r.wide[s1].0 = Some(first + 1);
+                    widen(&mut r.wide[s1].1, &data[(first + 1) * w..][..w], across);
+                }
+                let (r0, r1) = (&r.wide[s0].1[..len], &r.wide[s1].1[..len]);
+                for ((dst, &p0), &p1) in r.out.iter_mut().zip(r0).zip(r1) {
+                    *dst = ((p0 * k0 + p1 * k1) >> 16) as i32;
+                }
+            }
+            _ => {
+                r.sum.resize(len, 0);
+                r.sum[..len].fill(0);
+                for (i, &k) in dp.iter().enumerate() {
+                    let row_i = first + i;
+                    let (is, row) = &mut r.wide[row_i % 2];
+                    if *is != Some(row_i) {
+                        *is = Some(row_i);
+                        widen(row, &data[row_i * w..][..w], across);
+                    }
+                    for (s, &p) in r.sum[..len].iter_mut().zip(&row[..len]) {
+                        *s += p * k;
+                    }
+                }
+                for (dst, &s) in r.out.iter_mut().zip(&r.sum[..len]) {
+                    *dst = (s >> 16) as i32;
+                }
+            }
         }
-        return r.out.extend(r.sum.iter().map(|v| (v >> 16) as i32));
+        return;
     }
-    r.sum.resize(w, 0);
-    for (i, k) in parts {
-        let row = &data[i * w..][..w];
-        r.sum.iter_mut().zip(row).for_each(|(s, p)| *s += *p as u32 * k);
+    // Shrinking horizontally: sum only the needed source columns, with 3 zero guards
+    // so fixed-tap reads are always in bounds.
+    let min_x = across.min_src;
+    let span = across.max_src - min_x;
+    r.sum.resize(span + 3, 0);
+    r.sum[span..span + 3].fill(0);
+    let sum = &mut r.sum[..span];
+    match *dp {
+        [k0] => {
+            let r0 = &data[first * w + min_x..][..span];
+            for (s, &p0) in sum.iter_mut().zip(r0) {
+                *s = p0 as u32 * k0;
+            }
+        }
+        [k0, k1] => {
+            let r0 = &data[first * w + min_x..][..span];
+            let r1 = &data[(first + 1) * w + min_x..][..span];
+            for ((s, &p0), &p1) in sum.iter_mut().zip(r0).zip(r1) {
+                *s = p0 as u32 * k0 + p1 as u32 * k1;
+            }
+        }
+        [k0, k1, k2] => {
+            let r0 = &data[first * w + min_x..][..span];
+            let r1 = &data[(first + 1) * w + min_x..][..span];
+            let r2 = &data[(first + 2) * w + min_x..][..span];
+            for (((s, &p0), &p1), &p2) in sum.iter_mut().zip(r0).zip(r1).zip(r2) {
+                *s = p0 as u32 * k0 + p1 as u32 * k1 + p2 as u32 * k2;
+            }
+        }
+        _ => {
+            sum.fill(0);
+            for (i, &k) in dp.iter().enumerate() {
+                let row = &data[(first + i) * w + min_x..][..span];
+                for (s, &p) in sum.iter_mut().zip(row) {
+                    *s += p as u32 * k;
+                }
+            }
+        }
     }
-    r.out.extend(across.from.iter().map(|&(first, a, b)| {
-        let parts = &across.part[a..b];
-        let v: u32 = r.sum[first..first + parts.len()].iter().zip(parts).map(|(s, k)| s * k).sum();
-        (v >> 16) as i32
-    }));
+    let sum = &r.sum[..span + 3];
+    match across.max_taps {
+        0..=2 => {
+            for (dst, &(f, k)) in r.out.iter_mut().zip(&across.taps) {
+                *dst = ((sum[f] * k[0] + sum[f + 1] * k[1]) >> 16) as i32;
+            }
+        }
+        3 => {
+            for (dst, &(f, k)) in r.out.iter_mut().zip(&across.taps) {
+                *dst = ((sum[f] * k[0] + sum[f + 1] * k[1] + sum[f + 2] * k[2]) >> 16) as i32;
+            }
+        }
+        4 => {
+            for (dst, &(f, k)) in r.out.iter_mut().zip(&across.taps) {
+                *dst = ((sum[f] * k[0] + sum[f + 1] * k[1] + sum[f + 2] * k[2] + sum[f + 3] * k[3]) >> 16) as i32;
+            }
+        }
+        _ => {
+            for (dst, &(first, a, b)) in r.out.iter_mut().zip(&across.from) {
+                let parts = &across.part[a..b];
+                let rel = first - min_x;
+                let v: u32 = sum[rel..rel + parts.len()].iter().zip(parts).map(|(s, k)| s * k).sum();
+                *dst = (v >> 16) as i32;
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -1187,13 +1393,14 @@ fn paint(to: &mut [u32], rows: &[Rows; 3], full: bool, hd: bool) {
         (false, true) => (16, 298, 459, 55, 136, 541),
         (true, true) => (0, 256, 403, 48, 120, 475),
     };
-    let [y, u, v] = rows.each_ref().map(|r| &r.out);
-    for (((to, y), u), v) in to.iter_mut().zip(y).zip(u).zip(v) {
-        let (l, u, v) = ((y - black) * light + 128, u - 128, v - 128);
+    let n = to.len();
+    let (ys, us, vs) = (&rows[0].out[..n], &rows[1].out[..n], &rows[2].out[..n]);
+    for i in 0..n {
+        let (l, u, v) = ((ys[i] - black) * light + 128, us[i] - 128, vs[i] - 128);
         let r = ((l + rv * v) >> 8).clamp(0, 255) as u32;
         let g = ((l - gu * u - gv * v) >> 8).clamp(0, 255) as u32;
         let b = ((l + bu * u) >> 8).clamp(0, 255) as u32;
-        *to = r << 16 | g << 8 | b;
+        to[i] = r << 16 | g << 8 | b;
     }
 }
 
@@ -1393,6 +1600,45 @@ mod tests {
                     let inside = (20..70).contains(&x) && (30..50).contains(&y);
                     assert_eq!(some[i], if inside { all[i] } else { 7 }, "{x} {y}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_plane_paths_match_reference_scaling() {
+        // Test every tap-count path: same-width, growing, 2/3/4/5+ shrink taps, 1x1, and clips.
+        for (sw, sh, dw, dh, cx, cy, cw, ch) in [
+            (64, 36, 64, 30, 0, 0, 64, 30),  // same width, 2-tap vertical shrink
+            (64, 36, 64, 15, 5, 2, 40, 10),  // same width, 3-tap vertical shrink, clipped
+            (64, 36, 64, 7, 0, 0, 64, 7),    // same width, >3-tap vertical shrink
+            (64, 36, 95, 53, 10, 5, 50, 30), // growing both ways, clipped
+            (64, 36, 95, 10, 0, 0, 95, 10),  // growing horizontally, >3-tap vertical shrink
+            (64, 36, 48, 27, 4, 3, 35, 20),  // 2/3-tap shrink both ways
+            (64, 36, 22, 13, 2, 1, 18, 10),  // 4-tap shrink both ways
+            (64, 36, 9, 5, 1, 1, 7, 3),      // >4-tap shrink fallback
+            (1, 1, 7, 5, 1, 1, 5, 3),        // 1x1 source
+        ] {
+            let data: Vec<u8> = (0..sw * sh).map(|i| ((i * 53 + 17) & 255) as u8).collect();
+            let down = Mix::new(cy, cy + ch, dh, sh);
+            let across = Mix::new(cx, cx + cw, dw, sw);
+            let mut rows = Rows::default();
+            for y in 0..ch as usize {
+                plane(&mut rows, &data, sw, y, &down, &across);
+                let (dy0, da, db) = down.from[y];
+                let mut want = Vec::with_capacity(cw as usize);
+                for &(dx0, xa, xb) in &across.from {
+                    let mut acc = 0u32;
+                    for (iy, &ky) in down.part[da..db].iter().enumerate() {
+                        let row = &data[(dy0 + iy) * sw..];
+                        let mut xsum = 0u32;
+                        for (ix, &kx) in across.part[xa..xb].iter().enumerate() {
+                            xsum += row[dx0 + ix] as u32 * kx;
+                        }
+                        acc += xsum * ky;
+                    }
+                    want.push((acc >> 16) as i32);
+                }
+                assert_eq!(rows.out, want, "{sw}x{sh} -> {dw}x{dh} clip {cx},{cy} {cw}x{ch} row {y}");
             }
         }
     }

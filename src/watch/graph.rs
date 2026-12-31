@@ -94,7 +94,7 @@ impl App {
             return;
         }
         match &mut w.pop {
-            Some(p) => p.dirty = true,
+            Some(p) => p.dirty = p.dirty.union(&area),
             None => self.dirty = self.dirty.union(&area),
         }
     }

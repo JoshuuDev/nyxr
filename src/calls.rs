@@ -1460,14 +1460,13 @@ impl App {
             return;
         }
         cv.fill(r, self.theme.colors.bg);
-        let p = own.pic.lock().unwrap();
+        let p = own.frame();
         if p.w > 0 {
             let (w, h) = (r.w as i64 * p.h as i64, r.h as i64 * p.w as i64);
             // As large as fits, in the middle.
             let (w, h) = if w <= h { (r.w, (w / p.w as i64) as i32) } else { ((h / p.h as i64) as i32, r.h) };
             cv.video(Rect::new(r.x + (r.w - w) / 2, r.y + (r.h - h) / 2, w.max(1), h.max(1)), &p);
         }
-        drop(p);
         // While nobody looks at the window, the last picture stays.
         if awake {
             own.drawn();

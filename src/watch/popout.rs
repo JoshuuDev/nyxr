@@ -6,7 +6,8 @@ use std::mem::{replace, swap};
 
 #[derive(Default)]
 pub(super) struct Pop {
-    pub dirty: bool,
+    pub dirty: Rect,
+    pub all: bool,
     pub hidden: bool,
     pub full: bool,
     until: Option<Instant>,
@@ -30,7 +31,7 @@ impl Pop {
         self.slide = None;
         self.down = None;
         self.last = None;
-        self.dirty = true;
+        self.all = true;
         self.reveal();
     }
 
@@ -45,7 +46,7 @@ impl Pop {
     }
 
     fn reveal(&mut self) {
-        self.dirty |= self.until.is_none();
+        self.all |= self.until.is_none();
         self.until = Some(Instant::now() + Duration::from_secs(2));
     }
 
@@ -113,12 +114,23 @@ impl App {
     }
 
     pub fn pop_dirty(&self) -> bool {
-        self.pop().is_some_and(|p| p.dirty && !p.hidden)
+        self.pop().is_some_and(|p| (p.all || !p.dirty.empty()) && !p.hidden)
+    }
+
+    pub fn pop_damage(&mut self, full: Rect) -> Rect {
+        let Some(p) = self.pop_mut() else { return Rect::default() };
+        if p.hidden {
+            return Rect::default();
+        }
+        let dirty = if p.all { full } else { p.dirty.intersect(&full) };
+        p.all = false;
+        p.dirty = Rect::default();
+        dirty
     }
 
     pub fn pop_redraw(&mut self) {
         if let Some(p) = self.pop_mut() {
-            p.dirty = true;
+            p.all = true;
         }
     }
 
@@ -126,7 +138,7 @@ impl App {
         let Some(p) = self.pop_mut() else { return };
         if p.hidden != hidden {
             p.hidden = hidden;
-            p.dirty = true;
+            p.all = true;
             if hidden {
                 self.request_video();
             }
@@ -139,7 +151,7 @@ impl App {
 
     pub fn pop_set_full(&mut self, full: bool) {
         if let Some(p) = self.pop_mut() {
-            p.dirty |= p.full != full;
+            p.all |= p.full != full;
             p.full = full;
         }
     }
@@ -155,7 +167,7 @@ impl App {
             p.until = None;
             (p.volume, p.choosing) = (false, false);
             p.hits.clear();
-            p.dirty = true;
+            p.all = true;
         }
     }
 
@@ -175,13 +187,13 @@ impl App {
         let old = p.hit().map(|h| h.r);
         let (ox, oy) = replace(&mut p.mouse, (x, y));
         p.reveal();
-        p.dirty |= old != p.hit().map(|h| h.r);
+        p.all |= old != p.hit().map(|h| h.r);
         if let Some((u, line)) = p.slide {
             self.volume_at(u, line, x);
         } else if p.down.is_some() && w.zoom > 1. {
             w.mid.0 -= (x - ox) as f32 / w.pic.w.max(1) as f32;
             w.mid.1 -= (y - oy) as f32 / w.pic.h.max(1) as f32;
-            p.dirty = true;
+            p.all = true;
         }
     }
 
@@ -191,7 +203,7 @@ impl App {
         let (x, y) = p.mouse;
         p.reveal();
         if !w.grid && !w.screen.portrait && w.area.contains(x, y) && p.hit().is_none() {
-            p.dirty = true;
+            p.all = true;
             w.enlarge(x, y, 1.25f32.powf(steps));
         }
     }
@@ -212,13 +224,13 @@ impl App {
         }
         if p.volume {
             p.volume = false;
-            p.dirty = true;
+            p.all = true;
             return;
         }
         let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll | Act::Overview(_))));
         if p.choosing && !picks {
             p.choosing = false;
-            p.dirty = true;
+            p.all = true;
             return;
         }
         let Some((_, act)) = hit else {
@@ -229,14 +241,14 @@ impl App {
         match act {
             Act::WatchVolume => {
                 p.volume = true;
-                p.dirty = true;
+                p.all = true;
             }
             Act::WatchFull(on) => self.pop_set_full(on),
             Act::WatchPop(false) => self.watch_pop(false),
             Act::StopWatching => self.stop_watching(),
             Act::LocalMute(u) => self.local_mute(u),
             Act::WatchFit => {
-                p.dirty = true;
+                p.all = true;
                 self.watch.as_mut().unwrap().zoom = 1.;
             }
             Act::Cameras => self.show_cameras(),
@@ -248,7 +260,7 @@ impl App {
             Act::ChooseStreams | Act::OverviewMenu => {
                 p.looks = matches!(act, Act::OverviewMenu);
                 p.choosing = true;
-                p.dirty = true;
+                p.all = true;
             }
             Act::Overview(c) => self.overview_set(c),
             Act::WatchToo(conn) => self.watch_too(&conn),
@@ -276,7 +288,7 @@ impl App {
         if !cancel && near(at) {
             if last.is_some_and(|(t, a, b)| near((a, b)) && t.elapsed() < TWICE) {
                 p.full = !p.full;
-                p.dirty = true;
+                p.all = true;
             } else {
                 p.last = Some((Instant::now(), x, y));
                 self.back_soon();
@@ -346,7 +358,8 @@ impl App {
         }
         let mut w = self.watch.take().unwrap();
         let p = w.pop.as_mut().unwrap();
-        p.dirty = false;
+        p.all = false;
+        p.dirty = Rect::default();
         // Keep the controls reachable in a small window at high chat zoom.
         p.scale = (base * self.cfg.size(crate::app::Sz::Zoom)).min(cv.w as f32 / 320.);
         let controls = p.until.is_some();
@@ -359,7 +372,7 @@ impl App {
         let glows = std::mem::take(self.glows.get_mut());
         p.hits.clear();
         swap(&mut self.hits, &mut p.hits);
-        let room = cv.clip;
+        let room = Rect::new(0, 0, cv.w, (cv.buf.len() / cv.w.max(1) as usize) as i32);
         w.all = room;
         w.painted = true;
         self.watch_fit_tiles(&mut w, (room.w, room.h));
@@ -625,5 +638,97 @@ mod tests {
         a.pop_move(grid.x + grid.w / 2, grid.y + grid.h / 2);
         a.pop_down();
         assert!(a.watch.as_ref().unwrap().grid && a.pop_dirty());
+    }
+
+    #[test]
+    fn updating_one_stream_in_a_popout_grid_damages_only_its_tile() {
+        let mut a = watching();
+        for (i, conn) in ["two", "three", "four"].into_iter().enumerate() {
+            a.voice_state(peer(conn, 44 + i as Id, true));
+        }
+        a.watch_all();
+        a.watch_pop(true);
+        for t in &a.watch.as_ref().unwrap().tiles {
+            t.show(Picture::sample(320, 180));
+        }
+        let full = Rect::new(0, 0, 960, 540);
+        let mut buf = vec![0; (full.w * full.h) as usize];
+        a.paint_pop(&mut Canvas { buf: &mut buf, w: full.w, clip: full }, 1.);
+        assert!(!a.pop_dirty());
+        let tile = a.watch.as_ref().unwrap().tiles[1].clone();
+        let mut changed = Picture::sample(320, 180);
+        changed.planes[0].fill(200);
+        tile.show(changed);
+        tile.preview();
+        a.watch_news();
+        let damage = a.pop_damage(full);
+        assert!(damage == a.watch.as_ref().unwrap().cells[1] && damage.w < full.w && damage.h < full.h);
+        a.paint_pop(&mut Canvas { buf: &mut buf, w: full.w, clip: damage }, 1.);
+        let mut fresh = vec![0; (full.w * full.h) as usize];
+        a.paint_pop(&mut Canvas { buf: &mut fresh, w: full.w, clip: full }, 1.);
+        assert!(buf == fresh);
+        assert_eq!(a.pop().unwrap().mutes().len(), 4);
+    }
+
+    #[test]
+    fn popout_partial_damage_leaves_no_stale_pixels_across_controls_menus_resize_and_theme() {
+        let mut a = watching();
+        for (i, conn) in ["two", "three", "four"].into_iter().enumerate() {
+            a.voice_state(peer(conn, 44 + i as Id, true));
+        }
+        a.watch_all();
+        a.watch_pop(true);
+        for t in &a.watch.as_ref().unwrap().tiles {
+            t.show(Picture::sample(320, 180));
+        }
+        let check = |a: &mut App, buf: &mut Vec<u32>, room: Rect| {
+            let resized = buf.len() != (room.w * room.h) as usize;
+            if resized {
+                *buf = vec![0; (room.w * room.h) as usize];
+            }
+            let dirty = a.pop_damage(room);
+            let clip = if resized { room } else { dirty };
+            if !clip.empty() {
+                a.paint_pop(&mut Canvas { buf, w: room.w, clip }, 1.);
+            }
+            let mut full = vec![0; (room.w * room.h) as usize];
+            a.paint_pop(&mut Canvas { buf: &mut full, w: room.w, clip: room }, 1.);
+            assert!(*buf == full, "stale pop-out pixels after clip {clip:?}");
+        };
+        let room = Rect::new(0, 0, 960, 540);
+        let mut buf = Vec::new();
+        // Initial paint with controls visible.
+        check(&mut a, &mut buf, room);
+        // Controls disappear on timeout.
+        a.pop_tick(Instant::now() + Duration::from_secs(5));
+        assert!(a.pop_dirty());
+        check(&mut a, &mut buf, room);
+        // Controls reappear on pointer move, then open and close the stream chooser menu.
+        a.pop_move(20, 20);
+        check(&mut a, &mut buf, room);
+        let choose = a.pop().unwrap().hits.iter().find(|h| matches!(h.act, Act::ChooseStreams)).unwrap().r;
+        a.pop_move(choose.x + choose.w / 2, choose.y + choose.h / 2);
+        a.pop_down();
+        a.pop_up(false);
+        check(&mut a, &mut buf, room);
+        // Single tile update while menu is open must repaint the menu overlap cleanly.
+        let tile = a.watch.as_ref().unwrap().tiles[1].clone();
+        let mut p = Picture::sample(320, 180);
+        p.planes[0].fill(180);
+        tile.show(p);
+        tile.preview();
+        a.watch_news();
+        check(&mut a, &mut buf, room);
+        // Close menu by clicking outside it.
+        a.pop_move(10, 300);
+        a.pop_down();
+        a.pop_up(false);
+        check(&mut a, &mut buf, room);
+        // Theme change and resize.
+        std::rc::Rc::make_mut(&mut a.theme).colors.sidebar = 0xff22_3344;
+        a.pop_redraw();
+        check(&mut a, &mut buf, room);
+        a.pop_redraw();
+        check(&mut a, &mut buf, Rect::new(0, 0, 720, 420));
     }
 }

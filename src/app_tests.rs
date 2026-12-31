@@ -559,7 +559,7 @@ fn the_picture_stays_on_screen_while_its_large_copy_loads() {
             })
             .unwrap();
     let req = ImgReq { url: crate::view::sized(url, 420, false), w: 420, h: 210, animate: false };
-    let img = crate::canvas::Img { w: 420, h: 210, px: vec![0xff12_3456; 420 * 210] };
+    let img = crate::canvas::Img { w: 420, h: 210, px: vec![0xff12_3456; 420 * 210], opaque: true };
     d.on(Ev::Image(req.key(), Some(Decoded::Still(img))));
     assert_eq!(d.a.dirty, at);
     d.paint();
@@ -1131,7 +1131,7 @@ fn a_new_day_lays_messages_out_again() {
     d.a.dirty = Rect::new(0, 0, 10, 10);
     d.paint();
     assert!(d.a.dirty.empty());
-    d.a.lay.turn(1);
+    d.a.lay.turn(1, 0);
     d.a.dirty = Rect::new(0, 0, 10, 10);
     // Asleep over midnight, the computer would wake too late for the next one.
     d.a.midnight = Some(wake + Duration::from_secs(90_000));

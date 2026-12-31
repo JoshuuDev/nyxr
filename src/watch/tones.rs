@@ -235,7 +235,7 @@ impl App {
         for f in self.voice.tones.faces.values_mut().filter(|f| f.asked == Some(key)) {
             f.asked = None;
             match img {
-                Some(Decoded::Still(i)) => f.img = Some(Img { w: i.w, h: i.h, px: i.px.clone() }),
+                Some(Decoded::Still(i)) => f.img = Some(Img { w: i.w, h: i.h, px: i.px.clone(), opaque: i.opaque }),
                 _ => f.bad = true,
             }
             ours = true;
@@ -243,7 +243,7 @@ impl App {
         // It can change the colour of others too.
         if let Some(w) = self.watch.as_mut().filter(|w| ours && w.everyone) {
             match &mut w.pop {
-                Some(p) => p.dirty = true,
+                Some(p) => p.all = true,
                 None => self.dirty = self.dirty.union(&w.all),
             }
         }
@@ -296,7 +296,7 @@ mod tests {
 
     fn picture(f: impl Fn(i32, i32) -> Color) -> Img {
         let n = SIDE as i32;
-        Img { w: SIDE, h: SIDE, px: (0..n * n).map(|i| f(i % n, i / n)).collect() }
+        Img { w: SIDE, h: SIDE, px: (0..n * n).map(|i| f(i % n, i / n)).collect(), opaque: false }
     }
 
     fn hue(c: Color) -> f32 {

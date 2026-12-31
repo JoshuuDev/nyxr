@@ -611,8 +611,15 @@ pub fn run(path: &str) {
             }
         }
         if a.pop_dirty() {
-            video.resize((room.w * room.h) as usize, 0);
-            a.paint_pop(&mut Canvas { buf: &mut video, w: room.w, clip: room }, 1.);
+            let resized = video.len() != (room.w * room.h) as usize;
+            if resized {
+                video = vec![0; (room.w * room.h) as usize];
+            }
+            let dirty = a.pop_damage(room);
+            let clip = if resized { room } else { dirty };
+            if !clip.empty() {
+                a.paint_pop(&mut Canvas { buf: &mut video, w: room.w, clip }, 1.);
+            }
         } else if a.pop_full().is_none() {
             video.clear();
         }

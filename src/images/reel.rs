@@ -1,7 +1,7 @@
 //! What an animation is read from: the frames of a GIF or a WebP, or a short film
 //! without its sound. Many sites and Fluxer itself keep GIFs as such films.
 
-use super::{delay, fit, frames, Img, Source};
+use super::{delay, fit_rgba, frames, Img, Source};
 use crate::canvas::{Canvas, Rect};
 use crate::film;
 use crate::os::{Movie, Sample};
@@ -61,7 +61,7 @@ impl Reel {
     /// The next frame at its size, and how long it stays. None at the end or at damage.
     pub fn next(&mut self, (w, h): (u32, u32)) -> Option<(Img, Duration)> {
         match self {
-            Self::Frames(all) => all.next()?.ok().map(|f| (fit(f.buffer(), w, h), delay(&f))),
+            Self::Frames(all) => all.next()?.ok().map(|f| (fit_rgba(f.buffer(), w, h), delay(&f))),
             Self::Film(f) => f.next(),
         }
     }
@@ -96,7 +96,7 @@ impl Film {
                     let all = Rect::new(0, 0, w as i32, h as i32);
                     Canvas { buf: &mut px, w: w as i32, clip: all }.video(all, &self.room);
                     px.iter_mut().for_each(|p| *p |= 0xff00_0000);
-                    return Some((Img { w, h, px }, at));
+                    return Some((Img { w, h, px, opaque: true }, at));
                 }
                 Sample::End => return None,
                 _ => {}

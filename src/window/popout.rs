@@ -39,6 +39,7 @@ pub(super) struct VideoWindow {
     geometry: Geometry,
     mods: ModifiersState,
     cursor: Option<CursorIcon>,
+    last: Rect,
     occluded: bool,
     empty: bool,
 }
@@ -110,6 +111,7 @@ impl VideoWindow {
             title: title.into(),
             mods: ModifiersState::empty(),
             cursor: Some(CursorIcon::Default),
+            last: Rect::default(),
             occluded: false,
             empty: false,
         })
@@ -124,10 +126,27 @@ impl VideoWindow {
         let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else { return Ok(()) };
         self.surface.resize(w, h)?;
         let mut buf = self.surface.buffer_mut()?;
-        let clip = Rect::new(0, 0, size.width as i32, size.height as i32);
-        app.paint_pop(&mut Canvas { buf: &mut buf, w: clip.w, clip }, self.win.scale_factor() as f32);
+        let full = Rect::new(0, 0, size.width as i32, size.height as i32);
+        let dirty = app.pop_damage(full);
+        let clip = match buf.age() {
+            1 => dirty,
+            2 => dirty.union(&self.last),
+            _ => full,
+        }
+        .intersect(&full);
+        if clip.empty() {
+            return Ok(());
+        }
+        app.paint_pop(&mut Canvas { buf: &mut buf, w: full.w, clip }, self.win.scale_factor() as f32);
+        self.last = dirty.union(&if buf.age() == 0 { full } else { Rect::default() });
         self.win.pre_present_notify();
-        buf.present()
+        let r = softbuffer::Rect {
+            x: clip.x as u32,
+            y: clip.y as u32,
+            width: NonZeroU32::new(clip.w as u32).unwrap(),
+            height: NonZeroU32::new(clip.h as u32).unwrap(),
+        };
+        buf.present_with_damage(&[r])
     }
 
     pub(super) fn event(&mut self, app: &mut App, event: WindowEvent) {
@@ -160,6 +179,9 @@ impl VideoWindow {
             }
             WindowEvent::ScaleFactorChanged { .. } => app.pop_redraw(),
             WindowEvent::RedrawRequested if !self.empty && !self.occluded => {
+                if !app.pop_dirty() {
+                    app.pop_redraw();
+                }
                 if self.draw(app).is_err() {
                     app.watch_pop(false);
                     app.say("Couldn't draw the video in its own window.");

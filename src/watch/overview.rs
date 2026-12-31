@@ -319,14 +319,15 @@ impl App {
         // The buttons on a stream are needed also when only something else is drawn.
         if cv.visible(&r) {
             let state = s.state();
-            let p = s.pic.lock().unwrap();
+            let p = s.frame();
             let high = tall(r.w, (p.w, p.h)).min(r.h);
             let wide = broad(high, (p.w, p.h)).min(r.w);
             let dst = Rect::new(r.x + (r.w - wide) / 2, r.y + (r.h - high) / 2, wide, high);
-            cv.fill(r, c.bg);
             if state == State::Playing {
+                fill_around(cv, r, dst, c.bg);
                 cv.video(dst, &p);
             } else {
+                cv.fill(r, c.bg);
                 let text = match state {
                     State::Foreign => "Unsupported video format",
                     State::Broken => "Can't show video",
