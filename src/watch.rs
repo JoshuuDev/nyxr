@@ -269,6 +269,13 @@ impl App {
         format!("{}{}", if w.grid { "all" } else { "one" }, if w.full { ", whole window" } else { "" })
     }
 
+    /// The same: the machine was this much too slow for a double click.
+    pub(crate) fn boxes_late(&mut self, by: Duration) {
+        if let Some(t) = self.watch.as_mut().and_then(|w| w.pressed.as_mut()) {
+            *t += by;
+        }
+    }
+
     /// Whether a click on the enlarged picture leads back to all of them.
     fn goes_back(w: &Watch) -> bool {
         !w.grid && w.zoom <= 1. && (w.everyone || w.tiles.len() > 1)

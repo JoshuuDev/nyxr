@@ -644,9 +644,11 @@ pub fn run(path: &str) {
             video.clear();
         }
         // A slow machine doesn't turn a double click into two clicks.
+        let late = began.elapsed().saturating_sub(Duration::from_millis(wait));
         if let Some(c) = &mut a.clicked {
-            c.0 += began.elapsed().saturating_sub(Duration::from_millis(wait));
+            c.0 += late;
         }
+        a.boxes_late(late);
     }
 }
 
