@@ -1236,7 +1236,7 @@ mod tests {
             load: 0,
             told: None,
             meter: Meter::default(),
-            next: Picture::default(),
+            next: Arc::default(),
             hard: 0,
             work: Duration::ZERO,
             tally: Tally::default(),
