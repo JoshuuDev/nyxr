@@ -167,6 +167,9 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
+    "beside": [r'log others alone: \[\(1000, \d+, \d+\)\]', r'log others waiting: \[\(1000, [1-9]\d*, \d+\)\], shown \[".+ in #.+ · for Dice on 127.0.0.1:\d+: hey @\S+, a word for later"\], title "\(\d+\) ',
+               r'log others read: .* shown \[\]', r'POST /channels/\d+/messages/\d+/ack ', r'log others again: .* shown \[".+ for Dice', r'log account opened: accounts/\S+/1000, dice of',
+               r'log others swapped: \[\(1000, ', r'log others off: \[\]', r'WS 3 .*"afk": true'],
     "accounts": [r'log account first: accounts/\S+/1000, \S+ of \[".* on 127.0.0.1:\d+"\]', r'log account second: accounts/\S+/1000, dice of \[".*", "Dice on 127.0.0.1:\d+"\]',
                  r'log composer second: ""', r'log account back: accounts/\S+/1000, (?!dice)', r'log composer back: "draft of the first"', r'log composer again: "draft of Dice"', r'WS 4 .*"channel_id": "\d+"', r'WS 4 .*"channel_id": null', r'log account after-call: accounts/\S+/1000, dice',
                  r'log account expired: .*"Dice on 127.0.0.1:\d+ \(sign in again\)"', r'log session expired: gone', r'log account other: accounts/\S+/1000, (?!dice)', r'log session other: there',
@@ -528,7 +531,9 @@ def run(tour, binary, out, verbose=False, server_args=()):
         conf = pathlib.Path(d, "nyxr")
         conf.mkdir()
         if tour.stem != "first-look":
-            (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n')
+            # That one counts how often each server is connected to.
+            alone = "background_accounts = false\n" if tour.stem == "servers" else ""
+            (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n{alone}')
         def session(url):
             # User 1000, as on every fake server.
             return conf / "accounts" / (url.removeprefix("http://").replace(":", "+") + "+http") / "1000" / "session"
@@ -560,7 +565,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         server = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", str(port), *server_args, *args], stdout=subprocess.PIPE, text=True)
         try:
             server.stdout.readline()
-            if tour.stem in ("servers", "accounts"):
+            if tour.stem in ("servers", "accounts", "beside"):
                 second = f"http://127.0.0.1:{free_port()}"
                 kind = ["--instance", "second"] if tour.stem == "servers" else ["--token", "dice-token", "--name", "Dice"]
                 other = subprocess.Popen([sys.executable, HERE / "mock_server.py", "--port", second.rsplit(":", 1)[1], *kind],
@@ -573,6 +578,8 @@ def run(tour, binary, out, verbose=False, server_args=()):
             p = subprocess.run([binary, "--script", tour], env=env, cwd=out or d, capture_output=True, text=True, timeout=90)
             log = json.load(urllib.request.urlopen(base + "/log"))
             others = json.load(urllib.request.urlopen(second + "/log")) if other else []
+            if tour.stem == "beside":
+                log += others
             if tour.stem == "servers":
                 for url, requests, token in [(base, log, "mock-token"), (second, others, "other-token")]:
                     if sum(x[:2] == ["POST", "/auth/handoff/initiate"] for x in requests) != 1:

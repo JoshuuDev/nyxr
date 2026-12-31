@@ -13,6 +13,16 @@
   and messages arriving in other channels no longer repaint the whole window.
 - Scrolling, hovering and typing in long chats take less processor time.
 
+**Several accounts at once**
+
+- Every account you are signed in to stays connected, on fluxer.com and on other servers. Each
+  notifies you by its own settings, and says which account it is for. Click a notification
+  to change to that account and open the message.
+- Ctrl+Shift+A, or **Switch account** in the menu on your name, shows your accounts with their
+  pictures and what waits for each. Enter goes to the next one.
+- To connect only the account in use, turn off "Stay connected to my other accounts" under
+  Notifications in the settings.
+
 **Mentions, emoji and search**
 
 - Typing @ lists people with their picture, nickname and full username. The people who wrote

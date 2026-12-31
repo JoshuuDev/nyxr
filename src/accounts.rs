@@ -1,12 +1,13 @@
 //! The accounts that are signed in here, and changing from one to another. An account is a
 //! server and a user ID together: IDs mean nothing outside their server. Each has a folder
-//! of its own for its session, drafts, searches and what it had open. Only the one in use is
-//! connected.
+//! of its own for its session, drafts, searches and what it had open. The others only stay
+//! connected to count and notify: see `beside`.
 use crate::app::*;
 use crate::canvas::{Canvas, Rect};
 use crate::instance::{self, write, HOME};
 use crate::model::{Id, User};
 use crate::net::Net;
+use crate::view::Face;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -22,6 +23,8 @@ pub struct Known {
     pub handle: String,
     /// The session ended, so this one has to sign in again.
     pub ended: bool,
+    /// Where the picture is. Empty without one.
+    pub face: String,
 }
 
 pub struct Accounts {
@@ -38,6 +41,9 @@ impl Default for Accounts {
         Accounts { root: crate::config_dir(), list: vec![], active: None, old: None }
     }
 }
+
+/// The size of an account in the picker.
+const CELL: (f32, f32) = (124.0, 134.0);
 
 /// What is used next.
 #[derive(Clone, PartialEq, Debug)]
@@ -102,7 +108,8 @@ impl Accounts {
         for v in t.get("account").and_then(|v| v.as_array()).into_iter().flatten() {
             let Some(key) = key(v).filter(|k| list.iter().all(|a| a.key != *k)) else { continue };
             let ended = v.get("ended").and_then(|v| v.as_bool()).unwrap_or(false);
-            list.push(Known { key, name: text(v, "name"), handle: text(v, "handle"), ended });
+            let face = text(v, "picture");
+            list.push(Known { key, name: text(v, "name"), handle: text(v, "handle"), ended, face });
         }
         let one = |k: &str| t.get(k).and_then(key).filter(|k| list.iter().any(|a| a.key == *k));
         let (active, old) = (one("active"), one("old"));
@@ -129,6 +136,7 @@ impl Accounts {
             t.insert("name".into(), a.name.clone().into());
             t.insert("handle".into(), a.handle.clone().into());
             t.insert("ended".into(), a.ended.into());
+            t.insert("picture".into(), a.face.clone().into());
             toml::Value::from(t)
         });
         t.insert("account".into(), rows.collect::<Vec<_>>().into());
@@ -214,7 +222,8 @@ impl Accounts {
                 }
             }
         }
-        let now = Known { key: key.clone(), name: user.display().into(), handle: user.handle(), ended: false };
+        let face = self.list.iter().find(|a| a.key == key).map(|a| a.face.clone()).unwrap_or_default();
+        let now = Known { key: key.clone(), name: user.display().into(), handle: user.handle(), ended: false, face };
         match self.list.iter_mut().find(|a| a.key == key) {
             Some(a) => *a = now,
             None => self.list.push(now),
@@ -261,6 +270,39 @@ impl Accounts {
         self.drop_session(instance);
         if let Some(a) = self.list.iter_mut().find(|a| Some(&a.key) == self.active.as_ref()) {
             a.ended = true;
+            self.save();
+        }
+    }
+
+    /// The same for one that isn't in use.
+    pub fn lapsed(&mut self, k: &Key) {
+        let path = self.dir(k).join("session");
+        let before = self.before(&k.instance, "session");
+        if session(&path).is_some_and(|t| instance::saved(&before, &k.instance) == Some(t)) {
+            let _ = std::fs::remove_file(before);
+        }
+        let _ = std::fs::remove_file(path);
+        if let Some(a) = self.list.iter_mut().find(|a| a.key == *k) {
+            a.ended = true;
+            self.save();
+        }
+    }
+
+    /// The session of any account.
+    pub fn token_of(&self, k: &Key) -> Option<String> {
+        session(&self.dir(k).join("session"))
+    }
+
+    /// Remembers how an account looks, to show it while it isn't connected.
+    pub fn looks(&mut self, k: &Key, u: &User, media: &str) {
+        let Some(a) = self.list.iter_mut().find(|a| a.key == *k) else { return };
+        let face = match u.avatar.as_str() {
+            "" => String::new(),
+            hash => format!("{media}/avatars/{}/{hash}.webp?size=128&animated=false", u.id),
+        };
+        let now = (u.display().to_string(), u.handle(), face);
+        if now != (a.name.clone(), a.handle.clone(), a.face.clone()) {
+            (a.name, a.handle, a.face) = now;
             self.save();
         }
     }
@@ -312,9 +354,8 @@ impl Accounts {
     }
 
     /// Whose notification it is.
-    pub fn marked(&self, n: &crate::notify::Notice) -> Option<String> {
-        let whose = |k: &Key| k.user == n.account && instance::mark(&k.instance) == n.server;
-        self.list.iter().position(|a| whose(&a.key)).map(|i| self.label(i))
+    pub fn whose(&self, n: &crate::notify::Notice) -> Option<usize> {
+        self.list.iter().position(|a| a.key.user == n.account && instance::mark(&a.key.instance) == n.server)
     }
 }
 
@@ -331,11 +372,17 @@ impl App {
             }
             Err(e) => self.say(format!("Couldn't save the session: {e}")),
         }
+        if let Some(k) = self.cfg.accounts.active.clone() {
+            self.cfg.accounts.looks(&k, user, &self.net.http.media);
+        }
         self.back = None;
         self.adding = false;
     }
 
     pub fn accounts_act(&mut self, d: Do) {
+        if !matches!(d, Do::SureUse(_)) {
+            self.bound = None;
+        }
         let (next, sure) = match d {
             Do::List => return self.accounts_menu(),
             Do::Use(i) => (Next::Known(i), false),
@@ -360,15 +407,118 @@ impl App {
         }
     }
 
+    /// Opens the picker with the account after the one in use, so that Enter goes there.
+    /// Asked for again, it moves on.
     fn accounts_menu(&mut self) {
-        let a = &self.cfg.accounts;
-        let row = |i: usize| match a.is_active(i) {
-            true => (format!("{} (in use)", a.label(i)), Act::Close),
-            false => (a.label(i), Act::Accounts(Do::Use(i))),
+        let n = self.cfg.accounts.list.len();
+        let now = (0..n).find(|i| self.cfg.accounts.is_active(*i));
+        let sel = match self.popup {
+            Some(Popup::Accounts { sel }) => (sel + 1) % (n + 1),
+            _ => now.filter(|_| n > 1).map_or(0, |i| (i + 1) % n),
         };
-        let mut items: Vec<_> = (0..a.list.len()).map(row).collect();
-        items.push(("Add account".into(), Act::Accounts(Do::Add(true))));
-        self.over(Popup::Menu { x: self.mouse.0, y: self.mouse.1, items });
+        if let Some(Popup::Accounts { sel: old }) = &mut self.popup {
+            *old = sel;
+        } else {
+            self.over(Popup::Accounts { sel });
+        }
+        self.all();
+    }
+
+    /// How many stand beside each other.
+    fn accounts_wide(&self) -> usize {
+        let room = (self.size.0 - self.px(48.0)) / self.px(CELL.0);
+        (self.cfg.accounts.list.len() + 1).min(room.clamp(1, 6) as usize)
+    }
+
+    pub fn accounts_key(&mut self, sel: usize, k: K) {
+        let (last, wide) = (self.cfg.accounts.list.len(), self.accounts_wide());
+        let to = match k {
+            K::Left => sel.saturating_sub(1),
+            K::Right => sel + 1,
+            K::Up => sel.checked_sub(wide).unwrap_or(sel),
+            K::Down if sel + wide <= last => sel + wide,
+            K::Enter => return self.act(self.account_act(sel)),
+            _ => sel,
+        };
+        self.popup = Some(Popup::Accounts { sel: to.min(last) });
+        self.all();
+    }
+
+    fn account_act(&self, i: usize) -> Act {
+        match i {
+            i if i >= self.cfg.accounts.list.len() => Act::Accounts(Do::Add(true)),
+            i if self.cfg.accounts.is_active(i) => Act::Close,
+            i => Act::Accounts(Do::Use(i)),
+        }
+    }
+
+    /// Every account with its picture, its name and what waits for it.
+    pub fn accounts_view(&mut self, cv: &mut Canvas, sel: usize) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let all = self.cfg.accounts.list.clone();
+        let (n, wide) = (all.len() + 1, self.accounts_wide());
+        let (cw, ch, p) = (self.px(CELL.0), self.px(CELL.1), self.px(12.0));
+        let rows = n.div_ceil(wide) as i32;
+        let (w, h) = (wide as i32 * cw + 2 * p, rows * ch + 2 * p);
+        let r = Rect::new((self.size.0 - w) / 2, ((self.size.1 - h) / 3).max(0), w, h);
+        self.panel(cv, r);
+        // Where all are on fluxer.com, saying so tells nobody anything.
+        let servers = all.iter().any(|a| a.key.instance != HOME);
+        let bg = if t.shape.rule == crate::theme::Rule::Double { c.bg } else { c.raised };
+        for i in 0..n {
+            let at = (i % wide) as i32 * cw;
+            let cell = Rect::new(r.x + p + at, r.y + p + (i / wide) as i32 * ch, cw, ch);
+            let mut under = bg;
+            if i == sel || self.hot(&cell) {
+                let fill = if i == sel { c.selected } else { c.hover };
+                cv.rrect(cell, self.px(t.shape.radius as f32), fill);
+                if fill >> 24 == 255 {
+                    under = fill;
+                }
+            }
+            let ink = if i == sel { c.selected_text } else { c.text };
+            let s = self.px(64.0);
+            let av = Rect::new(cell.x + (cw - s) / 2, cell.y + self.px(14.0), s, s);
+            let rad = s * self.round() / 100;
+            let name = Rect::new(cell.x + self.px(6.0), av.bottom() + self.px(8.0), cw - self.px(12.0), self.px(20.0));
+            if let Some(a) = all.get(i) {
+                let active = self.cfg.accounts.is_active(i);
+                if active {
+                    let (o, i) = (self.px(5.0), self.px(2.0));
+                    let ring = |d: i32| Rect::new(av.x - d, av.y - d, s + 2 * d, s + 2 * d);
+                    cv.rrect(ring(o), if rad == 0 { 0 } else { rad + o }, c.accent);
+                    cv.rrect(ring(i), if rad == 0 { 0 } else { rad + i }, under);
+                }
+                let shown = crate::text::line(if a.name.is_empty() { &a.handle } else { &a.name }).into_owned();
+                let face = Some(a.face.clone()).filter(|f| !f.is_empty());
+                self.icon(cv, av, face, &shown, a.key.user, rad);
+                let waits = self.beside.unread_of(&a.key);
+                if waits > 0 {
+                    self.badge(cv, av.right() + self.px(6.0), av.y + self.px(6.0), waits);
+                }
+                self.centre(cv, &shown, name, Face::Name, ink);
+                // Two of the same name on one server are told apart by the rest of it.
+                let twin = all.iter().any(|b| b.key != a.key && b.name == a.name && b.key.instance == a.key.instance);
+                let below = if a.ended {
+                    "Sign in again"
+                } else if twin {
+                    a.handle.as_str()
+                } else if servers {
+                    self::name(&a.key.instance)
+                } else {
+                    ""
+                };
+                let line = Rect { y: name.bottom(), h: self.px(16.0), ..name };
+                self.centre(cv, below, line, Face::Small, if a.ended { c.danger } else { c.muted });
+            } else {
+                cv.rrect(av, rad, c.input);
+                self.centre(cv, "+", av, Face::Big, c.muted);
+                self.centre(cv, "Add account", name, Face::Ui, ink);
+            }
+            let act = self.account_act(i);
+            self.on(cell, act);
+        }
     }
 
     /// What would be lost by changing accounts now. Texts are kept as drafts.
@@ -604,14 +754,14 @@ mod tests {
                 name: name.into(),
                 handle: name.into(),
                 ended: id == 6,
+                face: String::new(),
             });
         }
         assert_eq!([a.label(0), a.label(1)], ["me", "me on chat.example.com"]);
         assert_eq!(a.label(2), "dice (sign in again)");
         let n =
             |server, account| crate::notify::Notice { server: instance::mark(server), account, ..Default::default() };
-        assert_eq!(a.marked(&n(OTHER, 5)).as_deref(), Some("me on chat.example.com"));
-        assert_eq!((a.marked(&n(HOME, 5)).as_deref(), a.marked(&n(OTHER, 6))), (Some("me"), None));
+        assert_eq!([a.whose(&n(HOME, 5)), a.whose(&n(OTHER, 5)), a.whose(&n(OTHER, 6))], [Some(0), Some(1), None]);
         assert_ne!(a.dir(&a.list[0].key), a.dir(&a.list[1].key));
     }
 

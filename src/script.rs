@@ -20,7 +20,8 @@
 //! screen W H (a picture of the screen being watched), screen waiting|foreign|broken (none), watching NAME (what is on show), lists NAME (how wide the lists are),
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! field NAME (what the one-line field says and what is selected in it),
-//! account NAME (whose folder is in use, and all accounts),
+//! account NAME (whose folder is in use, and all accounts), others NAME (the accounts beside it, and what they notified about),
+//! other-notice read|open (what the newest message for one of them would be answered with),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! graph ID ID (the overview shows as if these people had talked for a while),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
@@ -443,6 +444,16 @@ pub fn run(path: &str) {
                 let names: Vec<String> = (0..a.cfg.accounts.list.len()).map(|i| a.cfg.accounts.label(i)).collect();
                 println!("log account {arg}: {own}, {} of {names:?}", a.d.me.username);
             }
+            "others" => {
+                let shown = std::mem::take(&mut a.beside.shown);
+                println!("log others {arg}: {:?}, shown {shown:?}, title {:?}", a.beside.log(), a.title().0);
+            }
+            // As if its notification was clicked.
+            "other-notice" => {
+                if let Some(n) = a.beside.newest() {
+                    a.on_ev(Ev::Notice(crate::notify::Notice { read: arg == "read", ..n }));
+                }
+            }
             "log" => {
                 let l = a.log();
                 println!(
@@ -649,6 +660,7 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
         a.tick();
     }
     a.change_over();
+    a.beside_sync();
     a.settled();
     paint(a, buf);
     start.elapsed()

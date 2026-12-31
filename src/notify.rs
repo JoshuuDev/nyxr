@@ -29,6 +29,16 @@ pub fn duration<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
 }
 
 /// Keep spoilers out of previews, including names of hidden files.
+/// Who wrote, and where.
+pub fn heading(d: &Data, m: &Message, c: &Channel) -> String {
+    let who = d.user_name(m.author.id, m.guild_id);
+    match d.guild(c.guild_id) {
+        Some(g) => format!("{who} in #{} ({})", c.name, g.name),
+        None if c.kind == 3 => format!("{who} in {}", d.chan_name(c.id)),
+        None => who,
+    }
+}
+
 pub fn preview(d: &Data, m: &Message, show: bool, display: &crate::view::display::Display) -> String {
     if !show {
         return "Sent a message".into();
@@ -86,48 +96,54 @@ pub struct Notice {
     pub can_reply: bool,
 }
 
+impl Data {
+    /// Whether an answer can be written in a chat, apart from slow mode.
+    pub fn can_answer(&self, chan: Id) -> bool {
+        self.sees(chan)
+            && self.channels.get(&chan).is_some_and(|c| {
+                c.has_text() && !c.archived() && !(c.kind == 1 && c.recipients.iter().any(|u| self.blocked(u.id)))
+            })
+            && self.gate(chan).is_none()
+            && self.silenced(chan).is_none()
+    }
+}
+
 impl App {
     pub fn notice_server(&self) -> u128 {
         crate::instance::mark(&self.cfg.instance)
     }
 
     /// Whether it is for the account in use. IDs mean nothing outside their server.
-    fn ours(&self, n: &Notice) -> bool {
+    pub(crate) fn ours(&self, n: &Notice) -> bool {
         n.server == self.notice_server() && n.account == self.d.me.id
     }
 
     /// The desktop may have taken a moment to answer.
     pub fn message_cue(&mut self, n: Notice) {
-        if self.screen == Screen::Main
-            && self.ours(&n)
-            && self.cfg.notify
-            && !self.cfg.streamer
-            && self.d.set.status != "dnd"
-            && self.d.sees(n.chan)
-            && self.d.gate(n.chan).is_none()
-            && !self.d.muted(n.chan)
-            && self.d.read_to(n.chan) < n.message
-            && !(self.focused && self.chan == n.chan)
-        {
+        let here = self.screen == Screen::Main && self.ours(&n);
+        let d = if here { Some(&self.d) } else { self.beside.data(&n) };
+        let due = d.is_some_and(|d| {
+            d.set.status != "dnd"
+                && d.sees(n.chan)
+                && d.gate(n.chan).is_none()
+                && !d.muted(n.chan)
+                && d.read_to(n.chan) < n.message
+        });
+        if due && self.cfg.notify && !self.cfg.streamer && !(here && self.focused && self.chan == n.chan) {
             self.cue(crate::voice::Cue::Message);
         }
     }
 
     pub fn can_reply_from_notice(&self, chan: Id) -> bool {
-        self.d.sees(chan)
-            && self.d.channels.get(&chan).is_some_and(|c| {
-                c.has_text() && !c.archived() && !(c.kind == 1 && c.recipients.iter().any(|u| self.d.blocked(u.id)))
-            })
-            && self.d.gate(chan).is_none()
-            && self.d.silenced(chan).is_none()
-            && self.slow_left(chan) == 0
+        self.d.can_answer(chan) && self.slow_left(chan) == 0
     }
 
     /// The composer may belong to a different chat. Queue a plain reply
     /// directly, without running commands or borrowing its files or mentions.
     pub fn reply_notice(&mut self, n: Notice, text: String) {
         if self.screen == Screen::Main && !self.ours(&n) && !text.trim().is_empty() {
-            if let Some(who) = self.cfg.accounts.marked(&n) {
+            if let Some(i) = self.cfg.accounts.whose(&n).filter(|_| !self.beside_reply(&n, &text)) {
+                let who = self.cfg.accounts.label(i);
                 self.tell("Reply not sent", &format!("Switch to {who} first."));
             }
         }
@@ -159,9 +175,13 @@ impl App {
     }
 
     pub fn clicked_notice(&mut self, n: Notice) {
-        if self.screen == Screen::Main && !self.ours(&n) && !n.read {
-            if let Some(who) = self.cfg.accounts.marked(&n) {
-                self.say(format!("That was for {who}. Switch accounts to see it."));
+        if self.screen == Screen::Main && !self.ours(&n) {
+            if n.read {
+                self.beside_read(&n);
+            } else if let Some(i) = self.cfg.accounts.whose(&n) {
+                // It opens once that account is there.
+                self.accounts_act(crate::accounts::Do::Use(i));
+                self.bound = Some(n);
             }
         }
         if self.screen != Screen::Main || !self.ours(&n) || !self.d.sees(n.chan) {

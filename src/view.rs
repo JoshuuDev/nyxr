@@ -1696,6 +1696,7 @@ impl App {
         }
         let r = Rect { w: right - user.x, ..user };
         self.hits.push(Hit { r, act: Act::FullProfile(me.id), alt: Some(Act::MeMenu) });
+        self.beside_badge(cv, av);
         if let Some(r) = trouble {
             self.sign_button(cv, r, Sign::Trouble, Act::Trouble(crate::trouble::Do::Report));
         }
@@ -4811,6 +4812,7 @@ impl App {
         match &mut p {
             Popup::Menu { x, y, items } => self.menu_view(cv, *x, *y, items),
             Popup::Switcher { q, sel, items } => self.switcher_view(cv, q, *sel, items),
+            Popup::Accounts { sel } => self.accounts_view(cv, *sel),
             Popup::Forward(f) => self.forward_view(cv, f),
             Popup::Audience { scroll } => self.audience_view(cv, scroll),
             Popup::Gate(id, scope, _) => self.gate_view(cv, *id, *scope),

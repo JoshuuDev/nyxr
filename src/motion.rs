@@ -301,6 +301,7 @@ impl App {
                 | Popup::Ask(_)
                 | Popup::Way(_)
                 | Popup::Piece(_)
+                | Popup::Accounts { .. }
                 | Popup::Switcher { .. },
             ) => false,
             Some(_) => self.motion.panel.contains(x, y),

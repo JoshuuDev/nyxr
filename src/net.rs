@@ -40,6 +40,8 @@ pub enum Ev {
     Reported(Instant, Result<(), (String, String)>),
     Checked(Result<Option<crate::updates::News>, ()>),
     From(std::sync::Weak<()>, Box<Ev>),
+    /// Something about an account that is signed in here but not in use, by its number.
+    Beside(u64, Box<Ev>),
     Discovered(String, Res<Box<Http>>),
     Ready(Box<Ready>),
     /// The picture of a stream was removed, or can't be. Goes with the number it had.
@@ -897,6 +899,8 @@ pub struct Net {
 /// That is settled when a session begins and can't change during it.
 #[derive(Default)]
 struct Live {
+    /// The account isn't in use: only what counts or notifies is wanted.
+    beside: bool,
     wanted: AtomicBool,
     now: AtomicBool,
 }
@@ -904,6 +908,74 @@ struct Live {
 /// Says whether the thread could be started.
 pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new().name(name.into()).stack_size(crate::os::STACK).spawn(f).is_ok()
+}
+
+/// The connection of an account that isn't in use. Dropping it ends the connection.
+pub struct Line {
+    cmd: mpsc::Sender<Value>,
+    wake: Wake,
+    scope: Arc<()>,
+}
+
+impl Line {
+    /// Connects, and keeps trying. What comes is told as `Ev::Beside(no, ..)` after `pick`
+    /// has taken out what nobody needs: here, so that it never waits for the window.
+    pub fn open(
+        no: u64,
+        server: String,
+        token: String,
+        desktop: Tx,
+        mut pick: impl FnMut(Ev) -> Option<Ev> + Send + 'static,
+    ) -> Option<Line> {
+        let (cmd, rx) = mpsc::channel();
+        let (ring, wake) = Wake::pair().ok()?;
+        let scope = Arc::new(());
+        let alive = Arc::downgrade(&scope);
+        let pick = Mutex::new(move |ev| pick(ev));
+        let tx: Tx = Arc::new(move |ev| {
+            if alive.strong_count() != 0 {
+                if let Some(ev) = (pick.lock().unwrap())(ev) {
+                    desktop(Ev::Beside(no, Box::new(ev)));
+                }
+            }
+        });
+        let started = spawn("beside", move || {
+            let mut delay = 1;
+            let http = loop {
+                if wake.drain() {
+                    return;
+                }
+                if let Ok(h) = Http::discover(&server) {
+                    break h;
+                }
+                let until = Instant::now() + Duration::from_secs(delay);
+                while Instant::now() < until {
+                    poll(&mut [wake.watch()], until.saturating_duration_since(Instant::now()));
+                    if wake.drain() {
+                        return;
+                    }
+                }
+                delay = (delay * 2).min(300);
+            };
+            if wake.drain() {
+                return;
+            }
+            http.set_token(&token);
+            let url = http.gateway.clone();
+            tx(Ev::Discovered(server, Ok(Box::new(http))));
+            gateway(url, token, rx, wake, tx, Arc::new(Live { beside: true, ..Default::default() }));
+        });
+        started.then_some(Line { cmd, wake: ring, scope })
+    }
+
+    pub fn lifetime(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.scope)
+    }
+
+    pub fn send(&self, op: u8, d: Value) {
+        let _ = self.cmd.send(json!({"op": op, "d": d}));
+        self.wake.ring();
+    }
 }
 
 impl Net {
@@ -1443,7 +1515,7 @@ impl Session {
         let on = live.wanted.load(Relaxed);
         live.now.store(on, Relaxed);
         self.live = live.clone();
-        identify(token, on)
+        identify(token, on, live.beside)
     }
 
     /// Whether what moderators watch is told and wanted.
@@ -1452,7 +1524,7 @@ impl Session {
     }
 }
 
-fn identify(token: &str, live: bool) -> Value {
+fn identify(token: &str, live: bool, beside: bool) -> Value {
     // Things this client doesn't show, so they never cross the network.
     let mut ignored = vec![
         "FAVORITE_MEME_CREATE",
@@ -1466,6 +1538,9 @@ fn identify(token: &str, live: bool) -> Value {
     ];
     if !live {
         ignored.extend(WATCHED);
+    }
+    if beside {
+        ignored.extend(crate::beside::UNUSED);
     }
     json!({"op": 2, "d": {
         "token": token,
@@ -1950,13 +2025,13 @@ mod tests {
     #[test]
     fn reactions_are_not_merged() {
         // Fluxer says nothing of a merged one that is taken away within 650 ms.
-        assert_eq!(identify("t", false)["d"]["flags"].as_u64().unwrap() & 1 << 1, 0);
+        assert_eq!(identify("t", false, false)["d"]["flags"].as_u64().unwrap() & 1 << 1, 0);
     }
 
     /// What is ignored never comes, so nothing may wait for it.
     #[test]
     fn nothing_that_is_used_is_ignored() {
-        let v = identify("t", false);
+        let v = identify("t", false, false);
         let ignored: Vec<&str> =
             v["d"]["ignored_events"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
         let d = r#"{"id": "5", "user": {"id": "5"}, "status": "idle"}"#;

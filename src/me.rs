@@ -65,6 +65,7 @@ pub enum Flip {
     Animate,
     Notify,
     AppBadge,
+    Background,
     Tray,
     CloseToTray,
     Autostart,
@@ -417,6 +418,7 @@ impl App {
             Flip::AutoUpdate => self.toggle_updates(),
             Flip::Notify => self.cfg.notify = !self.cfg.notify,
             Flip::AppBadge => self.cfg.app_badge = !self.cfg.app_badge,
+            Flip::Background => self.cfg.background = !self.cfg.background,
             Flip::Tray => self.cfg.tray = !self.cfg.tray,
             Flip::CloseToTray => self.cfg.close_to_tray = !self.cfg.close_to_tray,
             Flip::Autostart => {
@@ -663,6 +665,11 @@ impl App {
                 v.push(switch("Show notifications", self.cfg.notify, Act::Flip(Flip::Notify)));
                 v.push(switch("Show what the message says", self.cfg.preview, Act::Flip(Flip::Preview)));
                 v.push(switch("Show unread count on the app icon", self.cfg.app_badge, Act::Flip(Flip::AppBadge)));
+                if self.cfg.accounts.list.len() > 1 {
+                    let on = self.cfg.background;
+                    let set = switch("Stay connected to my other accounts", on, Act::Flip(Flip::Background));
+                    v.push(hint(set, "They notify you too, and others see them as online."));
+                }
                 if s.status == "dnd" {
                     note = "You are set to Do not disturb, so nothing is shown.".into();
                 }

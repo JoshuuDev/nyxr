@@ -247,6 +247,7 @@ impl Win {
             return el.exit();
         }
         self.app.change_over();
+        self.app.beside_sync();
         self.app.settled();
         self.settle_pop(el);
         let (t, count) = self.app.title();
@@ -383,7 +384,7 @@ impl ApplicationHandler<Ev> for Win {
         match &e {
             // The app says whose it was, if that account is signed in here.
             Ev::Notice(n) | Ev::ReplyNotice(n, _)
-                if n.server != self.app.notice_server() && self.app.cfg.accounts.marked(n).is_none() =>
+                if n.server != self.app.notice_server() && self.app.cfg.accounts.whose(n).is_none() =>
             {
                 return
             }

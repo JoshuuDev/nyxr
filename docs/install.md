@@ -26,8 +26,15 @@ Choose **Use insecure HTTP** only on a network you trust.
 
 Right-click your name at the bottom left and choose **Switch account**, then **Add
 account**. The new one can be on the same server or on another. After that you change
-between accounts in the same place, without signing in again. Only the account in use is
-connected, so the others send no notifications.
+between accounts in the same place, without signing in again. **Ctrl+Shift+A** opens the
+same list, and Enter goes to the next account.
+
+The accounts you aren't using stay connected in the background. They notify you by their
+own settings, and the notification says which account it is for. Click it to change to that
+account and open the message. What waits for each is shown on its picture. Each
+connection only keeps channels, read marks and settings, so it needs little memory. Other
+people see these accounts as online. To connect only the account in use, open **Settings →
+Notifications** and turn off **Stay connected to my other accounts**.
 
 Every account has a folder of its own in `~/.config/nyxr/accounts`, readable only by you,
 with its session, drafts, recent searches, tabs, last channels, folders, local mutes,

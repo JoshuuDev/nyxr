@@ -156,6 +156,7 @@ pub fn choices(d: &Data, trail: impl IntoIterator<Item = Id>, here: Id, q: &str)
             Cmd::Emoji,
             Cmd::Back,
             Cmd::Forward,
+            Cmd::Accounts,
         ] {
             let extra = if cmd == Cmd::Inbox { "mentions bookmarks" } else { "" };
             tool(keys::label(cmd), extra, Choice::Command(cmd));

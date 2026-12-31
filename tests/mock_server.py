@@ -5,7 +5,7 @@ Usage: mock_server.py [--port 8471] [--guilds 4]
 Serves discovery, the REST routes the client uses, pictures and the gateway on
 one port. Everything lives in memory. Needs Pillow for the pictures.
 Messages with special text trigger things: "!drop" closes the gateway,
-"!ping" makes someone mention you, "!fail" is rejected, "!befriend" brings a
+"!ping" makes someone mention you, "!soon" the same after three seconds, "!fail" is rejected, "!befriend" brings a
 friend request, "!callme" makes the other person of a direct message call you,
 "!film" brings a film from another site, and a page with one, "!stir" has people
 come, leave and be banned, "!expire" ends the session, "!crowd" has strangers come and leave, "!everyone" lets
@@ -1193,6 +1193,9 @@ class H(BaseHTTPRequestHandler):
             if text == "!welcome":
                 # A bot names people without the list of them.
                 self.post(message(m[1], USERS[4], f"Welcome <@{LONER['id']}>, say hi to <@{STRANGERS[1]['id']}> and <@{NOBODY}>", 0))
+            if text == "!soon":
+                # By then the client uses another account.
+                threading.Timer(3, lambda: self.post(message(m[1], USERS[1], "hey <@1000>, a word for later", mentions=[ME]))).start()
             if text == "!ping":
                 threading.Timer(.2, lambda: self.post(message(m[1], USERS[1], "hey <@1000>", mentions=[ME]))).start()
             x = message(m[1], ME, text, nonce=b.get("nonce"))

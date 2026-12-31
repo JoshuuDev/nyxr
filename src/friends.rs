@@ -16,7 +16,7 @@ pub enum Circle {
 
 // The kinds of `Relationship`.
 const FRIEND: u8 = 1;
-const BLOCKED: u8 = 2;
+pub const BLOCKED: u8 = 2;
 const ASKED_ME: u8 = 3;
 const ASKED: u8 = 4;
 

@@ -12,6 +12,7 @@ mod attach;
 mod audience;
 mod audio;
 mod bars;
+mod beside;
 mod bookmarks;
 mod calls;
 mod canvas;

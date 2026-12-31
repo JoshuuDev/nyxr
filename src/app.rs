@@ -507,6 +507,10 @@ pub enum Popup {
         sel: usize,
         items: Vec<crate::switcher::Choice>,
     },
+    /// The accounts that are signed in here. The number after the last one adds another.
+    Accounts {
+        sel: usize,
+    },
     Forward(Box<crate::forward::Forward>),
     Audience {
         scroll: f32,
@@ -901,7 +905,7 @@ impl Data {
             || mine.is_some_and(|me| m.mention_roles.iter().any(|r| me.roles.contains(r)))
     }
 
-    fn pings_me(&self, m: &Message) -> bool {
+    pub(crate) fn pings_me(&self, m: &Message) -> bool {
         let s = self.gset.get(&m.guild_id);
         if m.mentions.iter().any(|u| u.id == self.me.id) {
             return true;
@@ -914,6 +918,39 @@ impl Data {
         }
         let mine = self.guild(m.guild_id).and_then(|g| g.members.get(&self.me.id));
         mine.is_some_and(|me| m.mention_roles.iter().any(|x| me.roles.contains(x)))
+    }
+
+    /// Counts a new message as read if it is one's own, and otherwise as one that waits if
+    /// it `pings`. Gives how many of those there are now.
+    pub(crate) fn tally(&mut self, id: Id, chan: Id, mine: bool, pings: bool) -> u32 {
+        let read = self.reads.entry(chan).or_insert((0, 0));
+        if mine {
+            if id > read.0 {
+                *read = (id, 0);
+            }
+        } else if id > read.0 && pings {
+            read.1 += 1;
+        }
+        read.1
+    }
+
+    /// Whether a new message is worth a notification, going by the account's own settings.
+    pub(crate) fn calls_for(&self, m: &Message, c: &Channel, ping: bool) -> bool {
+        // Besides followed threads, new posts of a forum are worth telling.
+        let near = !c.is_thread() || c.member.is_some() || m.id == c.id || ping;
+        let loud = c.is_dm()
+            || near
+                && match self.level(c) {
+                    0 => true,
+                    1 => ping,
+                    _ => false,
+                };
+        loud && self.set.status != "dnd"
+            && m.author.id != self.me.id
+            && !self.blocked(m.author.id)
+            && !self.muted(c.id)
+            && m.flags & (1 << 12) == 0
+            && self.gate(c.id).is_none()
     }
 
     /// 0 all messages, 1 only mentions, 2 nothing.
@@ -961,6 +998,8 @@ pub struct Config {
     pub auto_update: bool,
     pub notify: bool,
     pub app_badge: bool,
+    /// Whether the accounts that aren't in use stay connected.
+    pub background: bool,
     pub tray: bool,
     pub close_to_tray: bool,
     pub autostart: bool,
@@ -1074,6 +1113,7 @@ impl Config {
             auto_update: on("auto_update"),
             notify: on("notify"),
             app_badge: on("app_badge"),
+            background: on("background_accounts"),
             tray: t.get("tray").and_then(|v| v.as_bool()).unwrap_or(false),
             close_to_tray: t.get("close_to_tray").and_then(|v| v.as_bool()).unwrap_or(false),
             autostart: t.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1226,6 +1266,7 @@ impl Config {
         let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
         t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
+        t.insert("background_accounts".into(), self.background.into());
         t.insert("tray".into(), self.tray.into());
         t.insert("close_to_tray".into(), self.close_to_tray.into());
         t.insert("autostart".into(), self.autostart.into());
@@ -1470,6 +1511,10 @@ pub struct App {
     pub back: Option<crate::accounts::Key>,
     /// Whether the server that is chosen is for another account, even if one is signed in there.
     pub adding: bool,
+    /// The other accounts that are signed in here.
+    pub beside: crate::beside::Beside,
+    /// The notification that was clicked for another account, until that is there.
+    pub bound: Option<crate::notify::Notice>,
     /// The account to change to as soon as nothing else is going on.
     pub next: Option<crate::accounts::Next>,
     pub offline: Option<String>,
@@ -1662,6 +1707,8 @@ impl App {
             shift: false,
             back: None,
             adding: false,
+            beside: Default::default(),
+            bound: None,
             next: None,
             offline: None,
             standing: Default::default(),
@@ -1799,6 +1846,8 @@ impl App {
         a.updates = std::mem::take(&mut self.updates);
         a.motion = self.motion.like();
         a.save_to = self.save_to.take();
+        a.beside = std::mem::take(&mut self.beside);
+        a.bound = self.bound.take();
         a.voice.hidden = self.voice.hidden;
         (a.headless, a.focused, a.mouse, a.shift) = (self.headless, self.focused, self.mouse, self.shift);
         a.system_dark = self.system_dark;
@@ -2921,6 +2970,7 @@ impl App {
                     self.on_ev(*event);
                 }
             }
+            Ev::Beside(no, event) => self.beside_ev(no, *event),
             Ev::Discovered(server, result) => self.discovered(server, result),
             Ev::Ready(r) => self.ready(*r),
             Ev::Resumed => {
@@ -3941,6 +3991,9 @@ impl App {
         self.check_entry();
         self.rejoin();
         self.ask_standing();
+        if let Some(n) = self.bound.take().filter(|n| self.ours(n)) {
+            self.clicked_notice(n);
+        }
         self.all();
         crate::give_back_memory();
     }
@@ -4113,41 +4166,15 @@ impl App {
             self.lay.forget(chan);
         }
         let c = c.clone();
-        let muted = self.d.muted(chan);
         let caught_up = before <= self.d.read_to(chan);
-        let read = self.d.reads.entry(chan).or_insert((0, 0));
-        if mine {
-            if id > read.0 {
-                *read = (id, 0);
-            }
-        } else if id > read.0 && (ping || c.is_dm() && !blocked) {
-            read.1 += 1;
-        }
+        let pings = self.d.tally(id, chan, mine, ping || c.is_dm() && !blocked);
         // What blocked people write is as good as read, unless more is new.
-        let skip = blocked && caught_up && read.1 == 0;
+        let skip = blocked && caught_up && pings == 0;
         if skip {
             self.ack(chan);
         }
         let looking = self.focused && self.chan == chan;
-        // Besides followed threads, new posts of a forum are worth telling.
-        let near = !c.is_thread() || c.member.is_some() || id == chan || ping;
-        let loud = c.is_dm()
-            || near
-                && match self.d.level(&c) {
-                    0 => true,
-                    1 => ping,
-                    _ => false,
-                };
-        let alerts = self.cfg.notify && !self.cfg.streamer && self.d.set.status != "dnd";
-        if alerts
-            && !mine
-            && !looking
-            && !muted
-            && loud
-            && !blocked
-            && m.flags & (1 << 12) == 0
-            && self.d.gate(chan).is_none()
-        {
+        if self.cfg.notify && !self.cfg.streamer && !looking && self.d.calls_for(&m, &c, ping) {
             if self.headless {
                 self.cue(crate::voice::Cue::Message);
             } else {
@@ -4239,17 +4266,17 @@ impl App {
     }
 
     fn notify(&mut self, m: &Message, c: &Channel) {
-        let who = self.d.user_name(m.author.id, m.guild_id);
-        let title = match self.d.guild(c.guild_id) {
-            Some(g) => format!("{who} in #{} ({})", c.name, g.name),
-            None if c.kind == 3 => format!("{who} in {}", self.d.chan_name(c.id)),
-            None => who,
-        };
+        let title = crate::notify::heading(&self.d, m, c);
         let body = crate::notify::preview(&self.d, m, self.cfg.preview, &self.cfg.display);
-        let sound = self.cfg.message_sounds
-            && self.cfg.sound_volume > 0
-            && (!crate::os::SYSTEM_SOUND || self.sounds.due(crate::voice::Cue::Message, Instant::now()));
+        let sound = self.notice_sounds();
         self.toast(title, &body, c.id, m.id, sound);
+    }
+
+    /// Whether the next notification makes a sound.
+    pub(crate) fn notice_sounds(&mut self) -> bool {
+        self.cfg.message_sounds
+            && self.cfg.sound_volume > 0
+            && (!crate::os::SYSTEM_SOUND || self.sounds.due(crate::voice::Cue::Message, Instant::now()))
     }
 
     /// Tells about a call that rings.
@@ -4259,14 +4286,6 @@ impl App {
 
     /// A desktop notification. A click opens the message or the call.
     fn toast(&self, title: String, body: &str, chan: Id, message: Id, sound: bool) {
-        if self.headless || !self.cfg.notify || self.cfg.streamer {
-            return;
-        }
-        let title = text::line(&title).into_owned();
-        let body: String = text::line(body).chars().take(200).collect();
-        let tx: Tx = self.net.desktop.clone();
-        // While it waits for a click it takes a process and a thread. With many, the
-        // rest is only shown.
         let can_reply = message != 0 && self.can_reply_from_notice(chan);
         let notice = crate::notify::Notice {
             server: self.notice_server(),
@@ -4276,8 +4295,27 @@ impl App {
             read: false,
             can_reply,
         };
+        self.show_notice(title, body, notice, sound, self.net.lifetime());
+    }
+
+    /// Shows it, if the account it is about is still connected by then.
+    pub(crate) fn show_notice(
+        &self,
+        title: String,
+        body: &str,
+        notice: crate::notify::Notice,
+        sound: bool,
+        alive: std::sync::Weak<()>,
+    ) {
+        if self.headless || !self.cfg.notify || self.cfg.streamer {
+            return;
+        }
+        let title = text::line(&title).into_owned();
+        let body: String = text::line(body).chars().take(200).collect();
+        let tx: Tx = self.net.desktop.clone();
+        // While it waits for a click it takes a process and a thread. With many, the
+        // rest is only shown.
         let waits = Waits::new();
-        let alive = self.net.lifetime();
         crate::net::spawn("notify", move || {
             if crate::os::quiet() || alive.strong_count() == 0 {
                 return;
@@ -4287,7 +4325,7 @@ impl App {
             }
             let clicked = crate::os::notify(&title, &body, notice, waits.is_some(), sound);
             drop(waits);
-            if let Some(event) = clicked.filter(|_| chan != 0) {
+            if let Some(event) = clicked.filter(|_| notice.chan != 0) {
                 tx(event);
             }
         });
@@ -6104,6 +6142,10 @@ impl App {
                     _ => {}
                 }
             }
+            Some(Popup::Accounts { sel }) => {
+                let sel = *sel;
+                return self.accounts_key(sel, e.k);
+            }
             Some(Popup::Switcher { q, sel, items }) => match e.k {
                 K::Up => *sel = sel.saturating_sub(1),
                 K::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),
@@ -6383,7 +6425,8 @@ impl App {
             return ("nyxr".into(), 0);
         }
         let d = &self.d;
-        let n = d.channels.values().fold(0u32, |sum, c| sum.saturating_add(d.attention(c)));
+        // What waits for the other accounts counts as well.
+        let n = d.channels.values().fold(self.beside.unread(), |sum, c| sum.saturating_add(d.attention(c)));
         let base = if self.chan == 0 { "nyxr".into() } else { format!("{} - nyxr", self.d.chan_name(self.chan)) };
         if n > 0 {
             (format!("({n}) {base}"), if self.cfg.app_badge { n } else { 0 })

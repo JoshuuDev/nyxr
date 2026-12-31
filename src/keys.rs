@@ -26,6 +26,7 @@ pub enum Cmd {
     Shortcuts,
     Settings,
     Themes,
+    Accounts,
     Emoji,
     Gifs,
     Saved,
@@ -45,7 +46,7 @@ pub enum Cmd {
     Spoiler,
 }
 
-const N: usize = 35;
+const N: usize = 36;
 
 /// On a Mac, "ctrl" stands for Command, and Option with an arrow moves by a word.
 const MAC: bool = cfg!(target_os = "macos");
@@ -70,6 +71,7 @@ const CMDS: [(Cmd, &str, &str, &str); N] = [
     (Cmd::Shortcuts, "shortcuts", "Keyboard shortcuts", "ctrl+/"),
     (Cmd::Settings, "settings", "Settings", "ctrl+,"),
     (Cmd::Themes, "themes", "Themes", "ctrl+t"),
+    (Cmd::Accounts, "accounts", "Switch account", "ctrl+shift+a"),
     (Cmd::Emoji, "emoji", "Emoji", "ctrl+e"),
     (Cmd::Gifs, "gifs", "GIFs", "ctrl+g"),
     (Cmd::Saved, "saved", "Saved pictures and GIFs", "ctrl+s"),
@@ -104,6 +106,7 @@ const GROUPS: [(&str, &[Cmd]); 5] = [
             Cmd::Saved,
             Cmd::Settings,
             Cmd::Themes,
+            Cmd::Accounts,
             Cmd::Shortcuts,
         ],
     ),
@@ -357,6 +360,7 @@ impl App {
             | Cmd::Shortcuts
             | Cmd::Settings
             | Cmd::Themes
+            | Cmd::Accounts
             | Cmd::Emoji
             | Cmd::Gifs
             | Cmd::Saved
@@ -400,6 +404,7 @@ impl App {
             Cmd::Shortcuts => self.act(Act::Settings(me::Page::Keys)),
             Cmd::Settings => self.act(Act::Settings(me::Page::Profile)),
             Cmd::Themes => self.act(Act::Settings(me::Page::Look)),
+            Cmd::Accounts => self.act(Act::Accounts(crate::accounts::Do::List)),
             Cmd::Emoji => self.act(Act::Picker(Tab::Emoji, None)),
             Cmd::Gifs => self.act(Act::Picker(Tab::Gifs, None)),
             Cmd::Saved => self.act(Act::Picker(Tab::Favs, None)),

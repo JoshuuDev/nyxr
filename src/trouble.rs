@@ -171,6 +171,7 @@ fn kind(p: &Popup) -> String {
     match p {
         Popup::Picker { .. } => "emoji, stickers or GIFs",
         Popup::Switcher { .. } => "find a channel",
+        Popup::Accounts { .. } => "accounts",
         Popup::Forward(_) => "forwarding",
         Popup::Audience { .. } => "audience",
         Popup::Topic { .. } => "topic",
