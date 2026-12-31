@@ -737,7 +737,7 @@ impl App {
                         if self.d.prefs.no_previews {
                             "Off, because your account has stream previews turned off in the official app."
                         } else {
-                            "Others see a small picture before they watch. It isn't encrypted, not even in encrypted calls."
+                            "Sends Fluxer a small picture every four minutes, for others to see before they watch. It isn't encrypted, not even in encrypted calls."
                         },
                     ),
                 ] {

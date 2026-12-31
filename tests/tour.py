@@ -532,7 +532,7 @@ def run(tour, binary, out, verbose=False, server_args=()):
         conf.mkdir()
         if tour.stem != "first-look":
             # That one counts how often each server is connected to.
-            alone = "background_accounts = false\n" if tour.stem == "servers" else ""
+            alone = {"servers": "background_accounts = false\n", "overview": "own_stream_preview = true\n"}.get(tour.stem, "")
             (conf / "config.toml").write_text(f'instance = "{base}"\nallow_http = "{base}"\n{alone}')
         def session(url):
             # User 1000, as on every fake server.

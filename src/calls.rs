@@ -1709,6 +1709,7 @@ mod tests {
         let no = c.no;
         a.voice_news(no, News::Live);
         a.start_camera(1, no, "test".into());
+        a.cfg.overview.mine = true;
         a.choose_and_share();
         let both = VoiceState { self_video: true, self_stream: true, ..state("here", 1, 4) };
         a.voice_state(both);

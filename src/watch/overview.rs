@@ -67,7 +67,7 @@ impl Overview {
             show: SHOWS.iter().find(|s| s.1 == show).map_or(Show::Everyone, |s| s.0),
             talkers: on("overview_talkers_first", false),
             shots: on("stream_previews", true),
-            mine: on("own_stream_preview", true),
+            mine: on("own_stream_preview", false),
             graph: on("voice_graph", true),
         }
     }
@@ -445,8 +445,8 @@ mod tests {
     fn choices_outlive_the_program() {
         let mut t = toml::Table::new();
         let first = Overview::load(&t);
-        assert_eq!(first, Overview { show: Show::Everyone, talkers: false, shots: true, mine: true, graph: true });
-        let other = Overview { show: Show::Streams, talkers: true, shots: false, mine: false, graph: false };
+        assert_eq!(first, Overview { show: Show::Everyone, talkers: false, shots: true, mine: false, graph: true });
+        let other = Overview { show: Show::Streams, talkers: true, shots: false, mine: true, graph: false };
         other.save(&mut t);
         assert_eq!(Overview::load(&t), other);
     }

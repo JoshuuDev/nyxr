@@ -113,8 +113,8 @@
   other boxes stand out from it.
 - Click an enlarged box in the overview to go back to all of them. A double click fills the
   window.
-- Others see a preview of your screen before they watch it. It isn't encrypted. Settings,
-  Voice can turn it off.
+- Others can see a preview of your screen before they watch it, if you turn that on in
+  Settings, Voice. It's off at first, because the preview isn't encrypted.
 - The computer doesn't go to sleep during a call. While you share your screen, have your
   camera on or watch video, the screen stays on and doesn't lock either.
 - A folded category shows who is in its voice channels. Rest the pointer on a picture for the
