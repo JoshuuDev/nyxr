@@ -2,6 +2,7 @@
 //! but never the watch. Its size, focus, shortcuts and cursor are independent.
 
 use super::*;
+use crate::canvas::Canvas;
 use serde::{Deserialize, Serialize};
 use winit::dpi::LogicalSize;
 use winit::window::Fullscreen;

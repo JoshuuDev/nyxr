@@ -20,6 +20,8 @@
   to change to that account and open the message.
 - Ctrl+Shift+A, or **Switch account** in the menu on your name, shows your accounts with their
   pictures and what waits for each. Enter goes to the next one.
+- With more than one account, they are also tabs at the top of the window, with what waits for
+  each. "Show accounts as tabs at the top" under Interface in the settings turns them off.
 - To connect only the account in use, turn off "Stay connected to my other accounts" under
   Notifications in the settings.
 

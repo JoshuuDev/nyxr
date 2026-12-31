@@ -30,6 +30,28 @@ press Accounts(Use(0
 wait 4500
 account back
 others waiting
+tabs waiting
+hover-tab 1
+wait 100
+check tabs
+shot account-tabs-dusk.png
+theme wired
+wait 100
+shot account-tabs-wired.png
+theme page
+wait 100
+shot account-tabs-page.png
+theme familiar-dark
+wait 100
+shot account-tabs-familiar.png
+check tabs familiar
+size 460 740
+wait 200
+shot account-tabs-narrow.png
+check tabs narrow
+size 1100 740
+theme dusk
+wait 100
 shot beside-bar.png
 check bar
 key ctrl+shift+a
@@ -75,4 +97,17 @@ shot beside-settings.png
 press Flip(Background
 wait 300
 others off
+press-tab 0
+wait 2500
+account tabbed
+tabs used
+key ctrl+,
+wait 300
+press Settings(Interface
+wait 200
+shot account-tabs-settings.png
+press Flip(Tabs
+wait 300
+shot account-tabs-off.png
+tabs off
 check off

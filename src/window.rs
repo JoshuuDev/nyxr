@@ -6,7 +6,7 @@ mod popout;
 
 use crate::app::{App, Config, KeyIn, Sz, K};
 use crate::attach::Drag;
-use crate::canvas::{Canvas, Rect};
+use crate::canvas::Rect;
 use crate::net::Ev;
 use crate::os::tray::{Command, State, Tray};
 use std::num::NonZeroU32;
@@ -200,7 +200,7 @@ impl Win {
 
     fn draw(&mut self) {
         let Some((win, surf)) = &mut self.win else { return };
-        let (w, h) = self.app.size;
+        let ((w, h), top) = (self.app.whole(), self.app.band.h);
         let (Some(nw), Some(nh)) = (NonZeroU32::new(w as u32), NonZeroU32::new(h as u32)) else { return };
         if surf.resize(nw, nh).is_err() {
             return;
@@ -208,19 +208,19 @@ impl Win {
         let Ok(mut buf) = surf.buffer_mut() else { return };
         self.app.motion.kept = matches!(buf.age(), 1 | 2);
         let full = Rect::new(0, 0, w, h);
-        let dirty = std::mem::take(&mut self.app.dirty).intersect(&full);
+        let dirty = std::mem::take(&mut self.app.dirty).down(top).intersect(&full);
         let clip = match buf.age() {
             1 => dirty,
             2 => dirty.union(&self.last),
             _ => full,
         };
-        let clip = self.app.motion.damage(clip).intersect(&full);
+        let clip = self.app.motion.damage(clip.down(-top)).down(top).intersect(&full);
         if clip.empty() {
             return;
         }
-        self.app.paint(&mut Canvas { buf: &mut buf, w, clip });
+        self.app.paint_whole(&mut buf, w, clip);
         #[cfg(any(windows, target_os = "macos"))]
-        self.app.ime.position(win);
+        self.app.ime.position(win, top);
         self.last = dirty.union(&if buf.age() == 0 { full } else { Rect::default() });
         win.pre_present_notify();
         let r = softbuffer::Rect {
@@ -479,7 +479,7 @@ impl ApplicationHandler<Ev> for Win {
                 a.resize(s.width as i32, s.height as i32, k);
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                let (w, h) = a.size;
+                let (w, h) = a.whole();
                 a.resize(w, h, scale_factor as f32);
             }
             WindowEvent::HoveredFile(_) => a.file_drag(Drag::Over),
@@ -501,11 +501,19 @@ impl ApplicationHandler<Ev> for Win {
             }
             WindowEvent::CursorMoved { position: p, .. } => {
                 let (x, y) = (p.x as i32, p.y as i32);
-                let hand = a.pointer(x, y);
-                if self.down {
-                    a.drag(x, y);
-                }
-                a.pull();
+                let tab = a.band_point(x, y);
+                let hand = if let Some(tab) = tab {
+                    a.pointer(-1, -1);
+                    tab
+                } else {
+                    let y = y - a.band.h;
+                    let hand = a.pointer(x, y);
+                    if self.down {
+                        a.drag(x, y);
+                    }
+                    a.pull();
+                    hand
+                };
                 let icon = match (a.over_text(), hand) {
                     _ if a.motion.steer.is_some() => CursorIcon::AllScroll,
                     _ if a.grip_icon().is_some() => a.grip_icon().unwrap_or_default(),
@@ -520,13 +528,19 @@ impl ApplicationHandler<Ev> for Win {
                     }
                 }
             }
-            WindowEvent::CursorLeft { .. } => drop(a.pointer(-1, -1)),
+            WindowEvent::CursorLeft { .. } => {
+                a.band_point(-1, -1);
+                a.pointer(-1, -1);
+            }
             WindowEvent::MouseInput { state, button, .. } => {
                 let press = state == ElementState::Pressed;
                 if button == MouseButton::Left && press {
                     self.other = cfg!(target_os = "macos") && self.mods.control_key();
                 }
                 let button = if button == MouseButton::Left && self.other { MouseButton::Right } else { button };
+                if a.band_click(button == MouseButton::Left, press) {
+                    return;
+                }
                 match button {
                     MouseButton::Middle if press => return a.steer(),
                     MouseButton::Middle => return a.unsteer(),

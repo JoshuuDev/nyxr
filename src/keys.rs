@@ -252,7 +252,7 @@ fn reserved(c: Combo) -> Option<&'static str> {
         (K::Char, 'c') => Some("copying"),
         (K::Char, 'v') => Some("pasting"),
         (K::Char, 'x') => Some("cutting"),
-        (K::Char, 'a') => Some("selecting everything"),
+        (K::Char, 'a') if !c.shift => Some("selecting everything"),
         (K::Char, 'z') => Some(if c.shift { "redoing typing" } else { "undoing typing" }),
         (K::Char, 'y') if !c.shift => Some("redoing typing"),
         (K::Tab, _) => Some("moving between tabs and controls"),

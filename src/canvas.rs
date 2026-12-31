@@ -41,6 +41,9 @@ impl Rect {
         let y = self.y.min(o.y);
         Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
     }
+    pub fn down(&self, d: i32) -> Rect {
+        Rect { y: self.y + d, ..*self }
+    }
     pub fn inset(&self, d: i32) -> Rect {
         Rect::new(self.x + d, self.y + d, self.w - 2 * d, self.h - 2 * d)
     }

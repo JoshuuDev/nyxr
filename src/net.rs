@@ -925,13 +925,13 @@ impl Line {
         server: String,
         token: String,
         desktop: Tx,
-        mut pick: impl FnMut(Ev) -> Option<Ev> + Send + 'static,
+        pick: impl FnMut(Ev) -> Option<Ev> + Send + 'static,
     ) -> Option<Line> {
         let (cmd, rx) = mpsc::channel();
         let (ring, wake) = Wake::pair().ok()?;
         let scope = Arc::new(());
         let alive = Arc::downgrade(&scope);
-        let pick = Mutex::new(move |ev| pick(ev));
+        let pick = Mutex::new(pick);
         let tx: Tx = Arc::new(move |ev| {
             if alive.strong_count() != 0 {
                 if let Some(ev) = (pick.lock().unwrap())(ev) {
@@ -1089,8 +1089,9 @@ impl Net {
             }
         });
     }
-    pub fn image(&self, r: ImgReq) {
-        let _ = self.img.send(r);
+    /// Whether anybody is there to fetch it. Before the server is known nobody is.
+    pub fn image(&self, r: ImgReq) -> bool {
+        self.img.send(r).is_ok()
     }
 
     pub fn gateway(&self, op: u8, d: Value) {

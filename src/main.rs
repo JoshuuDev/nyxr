@@ -11,6 +11,7 @@ mod ask;
 mod attach;
 mod audience;
 mod audio;
+mod band;
 mod bars;
 mod beside;
 mod bookmarks;

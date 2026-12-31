@@ -514,10 +514,10 @@ impl App {
         });
     }
 
-    /// How much waits for the other accounts, on one's own picture.
+    /// How much waits for the other accounts, on one's own picture. Tabs say it themselves.
     pub fn beside_badge(&mut self, cv: &mut Canvas, av: Rect) {
         let n = self.beside.unread();
-        if n == 0 {
+        if n == 0 || self.band.h > 0 {
             return;
         }
         let (right, cy) = (av.right() + self.px(6.0), av.y + self.px(3.0));

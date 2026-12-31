@@ -764,6 +764,31 @@ impl Store {
         (key, &e.pic, fresh)
     }
 
+    #[cfg(test)]
+    pub fn knows(&self, key: u64) -> bool {
+        self.map.contains_key(&key)
+    }
+
+    pub fn forget(&mut self, key: u64) {
+        self.map.remove(&key);
+    }
+
+    /// Takes over pictures that were on show, so that they don't blink.
+    pub fn carry(&mut self, from: &mut Store, keys: &[u64]) {
+        for key in keys {
+            if let Some(e) = from.map.remove(key).filter(|e| matches!(e.pic, Pic::Still(_))) {
+                self.map.insert(*key, Entry { used: self.frame, area: Rect::default(), ..e });
+            }
+        }
+    }
+
+    /// Another place to draw again when the picture arrives.
+    pub fn also(&mut self, r: &ImgReq, area: Rect) {
+        if let Some(e) = self.map.get_mut(&r.key()) {
+            e.area = e.area.union(&area);
+        }
+    }
+
     /// Use the smaller picture until the large one arrives.
     pub fn preview(&mut self, key: u64, area: Rect) -> Option<&Img> {
         let e = self.map.get_mut(&key)?;

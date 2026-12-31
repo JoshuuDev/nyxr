@@ -15,11 +15,14 @@ pub struct Composition {
 
 #[cfg(any(windows, target_os = "macos"))]
 impl Composition {
-    pub fn position(&mut self, win: &winit::window::Window) {
+    pub fn position(&mut self, win: &winit::window::Window, top: i32) {
         use winit::dpi::{PhysicalPosition, PhysicalSize};
         if self.sent != self.caret {
             if let Some(r) = self.caret {
-                win.set_ime_cursor_area(PhysicalPosition::new(r.x, r.y), PhysicalSize::new(r.w as u32, r.h as u32));
+                win.set_ime_cursor_area(
+                    PhysicalPosition::new(r.x, r.y + top),
+                    PhysicalSize::new(r.w as u32, r.h as u32),
+                );
             }
             self.sent = self.caret;
         }

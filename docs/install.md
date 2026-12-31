@@ -29,6 +29,9 @@ account**. The new one can be on the same server or on another. After that you c
 between accounts in the same place, without signing in again. **Ctrl+Shift+A** opens the
 same list, and Enter goes to the next account.
 
+With more than one account, they are also tabs at the top of the window. **Settings →
+Interface → Show accounts as tabs at the top** turns those off.
+
 The accounts you aren't using stay connected in the background. They notify you by their
 own settings, and the notification says which account it is for. Click it to change to that
 account and open the message. What waits for each is shown on its picture. Each

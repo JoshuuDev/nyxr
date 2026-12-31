@@ -21,6 +21,7 @@
 //! mods NAME (what the mod view shows), keys NAME (who its keys are for, and what is being written), joins (looks up who joined without waiting),
 //! field NAME (what the one-line field says and what is selected in it),
 //! account NAME (whose folder is in use, and all accounts), others NAME (the accounts beside it, and what they notified about),
+//! tabs NAME (the accounts at the top), press-tab N, hover-tab N (one of them, counted from 0),
 //! other-notice read|open (what the newest message for one of them would be answered with),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
 //! graph ID ID (the overview shows as if these people had talked for a while),
@@ -97,6 +98,14 @@ pub fn run(path: &str) {
                 let r = appear(&mut a, &rx, &mut buf, nth).expect("a time");
                 let (x, y) = middle(&r);
                 a.pointer(x, y);
+            }
+            "tabs" => println!("log tabs {arg}: {}", a.band_words()),
+            "press-tab" | "hover-tab" => {
+                let (x, y) = a.band_at(n[0] as usize).expect("a tab");
+                assert_eq!(a.band_point(x, y), Some(true));
+                if cmd == "press-tab" {
+                    assert!(a.band_click(true, true) && a.band_click(true, false));
+                }
             }
             "hint" => println!("log hint {arg}: {}", a.hint_words()),
             "peek" => println!("log peek {arg}: {}", a.peek_words()),
@@ -341,7 +350,7 @@ pub fn run(path: &str) {
             "shot" => {
                 a.all();
                 paint(&mut a, &mut buf);
-                shot(arg, &buf, a.size);
+                shot(arg, &buf, a.whole());
             }
             "pop-size" => {
                 room = Rect::new(0, 0, n[0], n[1]);
@@ -421,9 +430,9 @@ pub fn run(path: &str) {
             // Closes the client and opens it again, signed in as before.
             "restart" => {
                 a.save_drafts();
-                let size = (a.size.0, a.size.1, a.base);
+                let size = (a.whole(), a.base);
                 (a, rx) = start();
-                a.resize(size.0, size.1, size.2);
+                a.resize(size.0 .0, size.0 .1, size.1);
             }
             // Stands in for dragging files over the window and letting go.
             "drag" => a.file_drag(if arg == "1" { Drag::Over } else { Drag::Left }),
@@ -716,14 +725,14 @@ fn shot(path: &str, buf: &[u32], (w, h): (i32, i32)) {
 }
 
 fn paint(a: &mut App, buf: &mut Vec<u32>) {
-    let (w, h) = a.size;
+    let (w, h) = a.whole();
     let full = Rect::new(0, 0, w, h);
     if buf.len() != (w * h) as usize {
         *buf = vec![0; (w * h) as usize];
-        a.dirty = full;
+        a.all();
     }
-    let clip = std::mem::take(&mut a.dirty).intersect(&full);
+    let clip = std::mem::take(&mut a.dirty).down(a.band.h).intersect(&full);
     if !clip.empty() {
-        a.paint(&mut Canvas { buf, w, clip });
+        a.paint_whole(buf, w, clip);
     }
 }

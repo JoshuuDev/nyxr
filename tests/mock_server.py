@@ -68,7 +68,7 @@ USERS[3]["avatar"] = "a_3"
 ME = USERS[0]
 ME["nsfw_allowed"] = True
 if opt.name:
-    ME.update(username=opt.name.lower(), global_name=opt.name)
+    ME.update(username=opt.name.lower(), global_name=opt.name, avatar="d7")
 MINE = {"hidden_profile_badges": ["custom:99", "partner"], "bio": "Night shift at the relay.", "pronouns": None, "accent_color": 0x9cbfae, "banner": None, "traits": ["premium"]}
 # The own profile in single servers.
 THERE = {}

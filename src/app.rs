@@ -1000,6 +1000,8 @@ pub struct Config {
     pub app_badge: bool,
     /// Whether the accounts that aren't in use stay connected.
     pub background: bool,
+    /// Whether several accounts have tabs at the top.
+    pub account_tabs: bool,
     pub tray: bool,
     pub close_to_tray: bool,
     pub autostart: bool,
@@ -1114,6 +1116,7 @@ impl Config {
             notify: on("notify"),
             app_badge: on("app_badge"),
             background: on("background_accounts"),
+            account_tabs: on("account_tabs"),
             tray: t.get("tray").and_then(|v| v.as_bool()).unwrap_or(false),
             close_to_tray: t.get("close_to_tray").and_then(|v| v.as_bool()).unwrap_or(false),
             autostart: t.get("autostart").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -1267,6 +1270,7 @@ impl Config {
         t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
         t.insert("background_accounts".into(), self.background.into());
+        t.insert("account_tabs".into(), self.account_tabs.into());
         t.insert("tray".into(), self.tray.into());
         t.insert("close_to_tray".into(), self.close_to_tray.into());
         t.insert("autostart".into(), self.autostart.into());
@@ -1513,6 +1517,7 @@ pub struct App {
     pub adding: bool,
     /// The other accounts that are signed in here.
     pub beside: crate::beside::Beside,
+    pub band: crate::band::Band,
     /// The notification that was clicked for another account, until that is there.
     pub bound: Option<crate::notify::Notice>,
     /// The account to change to as soon as nothing else is going on.
@@ -1708,6 +1713,7 @@ impl App {
             back: None,
             adding: false,
             beside: Default::default(),
+            band: Default::default(),
             bound: None,
             next: None,
             offline: None,
@@ -1842,17 +1848,20 @@ impl App {
     /// Starts over with another connection. Only what belongs to the window and the
     /// program goes on, so that nothing of one account can reach another.
     pub fn succeed(&mut self, net: Net, cfg: Config) {
+        let (w, h) = self.whole();
         let mut a = App::new(net, cfg, self.base);
         a.updates = std::mem::take(&mut self.updates);
         a.motion = self.motion.like();
         a.save_to = self.save_to.take();
         a.beside = std::mem::take(&mut self.beside);
         a.bound = self.bound.take();
+        a.band = std::mem::take(&mut self.band);
         a.voice.hidden = self.voice.hidden;
         (a.headless, a.focused, a.mouse, a.shift) = (self.headless, self.focused, self.mouse, self.shift);
         a.system_dark = self.system_dark;
         a.first_look = self.first_look.take();
-        a.resize(self.size.0, self.size.1, self.base);
+        a.resize(w, h, self.base);
+        a.imgs.carry(&mut self.imgs, &a.band.faces);
         *self = a;
     }
 
@@ -1878,8 +1887,10 @@ impl App {
         (n * self.scale).round() as i32
     }
 
+    /// Draws everything again, with the tabs above it.
     pub fn all(&mut self) {
-        self.dirty = Rect::new(0, 0, self.size.0, self.size.1);
+        let (w, h) = self.whole();
+        self.dirty = Rect::new(0, -self.band.h, w, h);
     }
 
     pub fn say(&mut self, s: impl Into<String>) {
@@ -1932,10 +1943,13 @@ impl App {
         }
     }
 
+    /// To this size of the whole window.
     pub fn resize(&mut self, w: i32, h: i32, scale: f32) {
+        self.band.h = 0;
         self.size = (w, h);
         self.base = scale;
         self.rescale();
+        self.band_fit();
         self.all();
     }
 
@@ -6299,6 +6313,7 @@ impl App {
 
     /// After every batch of events. Most of them bring no `tick`, which is only for times.
     pub fn settled(&mut self) {
+        self.band_fit();
         self.upload_tick(Instant::now());
         self.stay_awake();
         self.ask_trouble();

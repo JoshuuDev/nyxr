@@ -66,6 +66,7 @@ pub enum Flip {
     Notify,
     AppBadge,
     Background,
+    Tabs,
     Tray,
     CloseToTray,
     Autostart,
@@ -419,6 +420,7 @@ impl App {
             Flip::Notify => self.cfg.notify = !self.cfg.notify,
             Flip::AppBadge => self.cfg.app_badge = !self.cfg.app_badge,
             Flip::Background => self.cfg.background = !self.cfg.background,
+            Flip::Tabs => self.cfg.account_tabs = !self.cfg.account_tabs,
             Flip::Tray => self.cfg.tray = !self.cfg.tray,
             Flip::CloseToTray => self.cfg.close_to_tray = !self.cfg.close_to_tray,
             Flip::Autostart => {
@@ -591,6 +593,10 @@ impl App {
             Page::Status => v = self.status_lines(),
             Page::Look => v = self.look_lines(),
             Page::Interface => {
+                if self.cfg.accounts.list.len() > 1 {
+                    v.push(heading("Accounts"));
+                    v.push(switch("Show accounts as tabs at the top", self.cfg.account_tabs, Act::Flip(Flip::Tabs)));
+                }
                 v.push(heading("Buttons and pictures"));
                 v.push(switch("Icons instead of words", self.cfg.icons, Act::Flip(Flip::Icons)));
                 v.push(switch("Always show channel tabs", self.cfg.tab_bar, Act::Flip(Flip::TabBar)));

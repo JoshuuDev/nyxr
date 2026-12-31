@@ -335,6 +335,27 @@ impl Accounts {
         self.save();
     }
 
+    pub fn shown(&self, i: usize) -> String {
+        let a = &self.list[i];
+        crate::text::line(if a.name.is_empty() { &a.handle } else { &a.name }).into_owned()
+    }
+
+    /// What tells it from the others, or what it needs. Often nothing.
+    pub fn below(&self, i: usize) -> String {
+        let a = &self.list[i];
+        let twin = self.list.iter().any(|b| b.key != a.key && b.name == a.name && b.key.instance == a.key.instance);
+        if a.ended {
+            "Sign in again".into()
+        } else if twin {
+            crate::text::line(&a.handle).into_owned()
+        } else if self.list.iter().any(|a| a.key.instance != HOME) {
+            // Where all are on fluxer.com, saying so tells nobody anything.
+            name(&a.key.instance).into()
+        } else {
+            String::new()
+        }
+    }
+
     /// How an account is called in lists.
     pub fn label(&self, i: usize) -> String {
         let a = &self.list[i];
@@ -349,7 +370,7 @@ impl Accounts {
         s
     }
 
-    fn is_active(&self, i: usize) -> bool {
+    pub fn is_active(&self, i: usize) -> bool {
         self.list.get(i).is_some_and(|a| Some(&a.key) == self.active.as_ref())
     }
 
@@ -463,8 +484,6 @@ impl App {
         let (w, h) = (wide as i32 * cw + 2 * p, rows * ch + 2 * p);
         let r = Rect::new((self.size.0 - w) / 2, ((self.size.1 - h) / 3).max(0), w, h);
         self.panel(cv, r);
-        // Where all are on fluxer.com, saying so tells nobody anything.
-        let servers = all.iter().any(|a| a.key.instance != HOME);
         let bg = if t.shape.rule == crate::theme::Rule::Double { c.bg } else { c.raised };
         for i in 0..n {
             let at = (i % wide) as i32 * cw;
@@ -490,7 +509,7 @@ impl App {
                     cv.rrect(ring(o), if rad == 0 { 0 } else { rad + o }, c.accent);
                     cv.rrect(ring(i), if rad == 0 { 0 } else { rad + i }, under);
                 }
-                let shown = crate::text::line(if a.name.is_empty() { &a.handle } else { &a.name }).into_owned();
+                let shown = self.cfg.accounts.shown(i);
                 let face = Some(a.face.clone()).filter(|f| !f.is_empty());
                 self.icon(cv, av, face, &shown, a.key.user, rad);
                 let waits = self.beside.unread_of(&a.key);
@@ -498,19 +517,14 @@ impl App {
                     self.badge(cv, av.right() + self.px(6.0), av.y + self.px(6.0), waits);
                 }
                 self.centre(cv, &shown, name, Face::Name, ink);
-                // Two of the same name on one server are told apart by the rest of it.
-                let twin = all.iter().any(|b| b.key != a.key && b.name == a.name && b.key.instance == a.key.instance);
-                let below = if a.ended {
-                    "Sign in again"
-                } else if twin {
-                    a.handle.as_str()
-                } else if servers {
-                    self::name(&a.key.instance)
-                } else {
-                    ""
-                };
+                let below = self.cfg.accounts.below(i);
                 let line = Rect { y: name.bottom(), h: self.px(16.0), ..name };
-                self.centre(cv, below, line, Face::Small, if a.ended { c.danger } else { c.muted });
+                let col = match i == sel {
+                    true => crate::tint::mix(c.selected_text, c.selected, 0.25),
+                    false if a.ended => c.danger,
+                    false => c.muted,
+                };
+                self.centre(cv, &below, line, Face::Small, col);
             } else {
                 cv.rrect(av, rad, c.input);
                 self.centre(cv, "+", av, Face::Big, c.muted);

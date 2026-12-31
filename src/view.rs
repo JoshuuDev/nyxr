@@ -484,8 +484,9 @@ impl App {
             }
             Pic::Failed(_) => false,
         };
-        if fetch {
-            self.net.image(req.clone());
+        if fetch && !self.net.image(req.clone()) {
+            // The next time it is drawn it is asked for again.
+            self.imgs.forget(key);
         }
         ok
     }
@@ -913,11 +914,16 @@ impl App {
         }
     }
 
+    pub(crate) fn badge_wide(&mut self, n: u32) -> i32 {
+        let s = if n > 99 { "99+".to_string() } else { n.to_string() };
+        (self.tw(&s, Face::Small) + self.px(8.0)).max(self.px(if self.fluxer() { 18. } else { 16. }))
+    }
+
     pub(crate) fn badge(&mut self, cv: &mut Canvas, right: i32, cy: i32, n: u32) {
         let c = self.theme.colors.clone();
         let s = if n > 99 { "99+".to_string() } else { n.to_string() };
         let bh = self.px(if self.fluxer() { 18. } else { 16. });
-        let bw = (self.tw(&s, Face::Small) + self.px(8.0)).max(bh);
+        let bw = self.badge_wide(n);
         let r = Rect::new(right - bw, cy - bh / 2, bw, bh);
         let rad = if self.fluxer() { bh / 2 } else { self.px(self.theme.shape.radius as f32).min(bh / 2) };
         cv.rrect(r, rad, c.danger);
