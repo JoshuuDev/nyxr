@@ -25,6 +25,59 @@ const C_LIKE: Lang =
     Lang { words: "", line: &["//"], block: Some(("/*", "*/")), quotes: &["\"", "'"], any_case: false };
 const HASH: Lang = Lang { words: "", line: &["#"], block: None, quotes: &["\"", "'"], any_case: false };
 
+/// What a file can be coloured as in the list of languages, with other names for the same.
+pub const NAMES: &[(&str, &[&str])] = &[
+    ("asm", &["nasm", "x86asm"]),
+    ("bash", &["console", "fish", "sh", "shell", "zsh"]),
+    ("batch", &["bat", "cmd"]),
+    ("c", &["h"]),
+    ("cmake", &[]),
+    ("cpp", &["c++", "cc", "cxx", "hpp"]),
+    ("csharp", &["c#", "cs"]),
+    ("css", &["less", "scss"]),
+    ("dart", &[]),
+    ("diff", &["patch"]),
+    ("dockerfile", &[]),
+    ("elixir", &["ex", "exs"]),
+    ("glsl", &["frag", "hlsl", "vert"]),
+    ("go", &["golang"]),
+    ("graphql", &["gql"]),
+    ("haskell", &["hs"]),
+    ("html", &["svelte", "svg", "vue"]),
+    ("ini", &["conf"]),
+    ("java", &[]),
+    ("javascript", &["cjs", "js", "jsx", "mjs"]),
+    ("json", &["json5", "jsonc"]),
+    ("kotlin", &["kt"]),
+    ("lua", &[]),
+    ("makefile", &["make"]),
+    ("markdown", &["md", "mdown", "mkdn"]),
+    ("nix", &[]),
+    ("perl", &["pl"]),
+    ("php", &[]),
+    (PLAIN, &["log", "text", "txt"]),
+    ("powershell", &["ps1", "pwsh"]),
+    ("python", &["py", "py3", "python3"]),
+    ("r", &["rscript"]),
+    ("ruby", &["rb"]),
+    ("rust", &["rs"]),
+    ("scala", &[]),
+    ("sql", &[]),
+    ("swift", &[]),
+    ("toml", &[]),
+    ("typescript", &["cts", "mts", "ts", "tsx"]),
+    ("xml", &[]),
+    ("yaml", &["yml"]),
+    ("zig", &[]),
+];
+pub const PLAIN: &str = "plaintext";
+
+/// The main name of a language, from that or any other one.
+pub fn canon(name: &str) -> Option<&'static str> {
+    let same = |n: &&str| n.eq_ignore_ascii_case(name);
+    NAMES.iter().find(|n| same(&n.0) || n.1.iter().any(same)).map(|n| n.0)
+}
+
 /// Longer marks come first, so that `"""` is not read as `""` and `"`.
 fn lang(name: &str) -> Option<Lang> {
     Some(match name {
@@ -127,8 +180,8 @@ fn lang(name: &str) -> Option<Lang> {
 /// The stretches of `code` to tint, in order, as byte ranges.
 pub fn tint(name: &str, code: &str) -> Vec<(std::ops::Range<usize>, Tint)> {
     let mut out = Vec::new();
-    // Very long blocks stay plain rather than become thousands of pieces.
-    if code.len() > 16 << 10 || name.len() > 32 {
+    // Very long files stay plain rather than become thousands of pieces.
+    if code.len() > 64 << 10 || name.len() > 32 {
         return out;
     }
     let lower = name.to_ascii_lowercase();
@@ -225,6 +278,15 @@ fn string_end(rest: &str, q: &str, lang: &str) -> Option<usize> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_listed_language_is_known() {
+        for (name, others) in NAMES.iter().filter(|n| ![PLAIN, "markdown", "diff"].contains(&n.0)) {
+            assert!(others.iter().chain([name]).all(|n| lang(n).is_some()), "{name}");
+        }
+        assert!(NAMES.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!((canon("RS"), canon("markdown"), canon("wat")), (Some("rust"), Some("markdown"), None));
+    }
+
     fn show(lang: &str, code: &str) -> String {
         let t = tint(lang, code);
         t.into_iter().map(|(r, k)| format!("{k:?}({})", &code[r])).collect::<Vec<_>>().join(" ")
@@ -264,8 +326,8 @@ mod tests {
         ] {
             assert_eq!(show(alias, word), format!("Keyword({word})"));
         }
-        assert!(tint("patch", &"+line\n".repeat(3000)).is_empty());
-        assert!(tint("powershell", &"return ".repeat(3000)).is_empty());
+        assert!(tint("patch", &"+line\n".repeat(20_000)).is_empty());
+        assert!(tint("powershell", &"return ".repeat(20_000)).is_empty());
     }
 
     #[test]

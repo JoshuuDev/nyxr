@@ -125,7 +125,10 @@ impl App {
                     return self.say("Close the quote first.");
                 }
                 s.focus = true;
-                s.q = change(&s.q, action);
+                self.same_field();
+                let Some(s) = &mut self.search else { return };
+                let to = change(&s.q, action);
+                self.line.set(&mut s.q, to);
                 if s.q.is_empty() {
                     *s = Search { focus: true, history: s.history.take(), ..Default::default() };
                     self.lay.forget_found();
@@ -133,7 +136,7 @@ impl App {
                 if s.q.is_empty() || matches!(action, Tool::Add(_)) {
                     self.offer();
                 } else {
-                    self.find(false);
+                    self.find(None);
                 }
             }
         }

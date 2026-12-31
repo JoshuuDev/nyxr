@@ -46,7 +46,7 @@ pub(crate) fn keywords(page: Page) -> &'static str {
         Page::Account => "devices sessions sign out logout switch server instance",
         Page::Apps => "authorized apps access",
         Page::Connections => "connections linked accounts",
-        Page::About => "version updates",
+        Page::About => "version updates something's wrong report problem bug",
     }
 }
 
@@ -59,6 +59,7 @@ pub fn choices(d: &Data, trail: impl IntoIterator<Item = Id>, here: Id, q: &str)
     let prefix = q.chars().next();
     let q = q.trim_start_matches(['#', '@', '>']).trim();
     let words: Vec<_> = q.split_whitespace().collect();
+    let id = crate::find::an_id(q);
     let mut best: Vec<(Rank, Choice)> = Vec::with_capacity(LIMIT + 1);
     let mut add = |rank, choice| {
         if best.len() == LIMIT && best[LIMIT - 1].0 <= rank {
@@ -111,10 +112,12 @@ pub fn choices(d: &Data, trail: impl IntoIterator<Item = Id>, here: Id, q: &str)
                                     || d.friend_nick(u.id).is_some_and(|n| n.to_lowercase().contains(*w))
                             })
                 };
-                if !words.iter().all(found) {
+                // By its own ID, or that of whoever it is with.
+                let same = id.is_some_and(|i| i == c.id || c.kind == 1 && c.recipients.iter().any(|u| u.id == i));
+                if !same && !words.iter().all(found) {
                     continue;
                 }
-                let quality = if name == q {
+                let quality = if same || name == q {
                     0
                 } else if name.starts_with(q) {
                     1

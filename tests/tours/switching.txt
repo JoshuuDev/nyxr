@@ -1,0 +1,26 @@
+size 1000 760
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type general night
+key enter
+wait 900
+# Fluxer ends the old connection before it lets anyone into the other channel.
+click 150 209
+wait 1200
+calling first
+# You are now listed under the first one, so the other is a row further down.
+click 150 265
+wait 1500
+calling second
+check moved
+shot switched.png
+# Back and over again, right after the answer.
+click 150 209
+click 150 265
+wait 1800
+calling after two quick clicks
+press Leave
+wait 500
+calling at last

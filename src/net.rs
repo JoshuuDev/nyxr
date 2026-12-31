@@ -7,6 +7,7 @@ use crate::keep::{Keep, Kept};
 use crate::model::*;
 use crate::os::{poll, watch, Wake};
 use crate::stage::StageEv;
+use crate::trace;
 use serde::de::DeserializeOwned;
 use serde_json::{json, value::RawValue, Value};
 use std::net::TcpStream;
@@ -30,6 +31,9 @@ pub enum Ev {
     Gift(String, crate::gift::Reply),
     Film,
     PictureCopied(Vec<u8>),
+    /// Who was looked up by ID, and who was found.
+    /// Accounts that don't exist, and those that were found.
+    Strangers(Vec<Id>, Vec<User>),
     FileText(Id, Id, Option<crate::snippet::Preview>),
     LargeFile(String, crate::upload::Source),
     ReportFlow(Instant, Result<Value, String>),
@@ -38,6 +42,10 @@ pub enum Ev {
     From(std::sync::Weak<()>, Box<Ev>),
     Discovered(String, Res<Box<Http>>),
     Ready(Box<Ready>),
+    /// The picture of a stream was removed, or can't be. Goes with the number it had.
+    Unshown(u64),
+    /// One's own account changed.
+    Own(Box<crate::notices::Own>),
     Resumed,
     /// Connection problem to show, or None when it is over.
     Offline(Option<String>),
@@ -123,6 +131,12 @@ pub enum Ev {
     Devices(Vec<crate::calls::Device>),
     /// How loud the microphone is that is being tried.
     Level(Result<f32, String>),
+    /// What a stream shows, before anyone watches it.
+    Shot {
+        conn: String,
+        img: Option<crate::canvas::Img>,
+        sealed: bool,
+    },
     ChannelDel(Id),
     GuildUp(Box<GuildIn>),
     GuildProps {
@@ -207,6 +221,8 @@ pub enum Ev {
     MemberList(Box<MemberListEv>),
     Counts(Vec<crate::counts::Count>),
     Pins(Instant, Res<Pins>),
+    /// A message that another one answers, or whether it is gone.
+    Answered(Id, Result<Box<Message>, bool>),
     Found {
         key: String,
         page: u32,
@@ -242,7 +258,10 @@ pub enum Ev {
     },
     Invited(String),
     Expression(u64, bool, bool, String, Vec<u8>),
-    ServerArt(u64, crate::server::Art, String, Vec<u8>),
+    /// Something about the settings of a server that are open.
+    Desk(Id, Box<crate::admin::desk::News>),
+    /// People for a new private channel, and what they were searched for with.
+    Guests(Id, String, Res<Vec<User>>),
     HookPicture(u64, Id, String, Vec<u8>),
     /// A picture chosen for the profile: which one, and the file.
     NewPicture(&'static str, String, Vec<u8>),
@@ -335,6 +354,9 @@ pub struct Http {
     pub origin: String,
     newer: bool,
     pub discovery: bool,
+    /// Whether it sends any.
+    pub emails: bool,
+    pub notice: Option<crate::notices::Notice>,
     pub voice: bool,
     pub gifs: bool,
     pub presigned: bool,
@@ -383,19 +405,14 @@ fn upload_limit(bytes: usize) -> Duration {
     Duration::from_secs(120 + bytes as u64 / 20_000)
 }
 
-/// What marks this account out for the instance's limits, such as "premium".
-/// Only one's own account carries it, so the other people don't need the field.
-fn own_traits(ready: &str) -> Vec<String> {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct Own {
-        traits: Vec<String>,
-    }
+/// What only one's own account carries, so the other people don't need the fields. The
+/// traits mark it out for the instance's limits, such as "premium".
+fn own(ready: &str) -> crate::notices::Own {
     #[derive(serde::Deserialize)]
     struct Only {
-        user: Own,
+        user: crate::notices::Own,
     }
-    serde_json::from_str::<Only>(ready).map(|o| o.user.traits).unwrap_or_default()
+    serde_json::from_str::<Only>(ready).map(|o| o.user).unwrap_or_default()
 }
 
 /// Without these, Fluxer says that threads don't exist, and leaves some
@@ -419,6 +436,8 @@ impl Http {
             origin: String::new(),
             newer: false,
             discovery: true,
+            emails: true,
+            notice: None,
             voice: true,
             gifs: true,
             presigned: false,
@@ -487,6 +506,9 @@ impl Http {
                 return Err("The session ended.".into());
             }
             let (know, what) = KNOW;
+            let began = Instant::now();
+            let what_for =
+                |how: &str| format!("{method} {} {how} after {} ms", trace::path(path), began.elapsed().as_millis());
             let mut b = ureq::http::Request::builder().method(method).uri(&url).header(know, what);
             if !token.is_empty() {
                 b = b.header("Authorization", token.as_str());
@@ -527,14 +549,21 @@ impl Http {
                     rq.send(ureq::SendBody::from_reader(&mut counted))
                 }
             };
-            let mut r = sent.map_err(|_| "Check your connection.".to_string())?;
+            let mut r = sent.map_err(|e| {
+                trace::note(|| what_for(&format!("failed ({})", trace::why(&e.to_string()))));
+                "Check your connection.".to_string()
+            })?;
             let status = r.status().as_u16();
-            let data = r
-                .body_mut()
-                .with_config()
-                .limit(32 << 20)
-                .read_to_vec()
-                .map_err(|_| "Incomplete reply. Check your connection.".to_string())?;
+            let data = r.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| {
+                trace::note(|| what_for(&format!("{status}, then failed ({})", trace::why(&e.to_string()))));
+                "Incomplete reply. Check your connection.".to_string()
+            })?;
+            trace::note(|| {
+                // Fluxer's own name for what went wrong says the most.
+                let v: Value =
+                    if status < 400 { Value::Null } else { serde_json::from_slice(&data).unwrap_or_default() };
+                what_for(&format!("{status} {}", trace::name(v["code"].as_str().unwrap_or_default())))
+            });
             if status == 429 && attempt < 2 {
                 let header = r.headers().get("retry-after").and_then(|v| v.to_str().ok());
                 if let Some(wait) = retry_in(header, &data) {
@@ -566,6 +595,22 @@ impl Http {
     }
     pub fn call(&self, method: &str, path: &str, body: Option<Value>) -> Res<Vec<u8>> {
         self.run(method, path, body.map_or(Body::None, Body::Json), &mut String::new())
+    }
+    /// One request of a session that may have ended here since. Gives the status, or
+    /// nothing if no answer came in time.
+    pub fn once(&self, token: &str, method: &str, path: &str, body: Option<&Value>, limit: Duration) -> Option<u16> {
+        let rq = ureq::http::Request::builder().method(method).uri(format!("{}/v1{path}", self.api));
+        let rq = rq.header(KNOW.0, KNOW.1).header("Authorization", token);
+        let sent = match body {
+            None => self.agent.run(self.agent.configure_request(rq.body(()).ok()?).timeout_global(Some(limit)).build()),
+            Some(v) => {
+                let rq = rq.header("Content-Type", "application/json").body(v.to_string()).ok()?;
+                self.agent.run(self.agent.configure_request(rq).timeout_global(Some(limit)).build())
+            }
+        };
+        let status = sent.ok().map(|r| r.status().as_u16());
+        trace::note(|| format!("{method} {} {status:?}", trace::path(path)));
+        status
     }
     /// Like `call`, with a reason for the audit log.
     pub fn because(&self, method: &str, path: &str, body: Option<Value>, why: &str) -> Res<Vec<u8>> {
@@ -640,6 +685,23 @@ impl Http {
 
     pub fn media_bytes(&self, url: &str) -> Res<Vec<u8>> {
         self.media_within(url, 24 << 20)
+    }
+
+    /// The address through which Fluxer passes on a file. Without one the file may be
+    /// Fluxer's own, but any other site must not learn who looks at it.
+    pub fn passed(&self, proxy: &str, url: &str) -> String {
+        if !proxy.is_empty() {
+            return proxy.into();
+        }
+        let url = url.split('#').next().unwrap_or_default();
+        let own = |root: &str| {
+            !root.is_empty() && url.strip_prefix(root.trim_end_matches('/')).is_some_and(|s| s.starts_with('/'))
+        };
+        if own(&self.media) || own(&self.cdn) {
+            url.into()
+        } else {
+            String::new()
+        }
     }
 
     pub fn media_within(&self, url: &str, most: u64) -> Res<Vec<u8>> {
@@ -812,6 +874,9 @@ fn queue(name: &str, http: &Arc<Http>, tx: &Tx) -> mpsc::Sender<Job> {
     jobs
 }
 
+/// The kind of message in which the gateway hears where we are in a call.
+const VOICE: u8 = 4;
+
 /// Handle the interface uses to start network work. Nothing here blocks.
 pub struct Net {
     pub http: Arc<Http>,
@@ -819,6 +884,7 @@ pub struct Net {
     post: mpsc::Sender<Job>,
     img: mpsc::Sender<ImgReq>,
     cmd: Option<(mpsc::Sender<Value>, Wake)>,
+    held: Mutex<Option<Vec<Value>>>,
     live: Arc<Live>,
     /// For what belongs to the account: a late answer reaches nobody after a change.
     pub tx: Tx,
@@ -853,7 +919,18 @@ impl Net {
             }
         });
         let (api, post, img) = (mpsc::channel().0, mpsc::channel().0, mpsc::channel().0);
-        Net { http: Arc::new(Http::empty()), api, post, img, cmd: None, live: Default::default(), tx, desktop, scope }
+        Net {
+            http: Arc::new(Http::empty()),
+            api,
+            post,
+            img,
+            cmd: None,
+            held: Default::default(),
+            live: Default::default(),
+            tx,
+            desktop,
+            scope,
+        }
     }
 
     pub fn lifetime(&self) -> std::sync::Weak<()> {
@@ -945,10 +1022,30 @@ impl Net {
     }
 
     pub fn gateway(&self, op: u8, d: Value) {
+        let v = json!({"op": op, "d": d});
+        if op == VOICE {
+            if let Some(held) = &mut *self.held.lock().unwrap() {
+                return held.push(v);
+            }
+        }
+        self.tell(v);
+    }
+
+    fn tell(&self, v: Value) {
         if let Some((tx, wake)) = &self.cmd {
-            let _ = tx.send(json!({"op": op, "d": d}));
+            let _ = tx.send(v);
             wake.ring();
         }
+    }
+
+    /// Keeps back what is said about calls, in its order, until `let_go`.
+    pub fn hold(&self) {
+        self.held.lock().unwrap().get_or_insert_default();
+    }
+
+    pub fn let_go(&self) {
+        let held = self.held.lock().unwrap().take();
+        held.into_iter().flatten().for_each(|v| self.tell(v));
     }
 
     pub fn connect(&mut self, token: String) {
@@ -1071,6 +1168,18 @@ enum End {
     Left,
 }
 
+impl End {
+    fn says(&self) -> &str {
+        match self {
+            End::Retry(why) => why,
+            End::Fatal => "signed out",
+            End::Incompatible => "this version is too old",
+            End::Limited => "rate limited",
+            End::Left => "left",
+        }
+    }
+}
+
 #[derive(Default)]
 struct Session {
     lost: Option<SystemTime>,
@@ -1090,6 +1199,7 @@ fn gateway(url: String, token: String, rx: mpsc::Receiver<Value>, wake: Wake, tx
         if wake.drain() {
             return;
         }
+        trace::note(|| format!("gateway: {} after {} s", end.says(), began.elapsed().as_secs()));
         match end {
             End::Left => return,
             End::Fatal => {
@@ -1182,7 +1292,10 @@ fn run_gateway(
     };
     let mut ws = match dial(&format!("{url}{sep}v=1&encoding=json")) {
         Ok(w) => w,
-        Err(_) => return End::Retry("connection failed".into()),
+        Err(e) => {
+            trace::note(|| format!("gateway: can't connect ({})", trace::why(&e)));
+            return End::Retry("connection failed".into());
+        }
     };
     if wake.drain() {
         return End::Left;
@@ -1259,11 +1372,15 @@ fn run_gateway(
                 }
                 Ok(Ws::Close(c)) => {
                     let code = c.as_ref().map_or(0, |c| u16::from(c.code));
+                    trace::note(|| format!("gateway: closed with {code}"));
                     return ses.close(code);
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => return End::Retry("connection lost".into()),
+                Err(e) => {
+                    trace::note(|| format!("gateway: can't read ({})", trace::why(&e.to_string())));
+                    return End::Retry("connection lost".into());
+                }
             }
         }
         let mut more = None;
@@ -1353,8 +1470,9 @@ fn identify(token: &str, live: bool) -> Value {
     json!({"op": 2, "d": {
         "token": token,
         "properties": {"os": crate::os::NAME, "browser": "nyxr", "device": "desktop", "e2ee_capable": true},
-        // Merged reactions, threads, and the Favorites collection.
-        "flags": 1 << 1 | 1 << 2 | 1 << 4 | 1 << 5,
+        // Threads, and the Favorites collection. Not merged reactions (1 << 1): one that a bot
+        // takes away at once would then never be mentioned, and stay on show here.
+        "flags": 1 << 2 | 1 << 4 | 1 << 5,
         "ignored_events": ignored,
     }})
 }
@@ -1363,6 +1481,12 @@ fn identify(token: &str, live: bool) -> Value {
 /// there, which may be private.
 pub fn skipped(name: &str, e: &serde_json::Error) -> String {
     format!("nyxr: skipped an event: {name}, line {} column {}", e.line(), e.column())
+}
+
+/// Says so, also in a report about a problem.
+pub fn skip(name: &str, e: &serde_json::Error) {
+    eprintln!("{}", skipped(name, e));
+    trace::note(|| format!("skipped an event: {}, line {} column {}", trace::name(name), e.line(), e.column()));
 }
 
 fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
@@ -1377,7 +1501,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         match serde_json::from_str(d) {
             Ok(v) => Some(v),
             Err(e) => {
-                eprintln!("{}", skipped(name, &e));
+                skip(name, &e);
                 None
             }
         }
@@ -1425,6 +1549,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         default_message_notifications: Option<i32>,
         nsfw: Option<bool>,
         features: Option<Vec<String>>,
+        mfa_level: Option<u8>,
         #[serde(deserialize_with = "oid")]
         content_warning_level: u64,
     }
@@ -1433,17 +1558,22 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         n if WATCHED.contains(&n) => match if ses.watched() { crate::modview::News::event(n, d.1) } else { Ok(None) } {
             Ok(news) => news.map(Ev::Watched),
             Err(e) => {
-                eprintln!("{}", skipped(n, &e));
+                skip(n, &e);
                 None
             }
         },
         "READY" => p::<Ready>(d).filter(|r| r.user.id != 0 && !r.session_id.is_empty()).map(|mut r| {
-            r.traits = own_traits(d.1);
+            trace::note(|| "gateway: ready".into());
+            r.own = own(d.1);
+            r.traits = std::mem::take(&mut r.own.traits);
             ses.id = r.session_id.clone();
             ses.me = r.user.id;
             Ev::Ready(Box::new(r))
         }),
-        "RESUMED" => Some(Ev::Resumed),
+        "RESUMED" => {
+            trace::note(|| "gateway: resumed".into());
+            Some(Ev::Resumed)
+        }
         "MESSAGE_CREATE" => p(d).map(|m| Ev::Create(Box::new(m))),
         "MESSAGE_UPDATE" => p(d).map(|m| Ev::Update(Box::new(m))),
         "MESSAGE_REACTION_ADD" => p(d).map(|ev| Ev::Reaction { ev, add: true }),
@@ -1497,7 +1627,14 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
         "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => p::<Relationship>(d).map(|r| Ev::Bond(r.id, Some(r))),
         "RELATIONSHIP_REMOVE" => p::<Relationship>(d).map(|r| Ev::Bond(r.id, None)),
         "PRESENCE_UPDATE" => p(d).map(|h| Ev::Here(Box::new(h))),
-        "USER_UPDATE" => p(d).map(|u| Ev::UserUp(Box::new(u))),
+        "USER_UPDATE" => {
+            // Servers that leave this out haven't changed it.
+            if let Some(own) = serde_json::from_str::<crate::notices::Own>(d.1).ok().filter(|o| o.mfa_enabled.is_some())
+            {
+                tx(Ev::Own(Box::new(own)));
+            }
+            p(d).map(|u| Ev::UserUp(Box::new(u)))
+        }
         "USER_PINNED_DMS_UPDATE" => p(d).map(Ev::PinnedDms),
         "USER_NOTE_UPDATE" => p(d).map(Ev::Note),
         "USER_SETTINGS_UPDATE" => p(d).map(|s| Ev::Settings(Box::new(s))),
@@ -1604,6 +1741,7 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                         nsfw: x.nsfw,
                         content_warning_level: x.content_warning_level,
                         features: x.features,
+                        mfa_level: x.mfa_level,
                     }));
                     props.map(|props| Ev::GuildProps { id: x.id, props })
                 }
@@ -1636,7 +1774,10 @@ fn dispatch(name: &str, d: &str, tx: &Tx, ses: &mut Session) {
                 }
             }
         }
-        _ => None,
+        _ => {
+            trace::note(|| format!("unknown event {}", trace::name(name)));
+            None
+        }
     };
     if let Some(e) = ev {
         tx(e);
@@ -1804,6 +1945,12 @@ mod tests {
         }
         assert!(matches!(events.try_recv(), Ok(Ev::MemberLeft(10, 2))));
         assert!(matches!(events.try_recv(), Ok(Ev::GuildDel(10))));
+    }
+
+    #[test]
+    fn reactions_are_not_merged() {
+        // Fluxer says nothing of a merged one that is taken away within 650 ms.
+        assert_eq!(identify("t", false)["d"]["flags"].as_u64().unwrap() & 1 << 1, 0);
     }
 
     /// What is ignored never comes, so nothing may wait for it.

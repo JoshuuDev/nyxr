@@ -1,0 +1,54 @@
+size 1300 800
+wait 300
+press Login
+wait 3000
+# What was found says what it answers, which has to be asked for.
+key ctrl+k
+type welcome night
+key enter
+wait 900
+key ctrl+f
+type three things
+key enter
+wait 1200
+check answers
+shot answers-wired.png
+theme page
+shot answers-page.png
+press SearchField
+key ctrl+back
+key ctrl+back
+type that light
+key enter
+wait 1200
+check another
+shot answers-other.png
+press CloseSearch
+theme dusk
+# Links say where they lead.
+type [bank](https://evil.example/a/rather/long/address?with=a&question=and&a=tail)
+key enter
+wait 500
+hover Out(*https://evil.example/a
+wait 900
+hint link
+check link
+shot link-address.png
+# Conversations have a picture and the full name of the person.
+key ctrl+k
+type @
+wait 300
+shot switcher-people.png
+key esc
+# Films can be saved from where they are.
+type !movie
+key enter
+wait 800
+hover Film(
+wait 200
+shot film-save.png
+check film
+savedir saved
+press Save(*test.mp4
+wait 900
+toast saved

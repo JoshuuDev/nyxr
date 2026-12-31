@@ -84,6 +84,7 @@ EXPECT = {
     "profile-status": [r'WS 14 .*"members": \["1003"\]', r'WS 14 .*"members": \[.*"1005"\]', r'log standing waiting: Checking status', r'log standing answered: Away',
                        r'log standing silent: Offline', r'log standing friend: Away'],
     "profile-activity": [r'log where opened: Lounge'],
+    "profile-stream": [r'GET /streams/\d+:\d+:c1003/preview', r'log feeds watched: \[\d\]', r'WS 4 .*"viewer_stream_keys": \["\d+:\d+:c1003"\]'],
     "profile-message": [r'log toast failed: Not sent to Teddy', r'log toast retried: $', r'log where stayed: general', r'log composer original: "channel draft"',
                         r'log where opened: Teddy', r'POST /users/@me/channels .*"recipient_id": "1005"',
                         r'log where another: general', r'log where new: Sasha', r'POST /channels/\d+/messages .*"content": "first note\\nsecond line"'],
@@ -106,9 +107,9 @@ EXPECT = {
     "inviting": [r'log where invited: Robin', r'POST /channels/\d+/invites .*"max_age": 1800, "max_uses": 5, "temporary": true',
                  r'POST /users/@me/channels .*"recipient_id": "1500"', r'POST /channels/\d+/messages .*"content": "https://fluxer\.example/relay0"'],
     "admin": [r'POST /guilds/\d+/emojis .*"name": "sky"', r'PATCH /guilds/\d+/emojis/\d+ .*"name": "sky_blue"',
-              r'PATCH /guilds/\d+/roles/8000 \{"permissions": "18014398777917447"\}',
-              r'DELETE /guilds/\d+/members/1004/roles/8000 ', r'PUT /guilds/\d+/members/1004/roles/8001 ', r'POST /guilds/\d+/roles .*"Night watch"', r'PATCH /guilds/\d+/roles/80\d+ .*"mentionable": true',
-              r'PATCH /guilds/\d+/roles/80\d+ .*"color": 16746496', r'POST /guilds/\d+/channels .*"field-notes", "type": 0', r'DELETE /channels/\d+ ',
+              r'PATCH /guilds/\d+/roles/8000 \{"color": 16746496, "mentionable": true, "permissions": "268566535"\}', r'PATCH /guilds/\d+/roles/\d+ \{"name": "Night watch"\}', r'PUT /guilds/\d+/members/1001/roles/8000 ',
+              r'DELETE /guilds/\d+/members/1004/roles/8000 ', r'PUT /guilds/\d+/members/1004/roles/8001 ', r'POST /guilds/\d+/roles .*"New role"',
+              r'POST /guilds/\d+/channels .*"field-notes", "type": 0', r'DELETE /channels/\d+ ',
               r'copied "https://fluxer\.example/relay0"', r'DELETE /invites/relay0', r'PATCH /guilds/\d+/members/1003 .*"communication_disabled_until": "20',
               r'PUT /guilds/\d+/bans/1004', r'DELETE /guilds/\d+/bans/1004', r'PUT /channels/\d+/pins/\d+'],
     "dragging": [r'PATCH /guilds/\d+/channels .*"preceding_sibling_id": null', r'PATCH /guilds/\d+/channels .*"parent_id": "\d+"', r'PATCH /guilds/\d+/roles ', r'PATCH /users/@me/settings .*"guild_folders": .*"id": 1,',
@@ -199,12 +200,23 @@ EXPECT = {
                 r'log cues outgoing: .*Ring'],
     "streams": [r'log feeds one: \[2\]', r'log tiles two: 2', r'log tiles all: 4', r'log feeds all: \[\d, \d, \d, \d\]', r'log feeds enlarged: \[2\]', r'log tiles three: 3',
                 r'WS 4 .*"viewer_stream_keys": \["[^"]+", "[^"]+", "[^"]+", "[^"]+"\]', r'log feeds popped: \[\d, \d, \d\]', r'log watching stopped: nothing'],
-    "call-grid": [r'log feeds voices: \[\]', r'log tiles mixed: 5', r'log feeds mixed: \[0, 0, 0, 0\]'],
+    "comforts": [r'log menu written: Undo, \(Redo\), \(Cut\), \(Copy\), Paste, Select all', r'log composer undone: ""', r'log menu empty: \(Undo\), Redo,',
+                 r'log menu chosen: Undo, \(Redo\), Cut, Copy, Paste', r'log composer cut: ""', r'log field undone: ""', r'log field redone: "relay"',
+                 r'log hint face: Mira / in Lounge', r'POST /auth/verify/resend', r'log menu asked: Enable invites again, Cancel',
+                 r'PATCH /guilds/\d+ {"features": (?!.*INVITES_DISABLED)', r'log menu asks first: Delete this message, Keep it', r'log menu not asked: none',
+                 r'DELETE /channels/\d+/messages/\d+', r'log cues of fluxer: \[Unmute\]'],
+    "boxes": [r'log boxes enlarged: one$', r'log boxes at once: one$', r'log boxes back: all$', r'log boxes twice: one, whole window',
+              r'log boxes stay: one, whole window', r'log boxes small: one$', r'log boxes all: all$', r'log boxes twice from all: one, whole window'],
+    "overview": [r'POST /streams/\d+:\d+:\w+/preview "a picture"', r'DELETE /streams/\d+:\d+:\w+/preview "removed"', r'GET /streams/\d+:\d+:c1003/preview', r'log tiles offered: 9', r'log feeds offered: \[\]', r'log tiles one: 9', r'log feeds one: \[0\]',
+                 r'log tiles given back: 9', r'log feeds given back: \[0\]', r'log tiles streams: 4', r'log toast most: You can watch 10 streams at once',
+                 r'log tiles ten: 16', r'log feeds ten: \[(0, ){9}0\]', r'log pop pop-overview.png: full false, controls true', r'log watching stopped: nothing'],
+    "call-grid": [r'log feeds voices: \[\]', r'log tiles mixed: 6', r'log feeds mixed: \[0, 0, 0, 0\]'],
     "cameras": [r'log feeds grid: \[0, 0, 0, 0\]', r'log feeds hidden: \[\]', r'log feeds resumed: \[0, 0, 0, 0\]',
                 r'log feeds focus: \[1\]', r'log feeds next: \[0, 0\]', r'log tiles direct: 1', r'log watching left: nothing',
                 r'log tiles grid: 4', r'log tiles together: 6', r'WS 4 .*"self_stream": true.*"self_video": true',
                 r'WS 4 .*"self_stream": true.*"self_video": false', r'WS 4 .*"channel_id": null', r'log watching closed: nothing'],
-    "sharing": [r'WS 4 .*"self_mute": true.*"self_stream": true', r'WS 4 .*"self_mute": true.*"self_stream": false',
+    "sharing": [r'log awake before: Off', r'log awake talking: System', r'log awake sharing: Screen', r'log awake shared: System',
+                r'log awake watching: Screen', r'log awake left: Off', r'WS 4 .*"self_mute": true.*"self_stream": true', r'WS 4 .*"self_mute": true.*"self_stream": false',
                 r'WS 4 .*"self_stream": true.*"viewer_stream_keys": \["\d+:\d+:c1003"\]', r'WS 4 .*"channel_id": null'],
     "popout": [r'log feeds wide: \[2\]', r'log feeds tray: \[2\]', r'log feeds paused: \[\]', r'log feeds still paused: \[\]',
                r'log feeds small: \[0\]', r'log pop pop-wide-wired.png: full false, controls true',
@@ -237,7 +249,8 @@ EXPECT = {
               r'log where official: general', r'opened https://web\.fluxer\.app/channels/', r'log where app: general', r'log where words: relay', r'opened https://fluxer\.com\.example\.org/channels/',
               r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/@me/\d+"', r'copied "http://127\.0\.0\.1:\d+/channels/\d+/\d+/\d+"'],
     "searching": [r'POST /search/messages .*"author_id": \["1001"\].*"channel_ids": \["\d+"\].*"content": "the"', r'POST /search/messages .*"has": \["image"\]',
-                  r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"'],
+                  r'POST /search/messages .*"has": \["image"\].*"max_id": "\d{18,}"', r'WS 8 .*"query": "zzqq"',
+                  r'GET /users/1060 ', r'POST /search/messages .*"author_id": \["1060"\].*"content": "tea"'],
     # What was found works where it stands: a reaction goes to its own channel, which isn't open.
     "found": [r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/[^/ ]+/@me', r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "http://\S+/channels/\d+/\d+/\d+"',
               r'log where still: general', r'log where next: (?!general)', r'log audio plays: \d+ / 6', r'DELETE /channels/\d+/messages/\d+ '],
@@ -256,7 +269,9 @@ EXPECT = {
                   r'log composer unfinished: "@mir"', r'log composer picked: "@Mira "', r'log composer cleared: ""'],
     "writing": [r'POST /channels/\d+/messages .*hello \*\*there\*\* .*<@1001>', r'PATCH /channels/\d+/messages/\d+ .*to be edited now',
                 r'(PUT|DELETE) /channels/\d+/messages/\d+/reactions/', r'POST .*note\.txt', r'POST .*klipy\.com/gifs/', r'POST .*back again'],
-    "text-files": [r"GET /files/sample.rs", r"GET /files/sample.txt", r"GET /files/sample.redirect.txt"],
+    "text-files": [r"GET /files/sample.rs", r"GET /files/sample.txt", r"GET /files/sample.redirect.txt",
+                   r'log hint fold: Expand \(9 lines\)', r'log hint closed: Expand \(109 lines\)', r'log popup languages: languages', r'log popup chosen: none', r'log popup whole: a file',
+                   r'log popup languages-on-top: languages', r'log popup whole-again: a file', r'log popup closed: none', r'copied "# Review of the relay.*Last line of the review"'],
     "forum-upload": [r'POST /channels/\d+/attachments/abort .*job1', r'POST /channels/\d+/attachments/complete .*job2',
                      r'POST /channels/\d+/threads .*"message": .*"upload_filename": "key0".*"upload_filename": "key1"',
                      r'log composer retry: "Maps" .*files 2', r'log where posted: Atlas'],
@@ -277,13 +292,27 @@ EXPECT = {
     "replying": [r'POST /channels/\d+/messages .*"replied_user": false.*"content": "quiet".*"message_reference"',
                  r'POST /channels/\d+/messages .*"replied_user": true.*"content": "with a mention".*"message_reference"'],
     "mentions": [r'POST /channels/\d+/messages .*"content": "@everyone <@&8000> <#\d+>"', r'log composer editing: "@everyone @Operators #relay" reply false edit true'],
+    "chips": [r'log composer typed: "<@1002" ', r'log composer became: "@Theo" ', r'log composer undone: "<@1002>" ', r'log composer again: "@Theo hi @Mira" ',
+              r'log composer emoji: ".*:nod: 🔥"', r'log composer emoji undone: ".*:nod: :fire:"', r'log composer kept: "@mira "',
+              r'GET /users/1060 ', r'log composer looked up: "@Vesna"', r'log composer nobody: "<@1061>"', r'copied "<@1002> hi <@1001>"',
+              r'POST /channels/\d+/messages .*"content": "<@1002> hi <@1001> <a?:nod:\d+> \\ud83d\\udd25 `<@1002>`"', r'log named 1060: @Vesna', r'log named 1051: @Rafael', r'log named 1061: @unknown user'],
+    "box-buttons": [r'log popup saved: Favs, recording false', r'log popup gifs: Gifs', r'log popup emoji: Emoji', r'log popup same: none', r'log popup again: Favs',
+                    r'log popup recording: none, recording true', r'GET /files/test.mp4 ', r'POST /channels/\d+/messages .*"content": "~~<@1002> accept this <a?:nod:\d+> please '],
+    "bars": [r'log scrolls start: servers 0 channels 0 people 0 chat 0', r'log scrolls dragged: servers [1-9]\d* channels [1-9]\d* people [1-9]\d* chat [1-9]\d*',
+             r'log scrolls end: servers 0 channels 0 people 0 chat 0$'],
     "slowmode": [r'log composer held: "two"', r'log composer later: ""', r'POST /channels/\d+/messages .*"content": "two"',
                  r'log slow off: None', r"log slow held: Some\(\(\"slow mode, wait \d s\", true\)\)", r'log slow over: Some\(\("slow mode, one message every 6 seconds", false\)\)',
                  r'log slow immune: Some\(\("slow mode, one message every 6 seconds \(you\'re immune\)", false\)\)'],
     "friends": [r'POST /users/@me/relationships .*"discriminator": "0005", "username": "sasha"|POST /users/@me/relationships .*"username": "sasha", "discriminator": "0005"', r'DELETE /users/@me/relationships/1005 ', r'PATCH /users/@me/relationships/1001 .*"nickname": "Mimi"',
                 r'PUT /users/@me/relationships/1003 .*"type": 1', r'PUT /users/@me/relationships/1004 .*"type": 2', r'DELETE /users/@me/relationships/1004 ', r'POST /users/@me/relationships/1006 '],
-    "order": [r'PATCH /guilds/\d+/channels .*"lock_permissions": false', r'PATCH /guilds/\d+/roles .*"id": "8001", "position": 2|PATCH /guilds/\d+/roles .*"position": 2, "id": "8001"', r'PUT /channels/\d+/permissions/\d+ .*"allow": "0", "deny": "2048", "type": 0',
-              r'PUT /channels/\d+/permissions/\d+ .*"allow": "2048", "deny": "0"', r'DELETE /channels/\d+/permissions/\d+ '],
+    "order": [r'PATCH /guilds/\d+/channels .*"lock_permissions": false', r'PATCH /guilds/\d+/roles .*"id": "8001", "position": 2|PATCH /guilds/\d+/roles .*"position": 2, "id": "8001"', r'PATCH /channels/\d+ \{"permission_overwrites": \[\{"allow": "0", "deny": "2048", "id": "8000", "type": 0\}\]\}',
+              r'PATCH /channels/\d+ .*"allow": "2048", "deny": "0", "id": "8000"', r'PATCH /channels/\d+ \{"permission_overwrites": \[\]\}', r'PUT /channels/\d+/permissions/8000 .*"deny": "2048"'],
+    "channel-settings": [r'PATCH /channels/\d+ .*"content_warning_level": 1, "name": "lobby", "rate_limit_per_user": [1-9]\d*, "topic": "First line\\nsecond line"\}', r'PATCH /channels/\d+ .*"rtc_region": "north", "user_limit": [45]\d\}',
+                         r'PATCH /channels/\d+ .*"allow": "5243904", "deny": "0", "id": "1050", "type": 1\}, .*"deny": "1024", "id": "\d+", "type": 0\}\]', r'PATCH /channels/\d+ \{"permission_overwrites": \[\]\}', r'POST /guilds/\d+/channels .*"parent_id": "\d+"'],
+    "create-channel": [r'POST /guilds/\d+/channels \{"name": "Workshop", "type": 4\}', r'POST /guilds/\d+/channels \{"name": "Guide", "type": 998, "url": "https://fluxer.example/guide"\}',
+                       r'POST /guilds/\d+/channels .*"Quiet corner", "permission_overwrites": \[\{"allow": "0", "deny": "1024".*"allow": "1049600", "deny": "0", "id": "8001", "type": 0\}, .*"id": "1050", "type": 1\}\], "type": 2',
+                       r'log where made: notes from the field'],
+    "owner": [r'PATCH /guilds/\d+ \{"mfa_level": 1\}', r'POST /guilds/\d+/delete \{\}'],
     "forums": [r'GET /channels/\d+/threads/search .*"name": "ridge"', r'POST /channels/\d+/threads .*"Hut roof".*note\.txt', r'PATCH /channels/\d+ .*"applied_tags": \["9000", "9001"\]',
                r'POST /channels/\d+/tags .*"solar"', r'PUT /channels/\d+/tags/9000 .*"moderated": true', r'POST /guilds/\d+/channels .*"trades", "type": 15'],
     "threads": [r'PATCH /channels/\d+ .*"auto_archive_duration": 1440', r'PATCH /channels/\d+ .*"rate_limit_per_user": 15',
@@ -305,6 +334,8 @@ EXPECT = {
                  r'PATCH /webhooks/\d+ .*"avatar": "data:image/png', r'PATCH /webhooks/\d+ .*"avatar": null', r'PATCH /webhooks/\d+ .*"channel_id": "\d+"',
                  r'DELETE /webhooks/\d+ ', r'copied "http://127.0.0.1:\d+/api/webhooks/\d+/\*\*\*"'],
     "notes": [r'PUT /users/@me/notes/1001 .*"Met at the relay meet-up\.\\nLikes soldering\.\\nThird line"', r'PUT /users/@me/notes/1001 .*"Likes soldering and tea"', r'PUT /users/@me/notes/1001 \{"note": null\}', r'PUT /users/@me/notes/1003 .*"Owes me a coffee"'],
+    "trouble": [r'opened folder 20\d\d-\d\d-\d\d \d\d-\d\d-\d\d', r'copied "### What happened\?\\n\\nThe list went blank\\n', r'opened https://github.com/Lumice/nyxr/issues/new\?template=bug.yml',
+                r'log toast posted: Report copied', r'log toast erased: Report deleted', r'log toast menu: Report saved\. Close', r'log toast closed: Report saved'],
     "keys": [r'log composer .*: "gen"', r'log where by new keys: off-topic', r'log where by old keys: general'],
     "here": [r'PATCH /guilds/\d+/members/@me .*"nick": "Nyx on watch"', r'PATCH /guilds/\d+/members/@me .*"bio": "Keeps the night log.', r'PATCH /guilds/\d+/members/@me .*"avatar": "data:image/png',
              r'PATCH /guilds/\d+/members/@me .*"banner": "data:image/png', r'PATCH /guilds/\d+/members/@me \{"banner": null\}'],
@@ -317,19 +348,19 @@ EXPECT = {
     "role-sections": [r'PUT /guilds/\d+/self-assignable-roles .*"content": "Team news".*"id": "3000".*"max_roles": 1.*"required_role_ids": \["8000"\].*"description": "Events on the air"',
                       r'PUT /guilds/\d+/self-assignable-roles .*"content": "On duty"', r'PATCH /guilds/\d+ .*"features": \["VANITY_URL", "CHANNEL_THREADS", "SELF_ASSIGNABLE_ROLES", "BANNER", "INVITE_SPLASH"\]'],
     "choose-roles": [r'PUT /guilds/\d+/members/@me/roles/8011 ', r'DELETE /guilds/\d+/members/@me/roles/8011 '],
-    "advanced-server": [r'PATCH /guilds/\d+ .*"features": .*"INVITES_DISABLED", "MEMBER_DMS_DISABLED"',
-                        r'PATCH /guilds/\d+ .*"content_warning_level": 1', r'PATCH /guilds/\d+ .*"content_warning_text": "Flashing lights"',
-                        r'PATCH /guilds/\d+ .*"message_history_cutoff": "20', r'PATCH /guilds/\d+ .*"message_history_cutoff": null',
-                        r'PATCH /guilds/\d+ .*"TEXT_CHANNEL_FLEXIBLE_NAMES".*"HIDE_OWNER_CROWN".*"CLONE_EMOJI_ENABLED".*"CLONE_STICKER_ENABLED"'],
-    "server-art": [r'PATCH /guilds/\d+ .*"icon": "data:image/png', r'PATCH /guilds/\d+ .*"banner": "data:image/png',
-                   r'PATCH /guilds/\d+ .*"splash": "data:image/png', r'PATCH /guilds/\d+ .*"embed_splash": "data:image/png',
-                   r'PATCH /guilds/\d+ .*"splash_card_alignment": 2', r'PATCH /guilds/\d+ .*"banner": null'],
+    "advanced-server": [r'PATCH /guilds/\d+ .*"content_warning_level": 1, "content_warning_text": "Flashing lights".*"INVITES_DISABLED".*"MEMBER_DMS_DISABLED".*"message_history_cutoff": "20',
+                        r'PATCH /guilds/\d+ .*"features": .*"HIDE_OWNER_CROWN".*"TEXT_CHANNEL_FLEXIBLE_NAMES"', r'PATCH /guilds/\d+ \{"message_history_cutoff": null\}',
+                        r'PATCH /guilds/\d+ .*"TEXT_CHANNEL_FLEXIBLE_NAMES".*"CLONE_EMOJI_ENABLED".*"CLONE_STICKER_ENABLED"'],
+    "server-art": [r'PATCH /guilds/\d+ \{"banner": "data:image/png[^"]*", "embed_splash": "data:image/png[^"]*", "icon": "data:image/png[^"]*", "splash": "data:image/png[^"]*", "splash_card_alignment": 2\}',
+                   r'PATCH /guilds/\d+ \{"banner": null\}'],
     "server": [r'PATCH /users/@me/settings .*"bot_restricted_guilds": \["\d+"\]', r'log where rules: welcome',
-               r'PATCH /guilds/\d+ \{"system_channel_id": "\d+"\}', r'PATCH /guilds/\d+ \{"system_channel_flags": 1\}', r'PATCH /guilds/\d+ \{"default_message_notifications": 1\}',
-               r'PATCH /guilds/\d+ \{"verification_level": 3\}', r'PATCH /guilds/\d+ \{"explicit_content_filter": 2\}', r'PATCH /guilds/\d+/vanity-url \{"code": "night-relay"\}',
+               r'PATCH /guilds/\d+ \{"afk_channel_id": "\d+", "afk_timeout": 900, "default_message_notifications": 1, "explicit_content_filter": 2, "system_channel_flags": 1, "system_channel_id": "\d+", "verification_level": 3\}',
+               r'PATCH /guilds/\d+/vanity-url \{"code": "night-relay"\}',
                r'PATCH /guilds/\d+/vanity-url \{"code": null\}', r'POST /guilds/\d+/stickers .*"name": "pickedup", "tags": \[\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"name": "Big wave"', r'PATCH /guilds/\d+/stickers/\d+ .*"tags": \["sea", "swell"\]',
                r'PATCH /guilds/\d+/stickers/\d+ .*"description": "Said at dawn"', r'DELETE /guilds/\d+/stickers/\d+ '],
+    "switching": [r'log calling first: Quiet room', r'log calling second: Lounge', r'log calling after two quick clicks: Lounge', r'log calling at last: nobody'],
+    "answers": [r'GET /channels/\d+/messages/\d+ ', r'log hint link: https://evil\.example/a/rather/long/address', r'log toast saved: Saved to .*test.*\.mp4'],
     "links": [r'opened https://evil\.example/x', r'opened https://plain\.example/', r'PATCH /users/@me/settings .*"trusted_domains": \["evil\.example"\]',
               r'opened https://evil\.example/again', r'opened http://127\.0\.0\.1:\d+/files/film\.mp4', r'opened https://tube\.example/watch'],
     "polls": [r'PUT /channels/\d+/polls/\d+/answers/@me \{"answer_ids": \[12\]\}', r'answers/@me \{"answer_ids": \[21, 22\]\}', r'answers/@me \{"answer_ids": \[\]\}',
@@ -447,6 +478,38 @@ def movie_libraries():
     return False
 
 
+def trouble_kept(where, session):
+    """What is wrong with the reports of the tour about them."""
+    bad = []
+    reports = sorted((where / "trouble").glob("*"))
+    if len(reports) != 4:
+        return [f"expected 4 reports: {reports}"]
+    if any(not (r / "screen.png").read_bytes().startswith(b"\x89PNG") for r in reports):
+        bad.append("a report has no picture")
+    said = [(r / "report.md").read_text() for r in reports]
+    for i, words in ((0, "### What did you expect?\n\nMessages\n"), (0, "again?\n\nOpen general\nWait\n"), (0, "NOT an official release"),
+                     (0, "channel: channel-A\n"), (0, "POST /channels/channel-A/messages 403 "), (1, "What happened?\n\nKept when closed\n"),
+                     (1, "open on top: a menu"), (3, "open on top: nothing"), (3, "button was off")):
+        if words not in said[i]:
+            bad.append(f"no {words!r} in report {i}: {said[i]!r}")
+    events = (reports[0] / "events.txt").read_text()
+    for line in (r"POST /channels/\d+/messages 200 ", r"POST /channels/\d+/messages 403 ", r"gateway: connection lost after", r"gateway: (resumed|ready)",
+                 r"voice: /users/1005 came back to /channels/\d+, dropped connection …-one", r"voice: /users/1005 left /channels/\d+, connection …-one, 0 of theirs there now"):
+        if not re.search(line, events):
+            bad.append(f"no line like {line} in the events: {events[-400:]!r}")
+    if (reports[3] / "events.txt").exists():
+        bad.append("events were kept without the button")
+    for i, text in enumerate(said):
+        if re.search(r"/(channels|guilds|users|messages)/\d|\d{15}", text):
+            bad.append(f"an ID is in report {i}")
+    for p in where.glob("trouble/*/*.*"):
+        if p.suffix != ".png" and (session in p.read_text() or "hush" in p.read_text()):
+            bad.append(f"something private is in {p.name}")
+    if os.name == "posix":
+        bad += [f"others can read {p.name}" for p in where.glob("trouble/**/*") if p.stat().st_mode & 0o77]
+    return bad
+
+
 def run(tour, binary, out, verbose=False, server_args=()):
     t0 = time.monotonic()
     port, bad = free_port(), []
@@ -530,6 +593,12 @@ def run(tour, binary, out, verbose=False, server_args=()):
             server.wait()
             if server.stdout:
                 server.stdout.close()
+        # Nothing about what went on is kept unless someone asks.
+        kept = pathlib.Path(d, "cache/nyxr")
+        if tour.stem == "trouble":
+            bad += trouble_kept(kept, session(base).read_text().strip())
+        elif (kept / "trouble").exists():
+            bad.append("a report was made without being asked for")
         if tour.stem == "devices":
             import mock_devices
             bad += mock_devices.check(log, p.stdout + p.stderr, conf)
@@ -589,8 +658,11 @@ def run(tour, binary, out, verbose=False, server_args=()):
         bad.append("expected one edit, one new section and one deletion")
     if tour.stem == "advanced-server" and any('"nsfw":' in s for s in sent if s.startswith('PATCH /guilds/')):
         bad.append("a cancelled age restriction was submitted")
-    if tour.stem == "order" and sum(bool(re.match(r"DELETE /channels/\d+/permissions/", s)) for s in sent) != 1:
-        bad.append("expected one confirmed reset and no request on cancel")
+    if tour.stem == "order" and sum(s.endswith('{"permission_overwrites": []}') for s in sent) != 1:
+        bad.append("expected one saved reset and no request for the one taken back")
+    if tour.stem == "owner":
+        if sum(s.startswith("OWNER_CONFIRM ") for s in sent) != 2 or any("transfer-ownership" in s for s in sent):
+            bad.append("expected two proofs and no request on cancel")
     if tour.stem == "commands" and any('"content": "/msg' in s or "/bans/" in s for s in sent):
         bad.append("a private command went to chat or a cancelled ban was submitted")
     if tour.stem.startswith("modview"):

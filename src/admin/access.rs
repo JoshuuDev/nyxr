@@ -84,7 +84,8 @@ impl Data {
     }
 }
 
-pub(crate) fn result(bits: u64, bit: u8) -> &'static str {
+#[cfg(test)]
+fn result(bits: u64, bit: u8) -> &'static str {
     if bits == u64::MAX {
         "Administrator"
     } else if bit != VIEW && bits & (1 << VIEW) == 0 {
@@ -99,11 +100,9 @@ pub(crate) fn result(bits: u64, bit: u8) -> &'static str {
 impl App {
     /// Don't reinterpret an open role overwrite as a personal exception.
     pub(crate) fn role_gone(&mut self, guild: Id, role: Id) {
-        let page = self.popup.as_ref().filter(|p| p.stays()).or(self.under.as_deref());
-        let Some(Popup::Admin(a)) = page else { return };
-        if a.guild != guild {
-            return;
-        }
+        let Some(a) = self.window().filter(|a| a.guild == guild) else { return };
+        a.desk.forget(desk::Of::Role(role));
+        a.desk.forget_rule(None, role);
         let back = match a.page {
             Page::Role(id) | Page::AsRole(id) if id == role => Page::Roles,
             Page::CopyAccess(c, id) | Page::Access(c, id) if id == role => Page::Access(c, 0),

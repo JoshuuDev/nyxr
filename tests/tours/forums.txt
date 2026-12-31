@@ -111,9 +111,8 @@ press Admin(*Person
 wait 200
 press Admin(*Channels
 wait 200
-press Order(New(
-wait 100
-press Ask(*New forum
+press NewChan(Open(*, 0, false
+press NewChan(Kind(15
 type trades
 key enter
 wait 500

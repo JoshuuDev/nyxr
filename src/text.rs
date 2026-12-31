@@ -105,7 +105,7 @@ fn push(out: &mut Vec<Run>, text: &str, st: u8, span: Option<Span>) {
 }
 
 /// `<...>` tokens: mentions, custom emoji, timestamps and bare links.
-fn angle(display: &Display, s: &str) -> Option<(usize, String, Span)> {
+pub(crate) fn angle(display: &Display, s: &str) -> Option<(usize, String, Span)> {
     let end = s.find('>')?;
     let t = &s[1..end];
     let n = end + 1;
@@ -284,6 +284,22 @@ fn inline(display: &Display, s: &str, st: u8, span: Option<&Span>, depth: u8, ou
 /// A code block as runs, the parts to colour on their own.
 pub(crate) fn tinted(lang: &str, code: &str) -> Vec<Run> {
     let run = |text: &str, span| Run { text: text.into(), st: CODE, span };
+    if crate::syntax::canon(lang) == Some("markdown") {
+        // Only titles stand out. The rest reads as it was written.
+        let (mut out, mut fence) = (Vec::new(), false);
+        for l in code.split_inclusive('\n') {
+            fence ^= l.trim_start().starts_with("```");
+            let marks = l.bytes().take_while(|b| *b == b'#').count();
+            if fence || !(1..=6).contains(&marks) || !l[marks..].starts_with(' ') {
+                out.push(run(l, None));
+                continue;
+            }
+            out.push(run(&l[..=marks], None));
+            let title = Span::Tint(crate::syntax::Tint::Keyword);
+            out.push(Run { text: l[marks + 1..].into(), st: CODE | BOLD, span: Some(title) });
+        }
+        return out;
+    }
     let mut out = Vec::new();
     let mut done = 0;
     for (r, tint) in crate::syntax::tint(lang, code) {
@@ -593,11 +609,35 @@ pub fn split_emoji(s: &str) -> Vec<(&str, bool)> {
 /// Shows the emoji in what is being written in colour. Text typed after one would go on in
 /// its font, and other fonts have them in black and white.
 pub fn color_emoji(ed: &mut Editor<'static>) {
+    dress(ed, &[]);
+}
+
+/// How a part of a line being written looks.
+pub enum Mark {
+    Colour(Color),
+    /// So wide a gap for a picture, in pixels, instead of the letters.
+    Room(f32),
+}
+
+pub struct Dress {
+    pub line: usize,
+    pub part: std::ops::Range<usize>,
+    /// By which its letters are found again. Others have 0.
+    pub tag: usize,
+    pub look: Mark,
+}
+
+/// The same, with some parts that look different from the rest.
+pub fn dress(ed: &mut Editor<'static>, marks: &[Dress]) {
+    // So small that letters take no room, but large enough to be told apart from none.
+    const SPECK: f32 = 0.01;
     ed.with_buffer_mut(|b| {
-        for line in &mut b.lines {
+        let tall = b.metrics().line_height;
+        for (n, line) in b.lines.iter_mut().enumerate() {
+            let marks = || marks.iter().filter(|m| m.line == n);
             let plain = line.attrs_list().spans_iter().next().is_none();
             let parts = split_emoji(line.text());
-            if plain && parts.iter().all(|p| !p.1) {
+            if plain && parts.iter().all(|p| !p.1) && marks().next().is_none() {
                 continue;
             }
             let base = line.attrs_list().defaults();
@@ -610,7 +650,26 @@ pub fn color_emoji(ed: &mut Editor<'static>) {
                 }
                 at += part.len();
             }
-            // Changes nothing if it is the same as before.
+            for m in marks() {
+                let Some(text) = line.text().get(m.part.clone()) else { continue };
+                let (own, mut at) = (base.clone().metadata(m.tag), m.part.start);
+                match m.look {
+                    Mark::Colour(c) => {
+                        for (part, emoji) in split_emoji(text) {
+                            let a = own.clone().color(ct(c));
+                            let a = if emoji { a.family(Family::Name(EMOJI_FONT)) } else { a };
+                            attrs.add_span(at..at + part.len(), &a);
+                            at += part.len();
+                        }
+                    }
+                    Mark::Room(w) => {
+                        let own = own.metrics(Metrics::new(SPECK, tall));
+                        let first = at + text.chars().next().map_or(0, char::len_utf8);
+                        attrs.add_span(at..first, &own.clone().letter_spacing(w / SPECK));
+                        attrs.add_span(first..m.part.end, &own);
+                    }
+                }
+            }
             line.set_attrs_list(attrs);
         }
     });
@@ -808,6 +867,8 @@ pub struct Fonts {
     /// How tall capitals are, for a font and size.
     caps: HashMap<(u64, u32), i32>,
     advance: HashMap<String, f32>,
+    /// What was typed before in fields that are editors. It goes wherever their fonts go.
+    pub pages: crate::undo::Pages,
 }
 
 fn ct(c: Color) -> CtColor {
@@ -832,6 +893,7 @@ impl Fonts {
             labels: HashMap::new(),
             caps: HashMap::new(),
             advance: HashMap::new(),
+            pages: Default::default(),
         }
     }
 
@@ -1118,8 +1180,13 @@ impl Fonts {
             }
         }
         let mut buf = Buffer::new(&mut self.fs, Metrics::new(look.size, look.line));
-        buf.set_wrap(Wrap::WordOrGlyph);
-        buf.set_size(Some(width.max(1) as f32), None);
+        if width == i32::MAX {
+            buf.set_wrap(Wrap::None);
+            buf.set_size(None, None);
+        } else {
+            buf.set_wrap(Wrap::WordOrGlyph);
+            buf.set_size(Some(width.max(1) as f32), None);
+        }
         buf.set_rich_text(parts.iter().map(|(t, a)| (t.as_str(), a.clone())), &base, Shaping::Advanced, None);
         TextBlock { spans, veiled, ..self.finish(buf) }
     }
@@ -1260,6 +1327,7 @@ impl Fonts {
 
     pub fn draw(&mut self, cv: &mut Canvas, b: &Buffer, x: i32, y: i32, c: Color, show: &dyn Fn(usize) -> bool) {
         glyphs(&mut self.fs, &mut self.cache, cv, b, x, y, c, show);
+        strikes(cv, b, x, y, c, show);
         if self.cache.image_cache.len() > 2500 {
             self.cache = SwashCache::new();
         }
@@ -1312,21 +1380,56 @@ fn glyphs(
             let p = g.physical((x as f32, base.round()), 1.0);
             glyph(fs, cache, cv, &p, 0, 0, g.color_opt.map_or(c, |c| c.0));
         }
-        for d in run.decorations {
-            let g = &run.glyphs[d.glyph_range.clone()];
-            let (Some(a), Some(z)) = (g.first(), g.last()) else { continue };
-            if !show(a.metadata) {
-                continue;
-            }
-            let (x0, x1) = (x + a.x as i32, x + (z.x + z.w) as i32);
-            let col = d.color_opt.map_or(c, |c| c.0);
-            let t = (d.font_size / 14.0).round().max(1.0) as i32;
-            if d.data.text_decoration.strikethrough {
-                cv.fill(Rect::new(x0, (base - d.font_size * 0.3) as i32, x1 - x0, t), col);
-            }
-            if d.data.text_decoration.underline != cosmic_text::UnderlineStyle::None {
-                cv.fill(Rect::new(x0, base as i32 + 2 * t, x1 - x0, t), col);
-            }
+        let t = (b.metrics().font_size / 14.0).round().max(1.0) as i32;
+        let under = |d: &cosmic_text::TextDecoration| d.underline != cosmic_text::UnderlineStyle::None;
+        for (from, to, col) in stretches(b, &run, c, show, true, under) {
+            cv.fill(Rect::new(x + from as i32, base as i32 + 2 * t, (to - from) as i32, t), col);
+        }
+    }
+}
+
+/// The stretches of a line that `marked` is true for, as left and right edge and colour.
+/// The spans that come with the line can't be used: one goes on from the first such word to
+/// the last, over plain ones between them. A change of colour ends a stretch if `split`.
+fn stretches(
+    b: &Buffer,
+    run: &cosmic_text::LayoutRun,
+    c: Color,
+    show: &dyn Fn(usize) -> bool,
+    split: bool,
+    marked: fn(&cosmic_text::TextDecoration) -> bool,
+) -> Vec<(f32, f32, Color)> {
+    let mut out: Vec<(f32, f32, Color)> = Vec::new();
+    if !run.decorations.iter().any(|d| marked(&d.data.text_decoration)) {
+        return out;
+    }
+    let attrs = b.lines[run.line_i].attrs_list();
+    let mut on = false;
+    for g in run.glyphs {
+        let was = on;
+        on = show(g.metadata) && marked(&attrs.get_span(g.start).text_decoration);
+        if !on {
+            continue;
+        }
+        let col = g.color_opt.map_or(c, |c| c.0);
+        match out.last_mut().filter(|l| was && !(split && l.2 != col)) {
+            Some(l) => (l.0, l.1) = (l.0.min(g.x), l.1.max(g.x + g.w)),
+            None => out.push((g.x, g.x + g.w, col)),
+        }
+    }
+    out
+}
+
+/// Crosses out what is to be. Names, emoji and words next to each other share one thin line,
+/// in the colour of the first of them and halfway up its small letters.
+pub fn strikes(cv: &mut Canvas, b: &Buffer, x: i32, y: i32, c: Color, show: &dyn Fn(usize) -> bool) {
+    let size = b.metrics().font_size;
+    let thick = (size / 18.0).round().max(1.0);
+    for run in b.layout_runs() {
+        let at = (y as f32 + run.line_y - size * 0.27 - thick / 2.0).round() as i32;
+        for (from, to, col) in stretches(b, &run, c, show, false, |d| d.strikethrough) {
+            let from = x + from.round() as i32;
+            cv.fill(Rect::new(from, at, x + to.round() as i32 - from, thick as i32), col);
         }
     }
 }
@@ -1398,6 +1501,31 @@ pub fn span_rects(t: &TextBlock, x: i32, y: i32) -> Vec<(usize, Rect)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_crosses_out_only_what_it_should() {
+        let mut f = Fonts::new();
+        let run = |s: &str, st| Run { text: s.into(), st, span: None };
+        let runs = [run("one ", STRIKE), run("two", STRIKE | BOLD), run(" keep ", 0), run("three", STRIKE)];
+        let look = Look {
+            family: "",
+            code: "",
+            size: 16.0,
+            line: 22.0,
+            color: 0xffff_ffff,
+            link: 0,
+            mention: 0,
+            code_color: 0,
+            tint: [0; 4],
+            emoji: 20.0,
+            uni: 1.0,
+        };
+        let t = f.layout(&runs, &look, 900, &|_| (String::new(), None));
+        let line = t.buf.layout_runs().next().unwrap();
+        let found = stretches(&t.buf, &line, 1, &|_| true, false, |d| d.strikethrough);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found[0].0 == 0.0 && found[0].1 < found[1].0);
+    }
 
     #[test]
     fn leaving_the_font_picker_releases_preview_labels_and_files() {

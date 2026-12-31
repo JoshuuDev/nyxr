@@ -79,6 +79,9 @@ impl App {
         if self.popup.is_some() || self.cover.contains(x, y) || self.watch_fills() {
             return None;
         }
+        if matches!(self.hit(x, y), Some(crate::app::Hit { act: crate::app::Act::Bar(_), .. })) {
+            return None;
+        }
         let near = |at: i32| (x - at).abs() <= self.px(4.0);
         if !self.area_side.empty() && near(self.area_side.right()) {
             return Some(0);

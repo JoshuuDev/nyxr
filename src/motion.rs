@@ -126,6 +126,10 @@ impl Default for Motion {
 }
 
 impl Motion {
+    pub fn stop_wheel(&mut self) {
+        self.wheel = 0.0;
+    }
+
     /// Don't fade an old frame with private details over the new one.
     pub(crate) fn forget_popup(&mut self) {
         self.going = None;
@@ -200,13 +204,17 @@ fn lay_over(cv: &mut Canvas, r: &Rect, was: &[u32], a: u32) {
 }
 
 impl App {
-    pub fn moves(&self) -> bool {
-        let reduced = match self.cfg.reduce {
+    /// Whether the user wants less to move.
+    pub fn reduced(&self) -> bool {
+        match self.cfg.reduce {
             Reduce::System => self.motion.reduced,
             Reduce::On => true,
             Reduce::Off => false,
-        };
-        !reduced && (!self.headless || self.motion.test)
+        }
+    }
+
+    pub fn moves(&self) -> bool {
+        !self.reduced() && (!self.headless || self.motion.test)
     }
 
     /// Check at startup and on return to the window. Never wait for the desktop.
@@ -358,7 +366,7 @@ impl App {
 
     /// Something else happened, so the wheel no longer counts.
     pub fn stop_wheel(&mut self) {
-        self.motion.wheel = 0.0;
+        self.motion.stop_wheel();
     }
 
     pub fn motion_step(&mut self, now: Instant) {

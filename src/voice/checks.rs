@@ -15,6 +15,7 @@ fn room() -> Option<(Run, Session)> {
         talking: (vec![], false),
         blocked: false,
         watching: vec![],
+        able: Arc::default(),
     };
     let mut s = Session::new(None);
     s.me = "me".into();

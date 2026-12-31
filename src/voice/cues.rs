@@ -1,5 +1,6 @@
 //! The short sounds of the program itself: muting, joining, someone coming, a new
-//! message. They are made here, note by note. In a call they go into the call's own
+//! message. They are made here, note by note, or those of
+//! Fluxer's own app are played. In a call they go into the call's own
 //! output after everyone's voice, so they are heard while deafened, echo removal knows
 //! them, and nobody else gets them. Outside a call the speakers are opened for the
 //! sound alone and closed right after it.
@@ -7,7 +8,7 @@
 use super::sound::soft;
 use crate::denoise::STEP;
 use crate::os::Sound;
-use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,6 +57,26 @@ impl Cue {
         }
     }
 
+    /// Fluxer's sound for the same, as an Opus file. See assets/fluxer-sounds/LICENSE.txt.
+    fn file(self) -> &'static [u8] {
+        macro_rules! sound {
+            ($name:literal) => {
+                include_bytes!(concat!("../../assets/fluxer-sounds/", $name, ".opus"))
+            };
+        }
+        match self {
+            Cue::Mute => sound!("mute"),
+            Cue::Unmute => sound!("unmute"),
+            Cue::Deafen => sound!("deafen"),
+            Cue::Undeafen => sound!("undeafen"),
+            Cue::Join | Cue::Came => sound!("join"),
+            Cue::Leave | Cue::Went => sound!("leave"),
+            Cue::Lost => sound!("lost"),
+            Cue::Ring => sound!("ring"),
+            Cue::Message => sound!("message"),
+        }
+    }
+
     fn steps(self) -> u32 {
         self.notes().last().map_or(0, |n| n.0 + RING) / 10
     }
@@ -84,18 +105,57 @@ impl Cue {
     }
 }
 
+/// Fluxer's sound for a call that rings here.
+const INCOMING: &[u8] = include_bytes!("../../assets/fluxer-sounds/incoming.opus");
+
+/// All of a sound in stereo at 48 kHz, filled up to whole steps. None if it can't be read.
+fn unpack(file: &[u8]) -> Option<Vec<f32>> {
+    let mut track = crate::audio::decode::Track::open(file).ok()?;
+    let mut out = vec![0.0; 2 * track.len()];
+    track.fill(0, &mut out).ok()?;
+    out.resize(out.len().next_multiple_of(2 * STEP), 0.0);
+    Some(out)
+}
+
+pub(super) fn incoming() -> Option<Vec<f32>> {
+    unpack(INCOMING)
+}
+
+/// One that plays: the step it is at, and when it was asked for.
+struct Play {
+    cue: Cue,
+    step: u32,
+    asked: Instant,
+    /// Fluxer's sound, if that was chosen.
+    clip: Option<Vec<f32>>,
+}
+
+impl Play {
+    fn steps(&self) -> u32 {
+        self.clip.as_ref().map_or(self.cue.steps(), |c| (c.len() / (2 * STEP)) as u32)
+    }
+
+    fn add(&self, volume: f32, out: &mut [f32]) {
+        let Some(clip) = &self.clip else { return self.cue.add(self.step, volume, out) };
+        for (to, from) in out.iter_mut().zip(&clip[self.step as usize * 2 * STEP..]) {
+            *to += from * volume;
+        }
+    }
+}
+
 /// The sounds that are playing, for whoever has the speakers open.
 #[derive(Default)]
 pub struct Cues {
     now: Mutex<Now>,
+    /// Whether to play Fluxer's own.
+    pub fluxer: AtomicBool,
     /// In percent.
     pub volume: AtomicI32,
 }
 
 #[derive(Default)]
 struct Now {
-    /// Each with the step it is at and when it was asked for.
-    list: Vec<(Cue, u32, Instant)>,
+    list: Vec<Play>,
     /// Whether someone plays them. Only one may, or each would get half.
     taken: bool,
 }
@@ -108,9 +168,11 @@ pub struct Turn {
 
 impl Cues {
     pub fn add(&self, c: Cue) {
+        // Without libopus there are still those made here.
+        let clip = self.fluxer.load(Relaxed).then(|| unpack(c.file())).flatten();
         let list = &mut self.now.lock().unwrap().list;
         if list.len() < MOST {
-            list.push((c, 0, Instant::now()));
+            list.push(Play { cue: c, step: 0, asked: Instant::now(), clip });
         }
     }
 
@@ -147,13 +209,13 @@ impl Turn {
     pub fn mix(&self, out: &mut [f32]) -> bool {
         let volume = self.cues.volume.load(Relaxed) as f32 / 100.0;
         let list = &mut self.cues.now.lock().unwrap().list;
-        list.retain(|(_, step, asked)| *step > 0 || asked.elapsed() < STALE);
-        for (c, step, _) in list.iter_mut() {
-            c.add(*step, volume, out);
-            *step += 1;
+        list.retain(|p| p.step > 0 || p.asked.elapsed() < STALE);
+        for p in list.iter_mut() {
+            p.add(volume, out);
+            p.step += 1;
         }
         let any = !list.is_empty();
-        list.retain(|(c, step, _)| *step < c.steps());
+        list.retain(|p| p.step < p.steps());
         any
     }
 
@@ -242,6 +304,32 @@ mod tests {
     }
 
     #[test]
+    fn the_sounds_of_fluxer_play_to_their_end() {
+        if crate::voice::Opus::load().is_err() {
+            return;
+        }
+        for c in ALL {
+            let cues = Arc::new(Cues::default());
+            cues.volume.store(100, Relaxed);
+            cues.fluxer.store(true, Relaxed);
+            cues.add(c);
+            let turn = cues.take().unwrap();
+            let (mut n, mut peak) = (0, 0.0f32);
+            loop {
+                let mut mix = [0.0; 2 * STEP];
+                if !turn.mix(&mut mix) {
+                    break;
+                }
+                n += 1;
+                peak = mix.iter().fold(peak, |m, s| m.max(s.abs()));
+            }
+            let most = if c == Cue::Ring { 410 } else { 130 };
+            assert!((40..=most).contains(&n) && (0.08..0.6).contains(&peak), "{c:?}: {n} steps, peak {peak}");
+        }
+        assert!(incoming().is_some_and(|c| c.len() > 4 * 2 * 48000));
+    }
+
+    #[test]
     fn nothing_clips_at_the_loudest_setting() {
         let cues = Arc::new(Cues::default());
         cues.volume.store(200, Relaxed);
@@ -273,7 +361,7 @@ mod tests {
         assert!(cues.take().is_none());
         cues.add(Cue::Came);
         assert!(!next.over() && cues.take().is_none());
-        cues.now.lock().unwrap().list[0].2 -= STALE;
+        cues.now.lock().unwrap().list[0].asked -= STALE;
         assert!(!next.mix(&mut [0.0; 2 * STEP]));
         drop(next);
         assert!(cues.take().is_some());

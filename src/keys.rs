@@ -35,6 +35,7 @@ pub enum Cmd {
     Mute,
     Deafen,
     Streamer,
+    Trouble,
     Quit,
     Bold,
     Italic,
@@ -44,7 +45,7 @@ pub enum Cmd {
     Spoiler,
 }
 
-const N: usize = 34;
+const N: usize = 35;
 
 /// On a Mac, "ctrl" stands for Command, and Option with an arrow moves by a word.
 const MAC: bool = cfg!(target_os = "macos");
@@ -78,6 +79,7 @@ const CMDS: [(Cmd, &str, &str, &str); N] = [
     (Cmd::Mute, "mute", "Mute your microphone in a call", "ctrl+shift+m"),
     (Cmd::Deafen, "deafen", "Deafen in a call", "ctrl+shift+d"),
     (Cmd::Streamer, "streamer", "Streamer mode", ""),
+    (Cmd::Trouble, "trouble", "Report a problem", ""),
     (Cmd::Quit, "quit", "Quit", "ctrl+q"),
     (Cmd::Bold, "bold", "Bold", "ctrl+b"),
     (Cmd::Italic, "italic", "Italic", "ctrl+i"),
@@ -121,7 +123,7 @@ const GROUPS: [(&str, &[Cmd]); 5] = [
         ],
     ),
     ("Text styles", &[Cmd::Bold, Cmd::Italic, Cmd::Underline, Cmd::Strike, Cmd::Code, Cmd::Spoiler]),
-    ("The app", &[Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset, Cmd::Streamer, Cmd::Quit]),
+    ("The app", &[Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomReset, Cmd::Streamer, Cmd::Trouble, Cmd::Quit]),
     ("Calls", &[Cmd::Mute, Cmd::Deafen]),
 ];
 
@@ -405,6 +407,8 @@ impl App {
             Cmd::ZoomOut => self.set_size(Sz::Zoom, -1),
             Cmd::ZoomReset => self.set_size(Sz::Zoom, 0),
             Cmd::Streamer => self.flip(me::Flip::Streamer),
+            // Not by way of `act`, which would close a menu before it is in the picture.
+            Cmd::Trouble => self.trouble(crate::trouble::Do::Report),
             Cmd::Quit => self.quit = true,
             Cmd::Bold => self.wrap_text("**"),
             Cmd::Italic => self.wrap_text("*"),

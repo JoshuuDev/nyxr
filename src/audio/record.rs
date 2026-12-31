@@ -140,6 +140,10 @@ impl App {
     pub fn record_click(&mut self, action: Record) {
         match action {
             Record::Start => {
+                // From the menu of a button beside it.
+                if matches!(self.popup, Some(crate::app::Popup::Picker { .. })) {
+                    self.close();
+                }
                 if self.recorder.is_some()
                     || !self.can_record()
                     || self.editing.is_some()

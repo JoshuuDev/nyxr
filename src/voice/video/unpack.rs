@@ -29,6 +29,7 @@ impl Decoder {
                 vp8.set_max_pixels(MOST as u64);
                 Unpack::Vp8(vp8)
             }
+            other => return Err(format!("{} can't be shown here.", other.name())),
         };
         Ok(Self { codec, unpack, next: Picture::default() })
     }
@@ -129,8 +130,16 @@ mod tests {
         let secret = Arc::new(Secret::new("the key"));
         for screen in [Arc::new(Screen::new("a", 1)), Screen::camera("b", 2)] {
             let (tx, rx) = mpsc::channel();
-            let mut reel = Reel::start(screen.clone(), Some(secret.clone()), move || tx.send(()).unwrap(), || {});
-            reel.push(Piece { codec, data: sealed.clone().into(), key, gap: false });
+            let mut reel =
+                Reel::start(screen.clone(), Some(secret.clone()), Arc::default(), move || tx.send(()).unwrap(), || {});
+            reel.push(Piece {
+                codec,
+                data: sealed.clone().into(),
+                at: std::time::Instant::now(),
+                time: 0,
+                key,
+                gap: false,
+            });
             rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(screen.state(), State::Playing);
             let p = screen.pic.lock().unwrap();

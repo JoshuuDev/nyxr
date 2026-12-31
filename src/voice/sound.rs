@@ -52,6 +52,8 @@ pub struct Shared {
     pub clock: AtomicU64,
     /// Counts up when `ports` changes.
     pub turn: AtomicU32,
+    /// The same as `Voice::peak` for our own voice, as the bits of a float.
+    pub own_peak: AtomicU32,
     /// Everyone's sound, by the name of the track.
     pub lines: Mutex<HashMap<String, Voice>>,
     pub cues: Arc<Cues>,
@@ -61,6 +63,8 @@ pub struct Voice {
     pub user: u64,
     pub line: Line,
     pub heard: Option<Instant>,
+    /// The loudest step since someone asked, see `Shared::levels`.
+    pub peak: f32,
 }
 
 /// 20 ms of our own voice.
@@ -251,6 +255,7 @@ pub fn listen(opus: Opus, sh: &Shared, turn: u32, mut send: impl FnMut(Frame)) -
             enc.bitrate(bits);
         }
         let loud = rms(&frame);
+        sh.own_peak.fetch_max(loud.to_bits(), Relaxed);
         let data = enc.encode(&frame);
         frame.clear();
         let talking = loud > TALKING;
@@ -328,6 +333,7 @@ pub fn play(sh: &Shared, turn: u32) -> Result<(), String> {
             if v.line.level > TALKING {
                 v.heard = Some(now);
             }
+            v.peak = v.peak.max(v.line.level);
         }
         drop(lines);
         if over || sh.deaf.load(Relaxed) {
@@ -373,6 +379,14 @@ impl Shared {
         v.sort_unstable();
         v.dedup();
         v
+    }
+
+    /// How loud everyone was since the last time this was asked, with 0 for ourselves.
+    pub fn levels(&self) -> Vec<(u64, f32)> {
+        let mut all = vec![(0, f32::from_bits(self.own_peak.swap(0, Relaxed)))];
+        let mut lines = self.lines.lock().unwrap();
+        all.extend(lines.values_mut().filter(|v| v.user & SCREEN == 0).map(|v| (v.user, std::mem::take(&mut v.peak))));
+        all
     }
 }
 
@@ -508,17 +522,26 @@ pub fn start(
 pub struct Chime(Arc<AtomicBool>);
 
 impl Chime {
-    pub fn ring(device: &str, volume: i32) -> Option<Chime> {
+    pub fn ring(device: &str, volume: i32, fluxer: bool) -> Option<Chime> {
         let over = Arc::new(AtomicBool::new(false));
         let (stop, device) = (over.clone(), device.to_string());
         crate::net::spawn("ring", move || {
             let Ok(mut out) = Sound::open(false, &device) else { return };
+            let clip = fluxer.then(super::cues::incoming).flatten();
+            let loud = volume as f32 / 100.0;
             // Two soft notes, then a rest.
             for i in 0u64.. {
                 if stop.load(Relaxed) {
                     return;
                 }
-                if !out.write(&note(i % 300, volume)) {
+                let part = match &clip {
+                    Some(c) => {
+                        let at = i as usize * 2 * STEP % c.len();
+                        std::array::from_fn(|n| soft(c[at + n] * loud))
+                    }
+                    None => note(i % 300, volume),
+                };
+                if !out.write(&part) {
                     return;
                 }
             }
@@ -605,7 +628,7 @@ mod tests {
         sh.turn.store(2, Relaxed);
         let mut line = Line::new(opus, 1.).unwrap();
         line.level = 0.25;
-        sh.lines.lock().unwrap().insert("test".into(), Voice { user: 7, line, heard: None });
+        sh.lines.lock().unwrap().insert("test".into(), Voice { user: 7, line, heard: None, peak: 0. });
         play(&sh, 1).unwrap();
         assert_eq!(sh.lines.lock().unwrap()["test"].line.level, 0.25);
     }

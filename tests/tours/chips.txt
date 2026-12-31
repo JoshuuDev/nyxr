@@ -1,0 +1,74 @@
+size 1100 740
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+type <@1002
+text typed
+type >
+text became
+shot chip-user.png
+key back
+text undone
+key ctrl+z
+key ctrl+a
+key back
+type <@1002> hi @mira
+key back
+type a 
+key back
+text again
+key ctrl+a
+key ctrl+c
+key end
+type  :nod: :fire:
+text emoji
+check typed
+shot chips-wired.png
+theme dusk
+shot chips-dusk.png
+theme page
+shot chips-page.png
+key back
+text emoji undone
+key back
+type : `<@1002>`
+press Profile(1002
+wait 900
+shot chip-profile.png
+key esc
+press-right Profile(1002
+shot chip-menu.png
+key esc
+key enter
+wait 900
+check sent
+shot chips-sent.png
+type @mira 
+key back
+key back
+type  
+text kept
+key ctrl+a
+key back
+type <@1060>
+wait 900
+text looked up
+key ctrl+a
+key back
+type <@1061>
+wait 900
+text nobody
+key ctrl+a
+key back
+type !welcome
+key enter
+wait 5000
+check welcome
+shot chips-welcome.png
+named 1060
+named 1051
+named 1061

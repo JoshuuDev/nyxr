@@ -84,8 +84,10 @@ pub enum Flip {
     Streamer,
     Push,
     CallSounds,
+    FluxerSounds,
     MessageSounds,
     AutoUpdate,
+    Trouble,
 }
 
 const STATUS: [(&str, &str); 4] =
@@ -108,7 +110,7 @@ pub struct Form {
     eds: [Editor<'static>; 4],
     /// Where the text of each field is on screen.
     at: [Rect; 4],
-    on: usize,
+    pub(crate) on: usize,
     reveal: bool,
     /// What was sent and isn't answered yet.
     sent: Option<[String; 4]>,
@@ -159,9 +161,9 @@ impl Form {
         (1..=4).map(|i| (self.on + i * by) % 4).find(|i| self.may[*i]).unwrap_or(self.on)
     }
 
-    pub fn insert(&mut self, s: &str) {
+    pub fn insert(&mut self, pages: &mut crate::undo::Pages, s: &str) {
         let s = if self.on == BIO { s.to_string() } else { s.replace('\n', " ") };
-        self.eds[self.on].insert_string(&s, None);
+        pages.put(&mut self.eds[self.on], &s);
         self.reveal = true;
     }
 }
@@ -470,7 +472,16 @@ impl App {
             }
             Flip::Push => self.set_push(),
             Flip::CallSounds => self.cfg.call_sounds = !self.cfg.call_sounds,
+            Flip::FluxerSounds => {
+                self.cfg.fluxer_sounds = !self.cfg.fluxer_sounds;
+                self.try_sounds();
+            }
             Flip::MessageSounds => self.cfg.message_sounds = !self.cfg.message_sounds,
+            Flip::Trouble => {
+                self.cfg.trouble = !self.cfg.trouble;
+                crate::trace::set(self.cfg.trouble);
+                self.all();
+            }
         }
         self.cfg.save();
     }
@@ -659,6 +670,8 @@ impl App {
                 v.push(switch("Sound with notifications", self.cfg.message_sounds, Act::Flip(Flip::MessageSounds)));
                 v.push(switch("Sounds in calls", self.cfg.call_sounds, Act::Flip(Flip::CallSounds)));
                 if self.cfg.message_sounds || self.cfg.call_sounds {
+                    let set = switch("Fluxer's sounds", self.cfg.fluxer_sounds, Act::Flip(Flip::FluxerSounds));
+                    v.push(hint(set, "Those of the official app, instead of nyxr's own."));
                     v.push(slide("Volume", SOUNDS));
                 }
                 if !self.d.guilds.is_empty() {
@@ -702,6 +715,27 @@ impl App {
                 v.push(heading("What you hear"));
                 v.push(slide("Call volume", crate::talk::OUTPUT));
                 v.push(switch("Make quiet voices louder", self.cfg.lift, Act::Flip(Flip::Lift)));
+                v.push(heading("Voice overview"));
+                let look = |name: &str, c| (name.to_string(), self.cfg.overview.has(c), Act::Overview(c));
+                use crate::watch::Choice;
+                for ((name, on, act), about) in [
+                    (look("Sound graph", Choice::Graph), "Draws how loud each person talks behind their picture."),
+                    (look("Recent talkers first", Choice::Talkers), "Otherwise people are sorted by name."),
+                    (
+                        look("Previews of streams", Choice::Shots),
+                        "A picture of what someone shares, before you watch it.",
+                    ),
+                    (
+                        look("Preview of your own screen", Choice::Mine),
+                        if self.d.prefs.no_previews {
+                            "Off, because your account has stream previews turned off in the official app."
+                        } else {
+                            "Others see a small picture before they watch. It isn't encrypted, not even in encrypted calls."
+                        },
+                    ),
+                ] {
+                    v.push(hint(switch(&name, on, act), about));
+                }
                 for (title, mic, now) in [("Microphone", true, &self.cfg.mic), ("Speakers", false, &self.cfg.out)] {
                     v.push(heading(title));
                     let device = |id: &str, name: &str| {
@@ -772,6 +806,25 @@ impl App {
                     }
                     v.push(line);
                 }
+                use crate::trouble::Do;
+                v.push(heading("Report a problem"));
+                v.push(Line {
+                    text: "Something isn't working?".into(),
+                    hint: "Saves what nyxr was doing and asks about it. Nothing is sent.".into(),
+                    acts: vec![("Report a problem", Act::Trouble(Do::Behind))],
+                    ..Default::default()
+                });
+                let text = "Show the \"Something's wrong\" button";
+                v.push(Line {
+                    hint: "While it is on, reports also have the last five minutes of requests, errors and who joined or left voice.".into(),
+                    ..switch(text, self.cfg.trouble, Act::Flip(Flip::Trouble))
+                });
+                v.push(Line {
+                    text: "Saved reports".into(),
+                    hint: "Only on this computer. The ten newest are kept.".into(),
+                    acts: vec![("Open folder", Act::Trouble(Do::Folder))],
+                    ..Default::default()
+                });
             }
             Page::Apps => return self.apps_listing(),
             Page::ProfileBadges => return self.badge_listing(),
@@ -1024,7 +1077,8 @@ impl App {
         let name = Some((user.display().to_string(), f.guild));
         let profile = Profile { user, user_profile, guild_member_profile: there, ..Default::default() };
         let data = Some(Ok(Box::new(profile)));
-        let sheet = Sheet { user: self.d.me.id, at: (0, 0), full: false, tab: 0, scroll: 0.0, data, quick: None };
+        let sheet =
+            Sheet { user: self.d.me.id, at: Rect::default(), full: false, tab: 0, scroll: 0.0, data, quick: None };
         self.preview_card(cv, r, &sheet, name);
     }
 

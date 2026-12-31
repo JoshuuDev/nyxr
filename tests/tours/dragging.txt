@@ -107,9 +107,9 @@ wait 200
 press Admin(*Roles
 wait 200
 shot drag-roles.png
-hold 420 123
-pull 420 115
-pull 420 80
+hold 420 272
+pull 420 262
+pull 420 225
 shot drag-role.png
 release
 wait 500
@@ -117,9 +117,9 @@ shot dragged-role.png
 check role
 press Admin(*Channels
 wait 200
-hold 450 238
-pull 450 248
-pull 450 320
+hold 450 284
+pull 450 294
+pull 450 366
 shot drag-page.png
 release
 wait 500

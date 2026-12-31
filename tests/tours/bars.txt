@@ -1,0 +1,39 @@
+size 1100 420
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+scrolls start
+check start
+shot bars-wired.png
+bar Servers 30
+bar Channels 30
+bar People 40
+bar Chat -60
+wait 600
+scrolls dragged
+check dragged
+shot bars-dragged.png
+theme dusk
+wait 300
+check dusk
+shot bars-dusk.png
+theme page
+wait 300
+check page
+shot bars-page.png
+bar Servers -400
+bar Channels -400
+bar People -600
+bar Chat 600
+wait 300
+scrolls end
+key ctrl+k
+type field-rep
+key enter
+wait 1200
+shot bars-posts.png
+check posts

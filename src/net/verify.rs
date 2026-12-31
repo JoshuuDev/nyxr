@@ -47,6 +47,17 @@ pub enum Purpose {
         id: Id,
         all: bool,
     },
+    Server(Id, Deed),
+}
+
+/// What only the owner of a server can do.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Deed {
+    Delete,
+    /// Someone else gets it.
+    Give(Id),
+    /// Whether moderators need two-factor authentication.
+    Guard(bool),
 }
 
 pub enum Reply {
@@ -87,10 +98,23 @@ struct Confirmation<'a> {
     email_code: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     email_code_ticket: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_owner_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mfa_level: Option<u8>,
+}
+
+impl Purpose {
+    fn deed(&self) -> Option<Deed> {
+        match self {
+            Self::Server(_, d) => Some(*d),
+            _ => None,
+        }
+    }
 }
 
 impl Proof {
-    fn body(&self, ids: &[String]) -> Option<Zeroizing<Vec<u8>>> {
+    fn body(&self, ids: &[String], deed: Option<Deed>) -> Option<Zeroizing<Vec<u8>>> {
         if matches!(self, Self::SendEmail) {
             return Some(Zeroizing::new(b"{}".to_vec()));
         }
@@ -101,7 +125,14 @@ impl Proof {
             mfa_code: None,
             email_code: None,
             email_code_ticket: None,
+            new_owner_id: None,
+            mfa_level: None,
         };
+        match deed {
+            Some(Deed::Give(u)) => data.new_owner_id = Some(u.to_string()),
+            Some(Deed::Guard(on)) => data.mfa_level = Some(u8::from(on)),
+            _ => {}
+        }
         // At most six JSON bytes per input byte. Don't leave earlier allocations behind.
         let mut bytes = ids.iter().map(|s| s.len() + 1).sum::<usize>();
         if let Self::Answer(method, input, ticket) = self {
@@ -135,6 +166,7 @@ impl Net {
                 Purpose::Devices(_) => OFFLINE,
                 Purpose::LeaveGroup { .. } => "No reply. Check your groups before trying again.",
                 Purpose::Erase { .. } => "No reply. See whether your messages are gone first.",
+                Purpose::Server(..) => "No reply. Look at the server before trying again.",
             };
             let result = h.confirm(session, &purpose, proof, headless).unwrap_or(Reply::Failed(offline));
             Some(Ev::Verified(at, result))
@@ -151,7 +183,7 @@ impl Http {
             Purpose::Devices(ids) if (1..=100).contains(&ids.len()) => ids,
             Purpose::Devices(_) => return Some(Reply::Failed("Refresh the device list and try again.")),
             Purpose::LeaveGroup { chan: 0, .. } => return Some(Reply::Failed("Group unavailable.")),
-            Purpose::LeaveGroup { .. } | Purpose::Erase { .. } => &[],
+            Purpose::LeaveGroup { .. } | Purpose::Erase { .. } | Purpose::Server(..) => &[],
         };
         let token = {
             let auth = self.auth.lock().ok()?;
@@ -173,6 +205,9 @@ impl Http {
                 let place = if *all { "users/@me/guilds" } else { "channels" };
                 self.agent.post(format!("{api}/v1/{place}/{id}/messages/bulk-delete-mine"))
             }
+            Purpose::Server(g, Deed::Delete) => self.agent.post(format!("{api}/v1/guilds/{g}/delete")),
+            Purpose::Server(g, Deed::Give(_)) => self.agent.post(format!("{api}/v1/guilds/{g}/transfer-ownership")),
+            Purpose::Server(g, Deed::Guard(_)) => self.agent.patch(format!("{api}/v1/guilds/{g}")),
         }
         .config()
         .max_redirects(0)
@@ -181,7 +216,7 @@ impl Http {
         .header(KNOW.0, KNOW.1)
         .header("Authorization", token.as_str())
         .header("Content-Type", "application/json");
-        let body = proof.body(ids)?;
+        let body = proof.body(ids, if email { None } else { purpose.deed() })?;
         let mut pass = match proof {
             Proof::Start(p) => p.filter(|p| p.valid(session, Instant::now())),
             other => {
@@ -198,7 +233,9 @@ impl Http {
         drop(body);
         let status = r.status().as_u16();
         // 202: Fluxer goes on with it by itself.
-        if matches!(status, 202 | 204) && !email {
+        // A server that was changed comes back as it is now.
+        let changed = status == 200 && matches!(purpose, Purpose::Server(..));
+        if (matches!(status, 202 | 204) || changed) && !email {
             if let Some(jwt) = r.headers().get(HEADER).and_then(|v| v.to_str().ok()).filter(|s| !s.is_empty()) {
                 // Echoing the same header doesn't extend its lifetime.
                 if pass.as_ref().is_none_or(|p| p.token.as_str() != jwt) {
@@ -246,6 +283,7 @@ impl Http {
                 Reply::Failed("Could not confirm leaving. Check your groups.")
             }
             _ if matches!(purpose, Purpose::Erase { .. }) => Reply::Failed("Could not delete your messages."),
+            _ if matches!(purpose, Purpose::Server(..)) => Reply::Failed("Fluxer refused that. Nothing was changed."),
             _ => Reply::Failed("Could not confirm sign-out. Refresh devices and try again."),
         })
     }

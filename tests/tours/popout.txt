@@ -10,7 +10,7 @@ press Voice(
 wait 900
 talking 1003
 press Watch(
-screen 960 540
+screen 960 540 60
 press WatchPop(true
 check away
 shot pop-chat-wired.png

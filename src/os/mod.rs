@@ -4,6 +4,7 @@
 /// Native notification sounds follow Focus and the system volume on macOS.
 pub const SYSTEM_SOUND: bool = cfg!(target_os = "macos");
 
+mod awake;
 mod badge;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod bus;
@@ -14,6 +15,7 @@ pub mod instance;
 mod registry;
 pub mod startup;
 pub mod tray;
+pub use awake::{Awake, Keeper};
 pub use badge::Badge;
 
 #[cfg(unix)]

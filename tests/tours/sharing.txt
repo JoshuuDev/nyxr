@@ -6,9 +6,11 @@ key ctrl+k
 type gen
 key enter
 wait 1200
+awake before
 press Voice(
 wait 900
 talking 1003
+awake talking
 press ShareScreen
 shot sound-choice.png
 press StartShare(true
@@ -32,8 +34,10 @@ key esc
 press StopScreenSound
 check silent
 press Mute
+awake sharing
 press StopSharing
 check stopped
+awake shared
 press-right Voice(
 shot menu.png
 press ShareScreen
@@ -41,7 +45,12 @@ theme dusk
 shot sound-dusk.png
 press StartShare(false
 check again
+press StopSharing
 press Watch(
+wait 200
+awake watching
+press ShareScreen
+press StartShare(false
 wait 200
 theme page
 shot both.png
@@ -49,3 +58,4 @@ check both
 press Leave
 wait 300
 check left
+awake left

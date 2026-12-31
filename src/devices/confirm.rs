@@ -1,8 +1,9 @@
 //! A short-lived, masked field. Paste reads text only. Nothing here goes
 //! to the editor, its undo history or the system clipboard.
 use super::*;
+use crate::admin::Page;
 use crate::canvas::{Canvas, Rect};
-use crate::net::verify::{Method, Methods, Proof, Purpose, Reply, Ticket};
+use crate::net::verify::{Deed, Method, Methods, Proof, Purpose, Reply, Ticket};
 use crate::view::Face;
 use std::time::Instant;
 use zeroize::{Zeroize, Zeroizing};
@@ -188,6 +189,39 @@ impl App {
         self.over(Popup::Verify(Box::new(f)));
     }
 
+    /// Asks about something only the owner of a server can do.
+    pub fn confirm_server(&mut self, id: Id, deed: Deed) {
+        let Some(g) = self.d.guild(id).filter(|g| g.owner == self.d.me.id) else {
+            return self.say("Only the owner can do that.");
+        };
+        let name = g.name.clone();
+        let (title, about) = match deed {
+            Deed::Delete => (
+                format!("Delete {name}?"),
+                vec!["Its channels, messages and roles go.".into(), "It can't be brought back.".into()],
+            ),
+            Deed::Give(u) => {
+                let who = self.name_in(self.window_ref(), id, u);
+                (
+                    format!("Give {name} to {who}?"),
+                    vec!["The new owner can take your roles away.".into(), "Only they can give it back.".into()],
+                )
+            }
+            Deed::Guard(true) => (
+                "Require two-factor authentication?".into(),
+                vec!["Moderators without it lose their powers".into(), "until they turn it on.".into()],
+            ),
+            Deed::Guard(false) => (
+                "Stop requiring two-factor authentication?".into(),
+                vec!["Moderators can act without it again.".into()],
+            ),
+        };
+        let mut f = Confirm::new(title, Purpose::Server(id, deed));
+        f.about = about;
+        self.over(Popup::Verify(Box::new(f)));
+        self.all();
+    }
+
     pub fn verify_key(&mut self, e: KeyIn) {
         let Some(Popup::Verify(f)) = &mut self.popup else { return };
         match e.k {
@@ -255,7 +289,7 @@ impl App {
         let proof = match action {
             Action::Continue if f.challenge.is_none() => Proof::Start(match f.purpose {
                 Purpose::Devices(_) => self.confirmed.take(),
-                Purpose::LeaveGroup { .. } | Purpose::Erase { .. } => None,
+                Purpose::LeaveGroup { .. } | Purpose::Erase { .. } | Purpose::Server(..) => None,
             }),
             Action::Choose(method) => {
                 if f.challenge.as_ref().is_some_and(|m| m.choices().any(|x| x == method)) {
@@ -297,6 +331,28 @@ impl App {
             Reply::Done(_) if matches!(f.purpose, Purpose::Erase { .. }) => {
                 self.act(Act::Close);
                 self.say("Fluxer is deleting your messages. That can take a while.");
+            }
+            Reply::Done(_) if matches!(f.purpose, Purpose::Server(..)) => {
+                let Purpose::Server(g, deed) = f.purpose else { return };
+                if deed == Deed::Delete {
+                    // The gateway takes the server away. Its settings close with this.
+                    (self.popup, self.under) = (None, None);
+                    self.say("The server was deleted.");
+                } else {
+                    self.act(Act::Close);
+                    if let Deed::Give(u) = deed {
+                        if let Some(g) = self.d.guilds.iter_mut().find(|x| x.id == g) {
+                            g.owner = u;
+                        }
+                    }
+                    self.say(if matches!(deed, Deed::Give(_)) {
+                        "The server has a new owner."
+                    } else {
+                        "Changes saved."
+                    });
+                    let page = if let Deed::Give(_) = deed { Page::Overview } else { Page::Moderation };
+                    self.admin(g, page);
+                }
             }
             Reply::Done(pass) => {
                 self.confirmed = pass;
@@ -357,7 +413,9 @@ impl App {
         let label = match f.purpose {
             Purpose::Devices(_) => "Sign out",
             Purpose::LeaveGroup { .. } => "Delete & leave",
-            Purpose::Erase { .. } => "Delete",
+            Purpose::Erase { .. } | Purpose::Server(_, Deed::Delete) => "Delete",
+            Purpose::Server(_, Deed::Give(_)) => "Transfer",
+            Purpose::Server(..) => "Save",
         };
         let mut submit = None;
         if f.waiting.is_some() {
@@ -389,7 +447,7 @@ impl App {
                 self.txt(cv, "Finish verification in Fluxer’s security settings.", x, row(4), width, Face::Ui, c.text);
                 submit = Some(("Open Fluxer", Act::Url(self.net.http.web.clone())));
             }
-        } else if let Purpose::Erase { .. } = f.purpose {
+        } else if let Purpose::Erase { .. } | Purpose::Server(..) = f.purpose {
             for (i, s) in f.about.iter().enumerate() {
                 self.txt(cv, s, x, row(3 + i as i32), width, Face::Ui, c.text);
             }
@@ -401,7 +459,7 @@ impl App {
                     "Permanently delete all my messages in this group.",
                     if silent { "Leave without a notice." } else { "Everyone will see that I left." },
                 ),
-                Purpose::Erase { .. } => ("", ""),
+                Purpose::Erase { .. } | Purpose::Server(..) => ("", ""),
             };
             self.txt(cv, first, x, row(3), width, Face::Ui, c.text);
             self.txt(cv, second, x, row(5), width, Face::Ui, c.muted);

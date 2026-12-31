@@ -37,6 +37,8 @@ pub enum Sign {
     Find,
     Look,
     Settings,
+    Trouble,
+    Download,
     Search,
     Threads,
     Pins,
@@ -78,6 +80,8 @@ pub enum Sign {
     Streams,
     ChooseStreams,
     CallGrid,
+    Overview,
+    Unwatch,
     ShareScreen,
     StopSharing,
     ScreenSound,
@@ -103,6 +107,13 @@ pub enum Sign {
     Delete,
     Reply,
     CopyCode,
+    CopyText,
+    /// Opens and closes the card of a text file.
+    Unfold,
+    Fold,
+    Language,
+    Whole,
+    Tick,
     More,
     Bold,
     Italic,
@@ -261,6 +272,16 @@ const OUTWARD: &[S] = &[
     Line(&[(9.5, 20.0), (4.0, 20.0), (4.0, 14.5)]),
     Line(&[(14.5, 20.0), (20.0, 20.0), (20.0, 14.5)]),
 ];
+const COPY: &[S] = &[
+    Line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]),
+    Line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]),
+];
+const ANGLES: &[S] = &[
+    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
+    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
+    Line(&[(14., 4.5), (10., 19.5)]),
+];
+const TICK: &[S] = &[Line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)])];
 const INWARD: &[S] = &[
     Line(&[(9.5, 4.0), (9.5, 9.5), (4.0, 9.5)]),
     Line(&[(14.5, 4.0), (14.5, 9.5), (20.0, 9.5)]),
@@ -276,6 +297,14 @@ const GRID: &[S] = &[
     Line(&[(14., 4.), (20., 4.), (20., 10.), (14., 10.), (14., 4.)]),
     Line(&[(4., 14.), (10., 14.), (10., 20.), (4., 20.), (4., 14.)]),
     Line(&[(14., 14.), (20., 14.), (20., 20.), (14., 20.), (14., 14.)]),
+];
+const SLIDERS: &[S] = &[
+    Line(&[(3.5, 7.), (12.5, 7.)]),
+    Arc(15., 7., 2.5, 0., 360.),
+    Line(&[(17.5, 7.), (20.5, 7.)]),
+    Line(&[(3.5, 17.), (6.5, 17.)]),
+    Arc(9., 17., 2.5, 0., 360.),
+    Line(&[(11.5, 17.), (20.5, 17.)]),
 ];
 const MONITOR: &[(f32, f32)] = &[(3., 4.), (21., 4.), (21., 17.), (3., 17.), (3., 4.)];
 const FOOT: &[(f32, f32)] = &[(8., 20.), (16., 20.)];
@@ -434,6 +463,12 @@ const BIN: &[S] = &[
     Line(&[(10.0, 10.5), (10.3, 16.5)]),
     Line(&[(14.0, 10.5), (13.7, 16.5)]),
 ];
+/// A triangle with an exclamation mark.
+const WARNING: &[S] = &[
+    Line(&[(12.0, 4.0), (21.0, 19.5), (3.0, 19.5), (12.0, 4.0)]),
+    Line(&[(12.0, 10.0), (12.0, 14.2)]),
+    Bold((12.0, 16.9), (12.0, 16.9), 2.0),
+];
 const DOTS: &[S] = &[
     Bold((5.0, 12.0), (5.0, 12.0), 3.4),
     Bold((12.0, 12.0), (12.0, 12.0), 3.4),
@@ -580,6 +615,7 @@ impl Sign {
             Sign::Find => ("find", "Find a channel or person", Some(Cmd::Find), FIND),
             Sign::Look => ("look", "Themes and layout", Some(Cmd::Themes), PALETTE),
             Sign::Settings => ("settings", "Settings", Some(Cmd::Settings), GEAR),
+            Sign::Trouble => ("report", "Something's wrong", Some(Cmd::Trouble), WARNING),
             Sign::Search => ("search", "Search messages", Some(Cmd::Search), LENS),
             Sign::Threads => ("threads", "Threads", None, TREE),
             Sign::Pins => ("pins", "Pinned messages", None, PIN),
@@ -606,7 +642,9 @@ impl Sign {
             Sign::Camera => ("cam", "Turn on camera", None, CAMERA),
             Sign::VideoOn => ("cam", "Camera on", None, CAMERA),
             Sign::CameraOff => ("off", "Turn off camera", None, OFF),
-            Sign::CallGrid => ("people", "Show everyone in the call", None, PEOPLE),
+            Sign::CallGrid => ("people", "Voice overview", None, PEOPLE),
+            Sign::Overview => ("view", "Change the overview", None, SLIDERS),
+            Sign::Unwatch => ("x", "Stop watching this stream", None, CROSS),
             Sign::Cameras => ("grid", "Watch cameras", None, GRID),
             Sign::Streams => ("grid", "Show all streams", None, GRID),
             Sign::ChooseStreams => ("streams", "Choose streams", None, SCREENS),
@@ -651,20 +689,19 @@ impl Sign {
             Sign::Plus => ("+", "Attach a file or make a poll", None, PLUS),
             Sign::Emoji => (":)", "Emoji", Some(Cmd::Emoji), SMILE),
             Sign::Saved => ("★", "Saved media", Some(Cmd::Saved), STAR),
+            Sign::Download => ("get", "Download", None, Glyph::Download.strokes()),
             Sign::Save => ("☆", "Add to favourites", None, STAR),
             Sign::Unsave => ("★", "Remove from favourites", None, FULL_STAR),
             Sign::React => (":)", "React", None, SMILE),
             Sign::Delete => ("delete", "Delete without asking", None, BIN),
             Sign::Reply => ("reply", "Reply", None, REPLY),
-            Sign::CopyCode => (
-                "copy",
-                "Copy code",
-                None,
-                &[
-                    Line(&[(8., 8.), (20., 8.), (20., 21.), (8., 21.), (8., 8.)]),
-                    Line(&[(5., 16.), (3., 16.), (3., 3.), (15., 3.), (15., 5.)]),
-                ],
-            ),
+            Sign::CopyCode => ("copy", "Copy code", None, COPY),
+            Sign::CopyText => ("copy", "Copy text", None, COPY),
+            Sign::Unfold => ("+", "Expand", None, &[Line(&[(5., 9.), (12., 16.), (19., 9.)])]),
+            Sign::Fold => ("-", "Collapse", None, &[Line(&[(5., 15.), (12., 8.), (19., 15.)])]),
+            Sign::Language => ("lang", "Change language", None, ANGLES),
+            Sign::Whole => ("whole", "View whole file", None, OUTWARD),
+            Sign::Tick => ("ok", "Chosen", None, TICK),
             Sign::More => ("more", "More", None, DOTS),
             Sign::Bold => ("B", "Bold", Some(Cmd::Bold), HEAVY_B),
             Sign::Italic => (
@@ -689,21 +726,12 @@ impl Sign {
                 ],
             ),
             Sign::Strike => ("S", "Strikethrough", Some(Cmd::Strike), STRUCK_S),
-            Sign::Code => (
-                "<>",
-                "Code",
-                Some(Cmd::Code),
-                &[
-                    Line(&[(7.5, 7.), (2.5, 12.), (7.5, 17.)]),
-                    Line(&[(16.5, 7.), (21.5, 12.), (16.5, 17.)]),
-                    Line(&[(14., 4.5), (10., 19.5)]),
-                ],
-            ),
+            Sign::Code => ("<>", "Code", Some(Cmd::Code), ANGLES),
             Sign::Spoiler => ("||", "Spoiler", Some(Cmd::Spoiler), NO_EYE),
             Sign::InboxUnread => ("unread", "Unread", None, BELL),
             Sign::InboxSaved => ("saved", "Bookmarks", None, Glyph::Bookmark.strokes()),
             Sign::InboxMentions => ("mentions", "Mentions", None, AT),
-            Sign::InboxRead => ("read", "Mark as read", None, &[Line(&[(4.5, 12.5), (9.5, 17.5), (19.5, 6.5)])]),
+            Sign::InboxRead => ("read", "Mark as read", None, TICK),
             Sign::InboxCollapse => ("hide", "Hide its messages", None, &[Line(&[(5.5, 9.), (12., 15.5), (18.5, 9.)])]),
             Sign::InboxExpand => ("show", "Show its messages", None, Glyph::Right.strokes()),
             Sign::Menu(g) => ("", "", None, g.strokes()),
@@ -766,6 +794,12 @@ pub enum Caption {
     Time(i64),
     /// A changed message, and when that was last.
     Edited(i64),
+    /// A text file that is open or not, and how many lines it has.
+    Fold(bool, usize),
+    /// Where the link under the pointer leads.
+    Link,
+    /// Someone, and the voice channel they are in.
+    Seat(crate::model::Id, crate::model::Id),
 }
 
 /// What the pointer rests on, until its name shows and after.
@@ -943,7 +977,18 @@ impl App {
         match s {
             Caption::Icon(s) => (s.row().1.into(), String::new()),
             Caption::Edited(at) => (format!("Last edited {}", exact(at)), crate::judge::away(at)),
+            Caption::Fold(open, n) => {
+                (format!("{} ({n} lines)", if open { "Collapse" } else { "Expand" }), String::new())
+            }
             Caption::Time(at) => (exact(at), crate::judge::away(at)),
+            Caption::Seat(user, chan) => {
+                let guild = self.d.channels.get(&chan).map_or(0, |c| c.guild_id);
+                (self.d.user_name(user, guild), format!("in {}", self.d.chan_name(chan)))
+            }
+            Caption::Link => {
+                let to = self.hit(self.mouse.0, self.mouse.1).and_then(|h| crate::links::address(&h.act));
+                (to.map_or(String::new(), |u| self.veil(&u).into_owned()), String::new())
+            }
         }
     }
 
@@ -958,6 +1003,13 @@ impl App {
         }
     }
 
+    /// In a window only the addresses of links show. Its buttons say what they do.
+    pub fn link_view(&mut self, cv: &mut Canvas) {
+        if self.hint.as_ref().is_some_and(|h| h.sign == Caption::Link) {
+            self.hint_view(cv);
+        }
+    }
+
     pub fn hint_view(&mut self, cv: &mut Canvas) {
         let Some(h) = self.hint.as_ref().filter(|h| h.at.is_none()) else { return };
         // The button may have moved or changed under a resting pointer.
@@ -968,11 +1020,16 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let (name, more) = &self.caption(sign);
+        if name.is_empty() {
+            return;
+        }
         let cmd = if let Caption::Icon(s) = sign { s.row().2 } else { None };
         let key = cmd.and_then(|c| self.cfg.keys.of(c)).map_or(String::new(), |k| k.to_string());
         let (p, gap) = (self.px(9.0), self.px(5.0));
         let kw = if key.is_empty() { 0 } else { self.tw(&key, Face::Small) + p };
-        let nw = self.tw(name, Face::Small);
+        // The beginning of a long address says where it leads.
+        let most = self.px(560.0).min(self.size.0 - 2 * (gap + p) - kw).max(1);
+        let nw = self.tw(name, Face::Small).min(most);
         let (mw, line) = (self.tw(more, Face::Small), self.px(18.0));
         let (w, h) = ((nw + kw).max(mw) + 2 * p, self.px(26.0) + if mw > 0 { line } else { 0 });
         let x = (r.x + (r.w - w) / 2).clamp(gap, (self.size.0 - w - gap).max(gap));
@@ -994,7 +1051,8 @@ impl App {
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 94] = [
+    const ALL: [Sign; 104] = [
+        Sign::Download,
         Sign::InboxUnread,
         Sign::InboxSaved,
         Sign::InboxMentions,
@@ -1022,6 +1080,7 @@ mod tests {
         Sign::Find,
         Sign::Look,
         Sign::Settings,
+        Sign::Trouble,
         Sign::Search,
         Sign::Threads,
         Sign::Pins,
@@ -1063,6 +1122,8 @@ mod tests {
         Sign::Streams,
         Sign::ChooseStreams,
         Sign::CallGrid,
+        Sign::Overview,
+        Sign::Unwatch,
         Sign::ShareScreen,
         Sign::StopSharing,
         Sign::ScreenSound,
@@ -1088,6 +1149,12 @@ mod tests {
         Sign::Delete,
         Sign::Reply,
         Sign::CopyCode,
+        Sign::CopyText,
+        Sign::Unfold,
+        Sign::Fold,
+        Sign::Language,
+        Sign::Whole,
+        Sign::Tick,
         Sign::More,
     ];
 

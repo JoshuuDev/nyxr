@@ -1,8 +1,7 @@
-//! An audio-only participant has a place in the grid, but no video subscription.
+//! The box of a person in the overview. Without a camera it has no video subscription.
 
 use super::{Act, App, Canvas, Face, Rect, Screen, Sign};
 use crate::model::{User, VoiceState};
-use std::sync::Arc;
 
 impl App {
     pub fn call_grid(&mut self) {
@@ -11,22 +10,10 @@ impl App {
         }
     }
 
-    pub(super) fn include_people(&self, tiles: &mut Vec<Arc<Screen>>, old: &[Arc<Screen>]) {
-        let Some(c) = &self.voice.call else { return };
-        let mut seen: std::collections::HashSet<_> = tiles.iter().filter(|s| s.camera).map(|s| s.user).collect();
-        let mut portrait = |user, conn: &str| {
-            if seen.insert(user) {
-                let found = old.iter().find(|t| t.portrait && t.conn == conn && t.user == user);
-                tiles.push(found.cloned().unwrap_or_else(|| Screen::portrait(conn, user)));
-            }
-        };
-        portrait(self.d.me.id, &c.conn);
-        for v in self.d.in_voice(c.chan) {
-            portrait(v.user_id, &v.connection_id);
-        }
-    }
-
     pub fn speakers_changed(&mut self) {
+        if self.cfg.overview.talkers {
+            self.arrange();
+        }
         if let Some(w) = self.watch.as_mut().filter(|w| w.everyone) {
             if let Some(p) = &mut w.pop {
                 p.dirty = true;
@@ -38,6 +25,17 @@ impl App {
 
     /// The caller's picture or live camera, with the same marks as in the sidebar.
     pub(super) fn person_tile(&mut self, cv: &mut Canvas, r: Rect, s: &Screen, separate: bool) {
+        if s.offer {
+            return self.offer_tile(cv, r, s, separate);
+        }
+        if s.user == 0 {
+            let words = match self.cfg.overview.show {
+                super::overview::Show::Video => "No cameras and no streams",
+                _ => "Nobody shares a screen",
+            };
+            let col = self.theme.colors.muted;
+            return self.centre(cv, words, r, Face::Ui, col);
+        }
         let Some(call) = &self.voice.call else { return };
         let guild = call.guild;
         let me = s.user == self.d.me.id;
@@ -57,18 +55,20 @@ impl App {
         let t = self.theme.clone();
         let c = &t.colors;
         let old = cv.push_clip(r);
-        let gap = self.px(8.);
-        let h = self.px(24.);
         let rad = self.px(t.shape.radius as f32);
+        let hot = self.hot(&r);
         if s.portrait {
-            cv.rrect(r, rad, if self.hot(&r) { c.hover } else { c.bg });
-            let room = r.h - h - 2 * gap;
-            let size = (room * 2 / 3).min(r.w / 2).min(self.px(150.));
+            cv.rrect(r, rad, self.tone(s.user, hot));
+            let size = (r.h * 2 / 5).min(r.w / 3).min(self.px(150.));
             if size > 0 {
-                let a = Rect::new(r.x + (r.w - size) / 2, r.y + gap + (room - size) / 2, size, size);
+                let a = Rect::new(r.x + (r.w - size) / 2, r.y + (r.h - size) / 2, size, size);
+                self.graph_view(cv, r, a, s.user);
+                // Without the gap, a picture of the same colour would melt into the box.
+                let (ring, gap) = (a.inset(-self.px(3.)), c.bg | 0xff00_0000);
+                cv.rrect(ring, ring.w * self.round() / 100, if talks { c.accent } else { gap });
                 if talks {
-                    let ring = a.inset(-self.px(3.));
-                    cv.rrect(ring, ring.w * self.round() / 100, c.accent);
+                    // Some pictures can be seen through.
+                    cv.rrect(a, a.w * self.round() / 100, gap);
                 }
                 let user = if me {
                     self.d.me.clone()
@@ -76,24 +76,22 @@ impl App {
                     self.d.users.get(&s.user).cloned().unwrap_or(User { id: s.user, ..Default::default() })
                 };
                 if separate {
-                    // Avatar downloads and animations belong to the chat's damage map.
-                    self.icon(cv, a, None, user.display(), user.id, a.w * self.round() / 100);
+                    self.far_face(cv, a, &user, guild);
                 } else {
                     self.avatar(cv, a, &user, guild);
                 }
             }
-        } else if talks {
-            cv.outline(r, rad, self.px(3.), c.accent);
         }
+        if talks {
+            cv.outline(r, rad, self.px(2.), c.accent);
+        }
+        let (gap, h, off) = (self.px(8.), self.px(24.), self.px(6.));
         let name = self.d.user_name(s.user, guild);
         let sw: i32 = marks.iter().map(|sign| self.sign_w(*sign)).sum();
-        let width = (self.tw(&name, Face::Small) + 2 * gap + sw).min(r.w - 2 * gap);
-        let x = if s.portrait { r.x + (r.w - width) / 2 } else { r.x + gap };
-        let label = Rect::new(x, r.bottom() - h - gap, width, h);
-        if !s.portrait {
-            cv.rrect(label, rad, c.sidebar);
-        }
-        self.txt(cv, &name, x + gap, label.y + h / 2, width - sw - gap * 2, Face::Small, c.bright);
+        let width = (self.tw(&name, Face::Small) + 2 * gap + sw).min(r.w - 2 * off);
+        let label = Rect::new(r.x + off, r.bottom() - h - off, width, h);
+        cv.rrect(label, rad, if hot { c.raised } else { c.sidebar });
+        self.txt(cv, &name, label.x + gap, label.y + h / 2, width - sw - gap * 2, Face::Small, c.bright);
         let mut x = label.right() - sw;
         for sign in marks {
             let w = self.sign_w(sign);

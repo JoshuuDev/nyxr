@@ -82,7 +82,13 @@ impl App {
             }
             Line { text: e.name.clone(), emoji: Some(e.clone()), acts, ..Default::default() }
         });
-        (note, top, rows.collect())
+        let mut all = Vec::new();
+        if self.d.can(g, GUILD) {
+            let hint = "Members can take them along to servers of their own.";
+            all.push(self.feature_line(a, "CLONE_EMOJI_ENABLED", "Let others copy the emoji", hint));
+        }
+        all.extend(rows);
+        (note, top, all)
     }
 
     pub(crate) fn pick_expression(&mut self, sticker: bool, many: bool) {

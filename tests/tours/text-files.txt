@@ -1,4 +1,4 @@
-size 1100 820
+size 1100 900
 wait 300
 press Login
 wait 3000
@@ -8,14 +8,20 @@ key enter
 wait 900
 type !text-files
 key enter
-wait 1000
+wait 1200
 hover ExpandText(
+wait 700
+hint fold
 check preview
 shot preview.png
 press ExpandText(
 wait 300
 check expanded
 shot expanded.png
+wheel -200
+wait 100
+check scrolled
+hover-text let y = x
 theme page
 wait 300
 shot light.png
@@ -24,7 +30,7 @@ theme dusk
 wait 300
 check collapsed
 shot dusk.png
-# The file and the code above it both have a Show more button.
+# The file and the code above it both open, each in its place.
 size 1100 1000
 type !both
 key enter
@@ -41,8 +47,76 @@ check both-open
 shot both-open.png
 wheel -90000
 wait 500
+bar File(*45678901234567, false 900
 hover-text Last file line
 press ExpandText(*45678901234567)
 wait 300
 hover-text End of code
 check just-code
+# A long one with wide lines.
+wheel -90000
+type !review
+key enter
+wait 1000
+theme wired
+hover ExpandText(*45678901234999)
+wait 700
+hint closed
+shot review-closed.png
+bar File(*true 200
+check aside
+shot review-aside.png
+bar File(*true -900
+press ExpandText(*45678901234999)
+wait 300
+hover-text Review of the relay
+wheel -600
+wait 100
+hover-text Note 40
+check inside
+shot review-open.png
+bar File(*false 900
+move 600 300
+wheel -90000
+wait 500
+hover-text Last line of the review
+press TextFile(Languages*review.md
+popup languages
+check languages
+shot review-languages.png
+type rs
+shot review-language-found.png
+key enter
+wait 200
+popup chosen
+press TextFile(Languages*review.md
+type markd
+key enter
+press TextFile(Whole*review.md
+wait 300
+popup whole
+check whole
+shot review-whole.png
+wheel -400
+bar Sideways 200
+check whole-aside
+theme dusk
+shot review-whole-dusk.png
+press TextFile(Languages*review.md
+popup languages-on-top
+key esc
+popup whole-again
+press TextFile(Copy*review.md
+theme page
+shot review-whole-page.png
+key esc
+popup closed
+press TextFile(Menu*review.md
+shot review-menu.png
+key esc
+theme dusk
+shot review-dusk.png
+theme familiar-dark
+wait 400
+check familiar
+shot review-familiar.png

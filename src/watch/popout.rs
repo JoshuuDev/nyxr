@@ -15,6 +15,8 @@ pub(super) struct Pop {
     hits: Vec<Hit>,
     volume: bool,
     choosing: bool,
+    /// The list has what the overview shows instead of who shares.
+    looks: bool,
     slide: Option<(Id, Rect)>,
     down: Option<(i32, i32)>,
     last: Option<(Instant, i32, i32)>,
@@ -35,6 +37,11 @@ impl Pop {
     #[cfg(test)]
     pub(super) fn mutes(&self) -> Vec<Id> {
         self.hits.iter().filter_map(|h| if let Act::LocalMute(u) = h.act { Some(u) } else { None }).collect()
+    }
+
+    /// A click just enlarged a picture here. Another one fills the window.
+    pub(super) fn pressed_once(&mut self) {
+        self.last = Some((Instant::now(), self.mouse.0, self.mouse.1));
     }
 
     fn reveal(&mut self) {
@@ -85,7 +92,7 @@ impl App {
             return if w.streams {
                 format!("{} streams", w.tiles.len())
             } else if w.everyone {
-                "Call".into()
+                "Voice overview".into()
             } else {
                 "Cameras".into()
             };
@@ -190,6 +197,9 @@ impl App {
     }
 
     pub fn pop_down(&mut self) {
+        if let Some(w) = &mut self.watch {
+            w.back = None;
+        }
         let Some(p) = self.pop_mut() else { return };
         p.reveal();
         let hit = p.hit().map(|h| (h.r, h.act.clone()));
@@ -205,7 +215,7 @@ impl App {
             p.dirty = true;
             return;
         }
-        let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll)));
+        let picks = matches!(hit, Some((_, Act::PickStream(_) | Act::WatchAll | Act::Overview(_))));
         if p.choosing && !picks {
             p.choosing = false;
             p.dirty = true;
@@ -235,10 +245,14 @@ impl App {
             Act::Tile(i) => self.select_tile(i),
             Act::WatchGrid => self.watch_grid(),
             Act::WatchAll => self.watch_all(),
-            Act::ChooseStreams => {
+            Act::ChooseStreams | Act::OverviewMenu => {
+                p.looks = matches!(act, Act::OverviewMenu);
                 p.choosing = true;
                 p.dirty = true;
             }
+            Act::Overview(c) => self.overview_set(c),
+            Act::WatchToo(conn) => self.watch_too(&conn),
+            Act::Unwatch(conn) => self.unwatch(&conn),
             Act::PickStream(conn) => {
                 self.pick_stream(&conn);
                 if let Some(p) = self.pop_mut() {
@@ -260,11 +274,12 @@ impl App {
         let near = |(a, b): (i32, i32)| (x - a).abs().max((y - b).abs()) <= (5. * p.scale) as i32;
         let last = p.last.take();
         if !cancel && near(at) {
-            if last.is_some_and(|(t, a, b)| near((a, b)) && t.elapsed() < Duration::from_millis(400)) {
+            if last.is_some_and(|(t, a, b)| near((a, b)) && t.elapsed() < TWICE) {
                 p.full = !p.full;
                 p.dirty = true;
             } else {
                 p.last = Some((Instant::now(), x, y));
+                self.back_soon();
             }
         }
     }
@@ -297,15 +312,20 @@ impl App {
     /// Who to watch, below the bar.
     fn pop_list(&mut self, cv: &mut Canvas, w: &Watch, room: Rect) {
         let c = self.theme.colors.clone();
-        let items = self.stream_list(Some(w));
+        let looks = w.pop.as_ref().is_some_and(|p| p.looks);
+        let items = if looks { self.overview_items() } else { self.stream_list(Some(w)) };
         let lines = items.iter().filter(|(_, a)| !matches!(a, Act::Block)).count() as i32;
         let (width, h) = (self.px(224.).min(room.w), self.px(32.).min(room.h / lines.max(1)));
         let list = Rect::new(room.right() - width, room.y, width, lines * h);
         cv.fill(list, c.raised);
         let mut row = Rect { h, ..list };
         for (s, act) in &items {
+            if let Some(on) = self.ticked(act, Some(w)) {
+                self.tick_row(cv, row, list, s, act.clone(), on);
+                row.y += h;
+                continue;
+            }
             match act {
-                Act::PickStream(conn) => self.stream_row(cv, row, list, s, conn, w.place(conn).is_some()),
                 Act::WatchAll => {
                     cv.fill(Rect { h: self.px(1.), ..row }, c.border);
                     let col = if self.hot(&row) { c.bright } else { c.text };
@@ -342,6 +362,7 @@ impl App {
         let room = cv.clip;
         w.all = room;
         w.painted = true;
+        self.watch_fit_tiles(&mut w, (room.w, room.h));
         w.read();
         self.watch_picture(cv, &mut w, room);
         if controls {
@@ -461,6 +482,29 @@ mod tests {
         assert!(!a.focused && a.dirty.empty());
         assert_eq!((a.mouse, a.scale, a.size), ((250, 140), 1., (1000, 700)));
         assert!(matches!(a.hit(250, 140).unwrap().act, Act::Leave));
+    }
+
+    #[test]
+    fn the_quality_follows_the_stream_and_only_its_bar_is_drawn_for_it() {
+        let mut a = watching();
+        let s = a.watch.as_ref().unwrap().screen.clone();
+        assert_eq!(s.quality().as_deref(), Some("180p"));
+        let w = a.watch.as_mut().unwrap();
+        (w.of, w.all, w.area) = ((320, 180), Rect::new(10, 20, 320, 210), Rect::new(10, 50, 0, 0));
+        assert!(s.set_rate(60) && !s.set_rate(60));
+        assert_eq!(s.quality().as_deref(), Some("180p 60 FPS"));
+        a.dirty = Rect::default();
+        a.watch_news();
+        assert_eq!(a.dirty, Rect::new(10, 20, 320, 30));
+        a.dirty = Rect::default();
+        a.watch_news();
+        assert!(a.dirty.empty(), "the same number again is nothing new");
+        s.show(Picture::sample(3840, 2160));
+        assert_eq!(s.quality().as_deref(), Some("4K 60 FPS"));
+        s.hide();
+        assert_eq!(s.quality(), None);
+        s.show(Picture::sample(320, 180));
+        assert_eq!(s.quality().as_deref(), Some("180p"), "the old number says nothing about what comes next");
     }
 
     #[test]

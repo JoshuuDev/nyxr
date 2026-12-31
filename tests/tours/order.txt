@@ -37,24 +37,34 @@ wait 100
 press Admin(*Access
 wait 200
 shot access.png
-press Admin(*Access
+press Admin(*AddRule(
+wait 600
+shot access-add.png
+press Admin(*Access(*, 8000))
 wait 200
-press Do(*"deny": String("2048")
-wait 400
+type send messages
+press Desk(Rule(*, 8000, 11, Some(false)
 shot denied.png
-press Do(*"allow": String("2048")
-wait 400
+press Desk(Save
+wait 500
+press Desk(Rule(*, 8000, 11, Some(true)
+press Desk(Save
+wait 500
 check allowed
 theme page
 shot role-access.png
-press Sure("Reset
-key esc
-press Sure("Reset
-press Do(*DELETE
-wait 400
+press Desk(Unrule(
+press Desk(Reset
+press Desk(Unrule(
+press Desk(Save
+wait 500
 check reset
+press Admin(*Channel(
+press Admin(*Channels)
 press Admin(*Roles)
 press Admin(*Role(8000
+move 700 500
+wheel -3000
 press Admin(*AsRole(8000
 wait 200
 shot as-role-page.png
@@ -75,18 +85,24 @@ check older
 key esc
 right 110 124
 press Admin(*Access(
+press Admin(*AddRule(
 press Admin(*Access(*, 8000))
-press Do(*"deny": String("2048")
+wait 200
+type send messages
+press Desk(Rule(*, 8000, 11, Some(false)
+press Desk(Save
 wait 500
 key esc
 right 110 151
 press Admin(*Access(
+press Admin(*AddRule(
 press Admin(*Access(*, 8000))
+wait 200
 press Admin(*CopyAccess(
 shot copy-from.png
 press Sure("Replace Operators
 shot copy-check.png
 press Do(*Permissions copied.
 wait 600
-hover Sure("Reset Operators
+hover Desk(Unrule(*, 8000
 shot copied-role.png

@@ -52,8 +52,8 @@ pub enum Do {
     Again,
     /// Looks further back in the log for what was done to someone.
     Past,
-    /// Asks for more of what they wrote.
-    Said,
+    /// Asks for a page of what they wrote.
+    Said(u32),
     /// Asks whose actions to show.
     Filter,
     /// Shows only what one person does, or leaves that out until this is done again.
@@ -214,7 +214,11 @@ struct Person {
     lost: bool,
     said: Vec<Message>,
     total: u32,
+    /// The page on show, 0 before the first, and the one that was asked for last.
     page: u32,
+    next: u32,
+    /// How far down the card its messages begin.
+    said_at: f32,
     asking: bool,
     error: Option<String>,
     scroll: f32,
@@ -240,7 +244,7 @@ impl Do {
             Do::Feed => 2,
             Do::Older => 3,
             Do::Past => 4,
-            Do::Said => 5,
+            Do::Said(n) => 5 | (*n as Id) << 4,
             Do::Again => 6,
             Do::Filter => 7,
             Do::All => 8,
@@ -620,7 +624,7 @@ impl App {
             }
             Do::Again => self.mod_fetch(false),
             Do::Past => self.mod_past(),
-            Do::Said => self.mod_said(),
+            Do::Said(n) => self.mod_said(n),
         }
         self.all();
     }
@@ -848,7 +852,7 @@ impl App {
             let record = if log { Record::new().read(h, guild, user) } else { None };
             Some(Ev::Mods(Box::new(Got::Person { guild, user, member, record })))
         });
-        self.mod_said();
+        self.mod_said(1);
     }
 
     fn mod_past(&mut self) {
@@ -863,13 +867,14 @@ impl App {
         });
     }
 
-    fn mod_said(&mut self) {
+    /// Asks for a page of what they wrote.
+    fn mod_said(&mut self, page: u32) {
         let chan = self.chan;
         let Some(v) = &mut self.modview else { return };
         let guild = v.guild;
         let Some(p) = v.person.as_mut() else { return };
-        let (user, page) = (p.user, p.page + 1);
-        (p.asking, p.error) = (true, None);
+        let user = p.user;
+        (p.asking, p.error, p.next) = (true, None, page);
         let b = json!({
             "hits_per_page": 25, "page": page, "scope": "current", "context_channel_id": chan.to_string(),
             "context_guild_id": guild.to_string(), "author_id": [user.to_string()],
@@ -974,13 +979,18 @@ impl App {
                 p.record = record.or(p.record.take());
             }
             Got::Said { guild, user, page, res } => {
-                let Some(p) = v.person.as_mut().filter(|p| v.guild == guild && p.user == user) else { return };
+                let Some(p) = v.person.as_mut().filter(|p| v.guild == guild && p.user == user && p.next == page) else {
+                    return;
+                };
                 p.asking = false;
                 match res {
                     Ok(f) if f.indexing => p.error = Some("Fluxer is still indexing older messages.".into()),
                     Ok(f) => {
-                        if page == 1 {
-                            p.said.clear();
+                        p.said.clear();
+                        // Another page is read from its top.
+                        if p.page != 0 && p.scroll > p.said_at {
+                            p.scroll = p.said_at;
+                            self.motion.stop_wheel();
                         }
                         (p.page, p.total) = (page, f.total);
                         let new = f.messages.into_iter().filter(|m| m.author.id == user && m.webhook_id == 0);
@@ -1058,7 +1068,9 @@ impl App {
         }
         let Some(p) = v.person.as_mut().filter(|p| p.user == m.author.id) else { return };
         if p.page > 0 && !p.said.iter().any(|o| o.id == m.id) {
-            p.said.insert(0, m.clone());
+            if p.page == 1 {
+                p.said.insert(0, m.clone());
+            }
             p.total += 1;
             self.dirty = self.dirty.union(&self.area_right);
         }
@@ -1288,7 +1300,9 @@ impl App {
             // Where it ends is only known once it is drawn. After scrolling past that, once more.
             let hits = self.hits.len();
             for _ in 0..2 {
-                let most = (self.person_card(cv, view, &v, &p) - view.h).max(0) as f32;
+                let (high, said_at) = self.person_card(cv, view, &v, &p);
+                p.said_at = said_at as f32;
+                let most = (high - view.h).max(0) as f32;
                 if p.scroll <= most {
                     break;
                 }
@@ -1673,8 +1687,8 @@ impl App {
         pen.y + pad - start
     }
 
-    /// Everything about one person. Gives how high that is.
-    fn person_card(&mut self, cv: &mut Canvas, view: Rect, v: &ModView, p: &Person) -> i32 {
+    /// Everything about one person. Gives how high that is, and where their messages begin.
+    fn person_card(&mut self, cv: &mut Canvas, view: Rect, v: &ModView, p: &Person) -> (i32, i32) {
         let t = self.theme.clone();
         let c = &t.colors;
         let (g, u, pad) = (v.guild, p.user, self.px(12.0));
@@ -1771,27 +1785,38 @@ impl App {
             }
         }
 
-        self.pen_head(cv, &mut pen, "What they wrote");
+        let said_at = pen.y - start;
+        let title = if p.page == 0 { "Message History".into() } else { format!("Message History ({})", p.total) };
+        self.pen_head(cv, &mut pen, &title);
+        if p.asking {
+            let w = self.tw("Loading", Face::Small);
+            let y = pen.y - self.px(12.0);
+            self.txt(cv, "Loading", pen.x + pen.w - w, y, w, Face::Small, c.muted);
+        }
+        if let Some(e) = &p.error {
+            self.pen_text(cv, &mut pen, e, c.danger);
+            let r = Rect::new(pen.x, pen.y + self.px(4.0), pen.w, self.px(32.0));
+            self.pen_button(cv, r, view, "Try again", act(Do::Said(p.next.max(1))));
+            pen.y += r.h + self.px(4.0);
+        } else if p.said.is_empty() && !p.asking {
+            self.pen_text(cv, &mut pen, "Nothing that you can see.", c.muted);
+        }
+        let pages = crate::view::found::pages(p.total).max(p.next);
+        let pager = |a: &mut App, cv: &mut Canvas, pen: &mut Pen| {
+            if pages > 1 {
+                let r = Rect::new(pen.x, pen.y, pen.w, a.px(36.0));
+                a.pager_view(cv, r, view, (p.next.max(1), pages), &|n| act(Do::Said(n)));
+                pen.y += r.h;
+            }
+        };
+        pager(self, cv, &mut pen);
         // Someone you blocked is no secret here: this is about them.
         let style = Style { places: true, hides: false, inbox: false };
         let hs = self.cards(&p.said, pen.w, style);
         self.cards_view(cv, &p.said, &hs, Rect::new(pen.x, pen.y, pen.w, 0), view, style);
         pen.y += self.cards_high(&hs);
-        let more = (p.said.len() as u32) < p.total;
-        if let Some(e) = &p.error {
-            self.pen_text(cv, &mut pen, e, c.danger);
-        } else if p.asking {
-            self.pen_text(cv, &mut pen, "Loading", c.muted);
-        } else if p.said.is_empty() {
-            self.pen_text(cv, &mut pen, "Nothing that you can see.", c.muted);
-        }
-        if !p.asking && (more || p.error.is_some()) {
-            let s = if p.error.is_some() { "Try again" } else { "Show more" };
-            let r = Rect::new(pen.x, pen.y + self.px(4.0), pen.w, self.px(32.0));
-            self.pen_button(cv, r, view, s, act(Do::Said));
-            pen.y += r.h + self.px(4.0);
-        }
-        pen.y + pad - start
+        pager(self, cv, &mut pen);
+        (pen.y + pad - start, said_at)
     }
 
     fn past_view(&mut self, cv: &mut Canvas, pen: &mut Pen, v: &ModView, p: &Person) {

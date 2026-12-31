@@ -25,6 +25,8 @@ pub struct Prefs {
     pub frequent: Vec<String>,
     pub often_written: Vec<String>,
     pub stickers: Vec<Id>,
+    /// Whether the account wants no pictures of its streams sent.
+    pub no_previews: bool,
 }
 
 pub const EMOJI_PICKER: u64 = 20;
@@ -33,6 +35,7 @@ const EMOJI: u64 = 23;
 pub const TONES: [&str; 6] = ["", "\u{1f3fb}", "\u{1f3fc}", "\u{1f3fd}", "\u{1f3fe}", "\u{1f3ff}"];
 const FAVORITES: u64 = 40;
 const AGREEMENTS: u64 = 62;
+const PRIVACY: u64 = 80;
 
 fn varint(b: &mut &[u8]) -> Option<u64> {
     let mut v = 0u64;
@@ -209,6 +212,11 @@ impl Prefs {
                 STICKER_PICKER => p
                     .stickers
                     .extend(fields(f.data)?.iter().filter(|f| f.no == 2).filter_map(|f| last_id(&text(f.data)))),
+                PRIVACY => {
+                    // The last one counts, as everywhere in protobuf.
+                    let own = fields(f.data)?;
+                    p.no_previews = own.iter().rev().find(|f| f.no == 1).map_or(p.no_previews, |f| f.num != 0);
+                }
                 AGREEMENTS => {
                     use crate::age::Gate;
                     for item in fields(f.data)? {
@@ -418,6 +426,17 @@ mod tests {
         let p = Prefs::parse(&b).unwrap();
         assert_eq!(p.agreed, scopes);
         assert!(unbase64(&b).unwrap().starts_with(&sample()));
+    }
+
+    #[test]
+    fn an_account_can_say_no_to_previews() {
+        let with = |own: &[u8]| {
+            let mut b = sample();
+            put_bytes(&mut b, PRIVACY, own);
+            Prefs::parse(&base64(&b)).unwrap().no_previews
+        };
+        assert!(with(&[8, 1]) && !with(&[8, 0]) && !with(&[]) && !with(&[16, 1]));
+        assert!(!Prefs::parse(&base64(&sample())).unwrap().no_previews);
     }
 
     #[test]

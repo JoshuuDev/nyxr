@@ -1,0 +1,20 @@
+The sounds in this folder come from Fluxer, https://github.com/fluxerapp/fluxer
+(fluxer_app/src/media/sounds, commit 08f4f7dc of 29 December 2026).
+
+Copyright (C) Fluxer Platform AB and Fluxer contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+
+They carry no notice of their own there. Fluxer's README puts the code under
+AGPL-3.0-or-later and the artwork in fluxer_static under CC BY-SA 4.0. The sounds are
+part of the app and not in that folder, so they are taken to be under the licence of
+the whole repository, which is the one in the file LICENSE of nyxr. Fluxer hasn't
+been asked about it.
+
+Changed for nyxr in December 2026: turned from MP3 into Opus and made quieter by
+8 dB, which is how loud Fluxer plays them. Nothing else was changed.
+
+  mute.opus      from mute.mp3          leave.opus     from user-leave.mp3
+  unmute.opus    from unmute.mp3        lost.opus      from voice-disconnect.mp3
+  deafen.opus    from deaf.mp3          ring.opus      from outgoing-ring.mp3
+  undeafen.opus  from undeaf.mp3        incoming.opus  from incoming-ring.mp3
+  join.opus      from user-join.mp3     message.opus   from message.mp3

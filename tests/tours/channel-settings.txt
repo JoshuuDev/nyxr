@@ -1,0 +1,94 @@
+size 1180 800
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+# Everything about one channel, saved at once.
+right 110 124
+wait 100
+shot channel-menu.png
+press Admin(*Channel(
+wait 600
+shot channel-text.png
+press Desk(Focus(*"name"
+key ctrl+a
+type lobby
+press Desk(Focus(*"topic"
+key ctrl+a
+type First line
+key shift+enter
+type second line
+slide Desk(Slide(*"rate_limit_per_user" 30
+release
+move 700 500
+wheel -3000
+press Desk(Set(*content_warning_level
+shot channel-changed.png
+check changed
+# Closing waits for a decision.
+key esc
+shot channel-held.png
+# So does going somewhere else.
+key ctrl+k
+wait 100
+shot channel-stays.png
+press Desk(Save
+wait 700
+press Admin(*ChanInvites(
+wait 600
+shot channel-invites.png
+press Admin(*Webhooks(
+wait 600
+shot channel-hooks.png
+press Admin(*Channels)
+wait 200
+type lounge
+press Admin(*Channel(
+wait 700
+shot channel-voice.png
+slide Desk(Slide(*"user_limit" 50
+release
+press More(*"rtc_region"
+press Desk(Set(*"rtc_region"*north
+theme dusk
+shot channel-voice-dusk.png
+press Desk(Save
+wait 700
+check voice
+# A private channel, and back to what its category says.
+press Admin(*Access(
+wait 200
+press Desk(Private(*true
+press Admin(*AddRule(
+wait 600
+type ines
+wait 700
+press Desk(Admit(*, 1050)
+wait 200
+type mute people
+press Desk(Rule(*, 1050, 22, Some(true)
+key ctrl+a
+key back
+shot channel-private.png
+press Desk(Save
+wait 700
+press Admin(*Channel(
+press Admin(*Access(
+wait 200
+theme page
+shot channel-differs.png
+press Desk(Sync(
+press Desk(Save
+wait 700
+shot channel-synced.png
+check synced
+press Admin(*Channel(
+press Admin(*Channels)
+press Order(Channel(
+press CopyChannel(
+wait 700
+shot channel-copied.png
+check copied

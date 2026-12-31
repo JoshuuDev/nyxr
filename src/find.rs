@@ -3,6 +3,7 @@
 
 use crate::app::{Act, App, Data, KeyIn, K};
 use crate::canvas::{Canvas, Rect};
+use crate::icons::Sign;
 use crate::model::{first_id, iso, iso_secs, Channel, Id, User};
 use crate::view::Face;
 use serde_json::{json, Value};
@@ -56,13 +57,31 @@ const MOST: usize = 8;
 const VIEW: u8 = 10;
 
 /// A line of the list under the field.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Offer {
     pub label: String,
     pub about: String,
     /// What takes the place of the last word.
     put: String,
     recent: bool,
+    /// Someone, shown with their picture.
+    who: Option<Id>,
+}
+
+/// Who and what was used last, the latest first.
+#[derive(Default)]
+pub struct Recent {
+    pub people: Vec<Id>,
+    pub channels: Vec<Id>,
+}
+
+/// The ID in a value such as `1578738405259354114`, `<@1578738405259354114>` or `<#1>`.
+/// A short number may be a name, so it needs the brackets.
+pub(crate) fn an_id(v: &str) -> Option<Id> {
+    let inner = v.strip_prefix('<').and_then(|v| v.strip_suffix('>'));
+    let digits = inner.unwrap_or(v).trim_start_matches(['@', '#', '!']);
+    let ok = digits.bytes().all(|b| b.is_ascii_digit()) && (inner.is_some() || digits.len() > 14);
+    ok.then(|| digits.parse().ok())?
 }
 
 /// The words of a search. Quotes hold several together.
@@ -148,6 +167,13 @@ pub fn body(d: &Data, q: &str, guild: Id, chan: Id) -> Result<Value, String> {
                 ids.into_iter().take(20).for_each(|id| add(&mut b, field, json!(id.to_string())));
             }
             "in" => {
+                if let Some(id) = an_id(&value) {
+                    if d.channels.get(&id).is_none_or(|c| c.guild_id != guild) {
+                        return Err(format!("There is no channel with the ID {id} here."));
+                    }
+                    add(&mut b, field, json!(id.to_string()));
+                    continue;
+                }
                 let here =
                     |c: &&Channel| c.guild_id == guild && c.has_text() && d.chan_name(c.id).to_lowercase() == low;
                 let mut ids: Vec<Id> = d.channels.values().filter(here).map(|c| c.id).collect();
@@ -220,7 +246,15 @@ impl Data {
         if name.eq_ignore_ascii_case("@me") {
             return vec![self.me.id];
         }
+        if let Some(id) = an_id(name) {
+            return vec![id];
+        }
         let low = name.trim_start_matches('@').to_lowercase();
+        if low.contains('#') {
+            if let Some(u) = self.users.values().find(|u| u.handle().to_lowercase() == low) {
+                return vec![u.id];
+            }
+        }
         if name.starts_with('@') {
             if let Some(u) = self.users.values().find(|u| u.username.to_lowercase() == low) {
                 return vec![u.id];
@@ -235,10 +269,32 @@ impl Data {
         ids
     }
 
+    /// Someone as an offer that fills in `key`.
+    fn person_offer(&self, key: &str, id: Id, guild: Id) -> Option<Offer> {
+        let handle = self.users.get(&id)?.handle();
+        let put = match handle.contains(char::is_whitespace) {
+            true => format!("{key}:\"@{handle}\" "),
+            false => format!("{key}:@{handle} "),
+        };
+        Some(Offer { label: self.user_name(id, guild), about: handle, put, recent: false, who: Some(id) })
+    }
+
     /// What to offer for the last word of a search.
-    pub fn offers(&self, q: &str, guild: Id, chan: Id) -> Vec<Offer> {
+    pub fn offers(&self, q: &str, guild: Id, chan: Id, recent: &Recent) -> Vec<Offer> {
         let last = words(q).pop().unwrap_or_default();
         let Some((not, f, value)) = filter(last) else {
+            // An ID by itself says whom or what it is about, but not how.
+            if let Some(id) = an_id(last) {
+                if let Some(c) = self.channels.get(&id).filter(|c| guild != 0 && c.guild_id == guild) {
+                    let label = format!("in:{}{}", c.mark(), c.name);
+                    return vec![Offer { label, put: format!("in:{id} "), ..Offer::default() }];
+                }
+                let one = |key: &str| {
+                    let o = self.person_offer(key, id, guild)?;
+                    Some(Offer { label: format!("{key}: {}", o.label), ..o })
+                };
+                return ["from", "mentions"].into_iter().filter_map(one).collect();
+            }
             let (minus, start) = last.strip_prefix('-').map_or(("", last), |s| ("-", s));
             let start = start.to_lowercase();
             let fits = |f: &&Filter| {
@@ -246,7 +302,7 @@ impl Data {
             };
             let one = |f: &Filter| {
                 let put = format!("{minus}{}:", f.0);
-                Offer { recent: false, label: put.clone(), about: f.1.into(), put }
+                Offer { label: put.clone(), about: f.1.into(), put, ..Offer::default() }
             };
             return FILTERS.iter().filter(fits).map(one).collect();
         };
@@ -254,7 +310,7 @@ impl Data {
         let key = format!("{}{}", if not { "-" } else { "" }, f.0);
         let one = |label: String, about: String, v: &str| {
             let v = if v.contains(char::is_whitespace) { format!("\"{v}\"") } else { v.to_string() };
-            Offer { recent: false, label, about, put: format!("{key}:{v} ") }
+            Offer { label, about, put: format!("{key}:{v} "), ..Offer::default() }
         };
         let fixed = |all: &[(&str, &str)]| -> Vec<Offer> {
             let fits = all.iter().filter(|v| v.0.starts_with(&low));
@@ -269,32 +325,52 @@ impl Data {
                         .get(&chan)
                         .map_or(vec![], |c| c.recipients.iter().map(|u| u.id).chain([self.me.id]).collect()),
                 };
-                let mut found: Vec<(bool, String, &str, Id)> = ids
+                if let Some(id) = an_id(&value) {
+                    return self.person_offer(&key, id, guild).into_iter().collect();
+                }
+                let mut found: Vec<(bool, usize, String, Id)> = ids
                     .into_iter()
                     .filter_map(|id| {
-                        let (n, u) = (self.user_name(id, guild), self.users.get(&id)?.username.as_str());
-                        let (a, b) = (n.to_lowercase(), u.to_lowercase());
-                        let starts = a.starts_with(&low) || b.starts_with(&low);
-                        (starts || a.contains(&low)).then_some((!starts, n, u, id))
+                        let n = self.user_name(id, guild).to_lowercase();
+                        let starts =
+                            n.starts_with(&low) || self.users.get(&id)?.handle().to_lowercase().starts_with(&low);
+                        // Those of the conversation first, as long as no name says who is meant.
+                        let last = recent.people.iter().position(|u| *u == id).filter(|_| low.is_empty());
+                        (starts || n.contains(&low)).then_some((!starts, last.unwrap_or(usize::MAX), n, id))
                     })
                     .collect();
-                found.sort_by_key(|f| (f.0, f.1.to_lowercase(), f.3));
+                found.sort_unstable();
                 found.dedup_by_key(|f| f.3);
                 let everyone = f.0 == "mentions" && !not && guild != 0 && "everyone".starts_with(&low);
                 let all = everyone.then(|| one("everyone".into(), String::new(), "everyone"));
                 let me = "me".starts_with(&low).then(|| one("@me".into(), "your account".into(), "@me"));
                 let people = found.into_iter().take(MOST - usize::from(everyone) - usize::from(me.is_some()));
-                people.map(|(_, n, u, _)| one(n, format!("@{u}"), &format!("@{u}"))).chain(all).chain(me).collect()
+                people.filter_map(|f| self.person_offer(&key, f.3, guild)).chain(all).chain(me).collect()
             }
             "in" if guild != 0 => {
+                if let Some(c) = an_id(&value).and_then(|id| self.channels.get(&id)) {
+                    let label = format!("{}{}", c.mark(), c.name);
+                    let known = c.guild_id == guild;
+                    return known.then(|| one(label, String::new(), &c.id.to_string())).into_iter().collect();
+                }
                 let mut found: Vec<&Channel> = self
                     .channels
                     .values()
                     .filter(|c| c.guild_id == guild && c.has_text() && c.name.to_lowercase().contains(&low))
                     .filter(|c| c.is_thread() || self.can_in(c.id, VIEW))
                     .collect();
-                found.sort_by_key(|c| (!c.name.to_lowercase().starts_with(&low), c.is_thread(), c.position, c.id));
-                let line = |c: &Channel| one(format!("{}{}", c.mark(), c.name), String::new(), &c.name);
+                // This one, then those that were open last.
+                let last = |c: &Channel| match recent.channels.iter().position(|r| *r == c.id) {
+                    _ if c.id == chan => 0,
+                    n => n.map_or(usize::MAX, |n| n + 1),
+                };
+                found.sort_by_key(|c| {
+                    (!c.name.to_lowercase().starts_with(&low), last(c), c.is_thread(), c.position, c.id)
+                });
+                let line = |c: &Channel| {
+                    let about = if c.id == chan { "this channel" } else { "" };
+                    one(format!("{}{}", c.mark(), c.name), about.into(), &c.name)
+                };
                 found.into_iter().take(MOST).map(line).collect()
             }
             "has" => fixed(&HAS),
@@ -307,10 +383,10 @@ impl Data {
                 let year = crate::local(crate::now()).5;
                 if low.is_empty() {
                     v.push(Offer {
-                        recent: false,
                         label: format!("{year}-"),
                         about: "year, month and day: 2026-12-31".into(),
                         put: format!("{key}:{year}-"),
+                        ..Offer::default()
                     });
                 }
                 v
@@ -327,16 +403,20 @@ impl App {
     /// Renews what is offered after the text of the search changed.
     pub fn offer(&mut self) {
         let (guild, chan) = (self.guild_of(self.chan), self.chan);
+        let recent = Recent { people: self.talkers(), channels: self.opened_last() };
         let Some(s) = &self.search else { return };
         let asked = s.done.as_deref() == Some(s.q.trim());
         let on = s.focus && !asked;
-        let mut offers = if on { self.d.offers(&s.q, guild, chan) } else { vec![] };
+        let mut offers = if on { self.d.offers(&s.q, guild, chan, &recent) } else { vec![] };
         let last = words(&s.q).pop().and_then(filter);
+        let about = words(&s.q).pop().map(|w| last.as_ref().map_or(w, |l| l.2.as_str()));
+        let id = about.and_then(an_id).filter(|id| on && !self.d.channels.contains_key(id));
         // A name that is still being typed is worth nothing by itself, so the first
         // line is chosen for it. Anything else waits for an arrow key.
         let half = last.as_ref().is_some_and(|(_, f, v)| match f.0 {
             _ if v.is_empty() => false,
-            "from" | "mentions" => self.d.people_called(v, guild).is_empty(),
+            "from" | "mentions" => an_id(v).is_some() || self.d.people_called(v, guild).is_empty(),
+            "in" if an_id(v).is_some() => true,
             "in" | "has" | "author-type" | "embed-type" | "sort" | "during" | "before" | "after" | "on" | "pinned"
             | "order" => {
                 !offers.iter().any(|o| o.label.trim_start_matches('#').eq_ignore_ascii_case(v.trim_start_matches('#')))
@@ -344,7 +424,11 @@ impl App {
             _ => false,
         });
         let sel = (half && !offers.is_empty()).then_some(0);
-        if on && guild != 0 && offers.len() < MOST {
+        if let Some(id) = id {
+            // Their name comes later, and the list then starts anew.
+            self.ask.want(guild, id);
+            self.look_up([id]);
+        } else if on && guild != 0 && offers.len() < MOST {
             if let Some((_, _, name)) = last.filter(|l| matches!(l.1 .0, "from" | "mentions")) {
                 self.ask_for_names(guild, &name.trim_start_matches('@').to_lowercase());
             }
@@ -356,13 +440,14 @@ impl App {
                 if !found.is_empty() {
                     let mut recent: Vec<_> = found
                         .into_iter()
-                        .map(|q| Offer { label: q.clone(), about: "Recent".into(), put: q, recent: true })
+                        .map(|q| Offer { label: q.clone(), about: "Recent".into(), put: q, recent: true, who: None })
                         .collect();
                     recent.push(Offer {
                         label: "Clear recent searches".into(),
                         about: String::new(),
                         put: String::new(),
                         recent: true,
+                        who: None,
                     });
                     recent.append(&mut offers);
                     offers = recent;
@@ -376,6 +461,10 @@ impl App {
 
     /// Takes a line of the list.
     pub fn take_offer(&mut self, i: usize) {
+        if let Some(s) = &mut self.search {
+            s.focus = true;
+        }
+        self.same_field();
         let Some(s) = &mut self.search else { return };
         let Some(o) = s.offers.get(i) else { return };
         if o.recent {
@@ -384,15 +473,15 @@ impl App {
                 self.offer();
                 self.all();
             } else {
-                s.q.clone_from(&o.put);
-                self.find(false);
+                let put = o.put.clone();
+                self.line.set(&mut s.q, put);
+                self.find(None);
             }
             return;
         }
         let keep = s.q.len() - words(&s.q).pop().map_or(0, str::len);
-        s.q.truncate(keep);
-        s.q += &o.put;
-        s.focus = true;
+        let to = format!("{}{}", &s.q[..keep], o.put);
+        self.line.set(&mut s.q, to);
         self.offer();
         self.all();
     }
@@ -431,24 +520,62 @@ impl App {
         }
         let t = self.theme.clone();
         let c = &t.colors;
-        let (rh, p, gap) = (self.px(28.0), self.px(4.0), self.px(8.0));
-        let n = ((self.size.1 - under.bottom() - 3 * p) / rh).max(1) as usize;
-        let start = (pick.unwrap_or(0) + 1).saturating_sub(n);
-        let r = Rect::new(under.x, under.bottom() + p, under.w, offers.len().min(n) as i32 * rh + 2 * p);
+        let (p, gap, guild) = (self.px(4.0), self.px(8.0), self.guild_of(self.chan));
+        let (line, tall) = (self.px(28.0), self.px(36.0));
+        let height = |o: &Offer| if o.who.is_some() { tall } else { line };
+        // The people have a title above them.
+        let first = offers.iter().position(|o| o.who.is_some());
+        let room = self.size.1 - under.bottom() - 3 * p - if first.is_some() { line } else { 0 };
+        // What is chosen stays in sight: lines above it go when there is no room.
+        let upto: i32 = offers.iter().take(pick.unwrap_or(0) + 1).map(height).sum();
+        let (mut start, mut over) = (0, upto - room);
+        while over > 0 && start < pick.unwrap_or(0) {
+            over -= height(&offers[start]);
+            start += 1;
+        }
+        let (mut h, mut end) = (0, start);
+        while end < offers.len() && (end == start || h + height(&offers[end]) <= room) {
+            h += height(&offers[end]);
+            end += 1;
+        }
+        let title = first.map(|f| f.max(start)).filter(|f| *f < end && offers[*f].who.is_some());
+        h += if title.is_some() { line } else { 0 };
+        let r = Rect::new(under.x, under.bottom() + p, under.w, h + 2 * p);
         self.panel(cv, r);
-        for (i, o) in offers.into_iter().enumerate().skip(start).take(n) {
-            let row = Rect::new(r.x + p, r.y + p + (i - start) as i32 * rh, r.w - 2 * p, rh);
+        let mut y = r.y + p;
+        for (i, o) in offers.into_iter().enumerate().take(end).skip(start) {
+            if title == Some(i) {
+                let s = self.px(14.0);
+                self.drawing(cv, Sign::Search, Rect::new(r.x + p + gap, y + (line - s) / 2, s, s), s, c.muted);
+                let x = r.x + p + 2 * gap + s;
+                self.txt(cv, "Users", x, y + line / 2, r.right() - x - gap, Face::Small, c.muted);
+                y += line;
+            }
+            let row = Rect::new(r.x + p, y, r.w - 2 * p, height(&o));
+            y += row.h;
             let on = pick == Some(i);
             if on || self.hot(&row) {
                 cv.rrect(row, self.px(t.shape.radius as f32), if on { c.selected } else { c.hover });
             }
-            let (x, mid) = (row.x + gap, row.y + rh / 2);
-            let w =
-                self.txt(cv, &o.label, x, mid, row.w - 2 * gap, Face::Ui, if on { c.selected_text } else { c.text });
-            let left = row.right() - gap - (x + w + gap);
+            let (mut x, mid, mut end) = (row.x + gap, row.y + row.h / 2, row.right() - gap);
+            let (col, faint) = if on { (c.selected_text, c.selected_text) } else { (c.text, c.muted) };
+            let user = o.who.and_then(|u| self.d.users.get(&u).cloned());
+            if let Some(u) = &user {
+                let s = self.px(24.0);
+                self.avatar_in(cv, &row, Rect::new(x, mid - s / 2, s, s), u, guild);
+                x += s + gap;
+                let s = self.px(14.0);
+                end -= s;
+                self.drawing(cv, Sign::Plus, Rect::new(end, mid - s / 2, s, s), s, faint);
+                end -= gap;
+            }
+            let face = if user.is_some() { Face::Name } else { Face::Ui };
+            // A long name leaves some room for the one it is known by.
+            let most = if user.is_some() { (end - x) * 3 / 5 } else { end - x };
+            let w = self.txt(cv, &o.label, x, mid, most, face, col);
+            let left = end - (x + w + gap);
             if left > 0 && !o.about.is_empty() {
-                let col = if on { c.selected_text } else { c.muted };
-                self.txt(cv, &o.about, x + w + gap, mid, left, Face::Small, col);
+                self.txt(cv, &o.about, x + w + gap, mid, left, Face::Small, faint);
             }
             self.on(row, Act::Offer(i));
         }
@@ -518,6 +645,32 @@ mod tests {
     }
 
     #[test]
+    fn ids_stand_for_people_and_channels() {
+        let mut d = data();
+        assert_eq!(an_id("1578738405259354114"), Some(1578738405259354114));
+        assert_eq!((an_id("<@!3>"), an_id("<#6>"), an_id("@123"), an_id("mira")), (Some(3), Some(6), None, None));
+        let v = body(&d, "from:<@3> mentions:1578738405259354114 in:<#6> tea", 2, 1).unwrap();
+        assert_eq!((&v["author_id"], &v["mentions"]), (&json!(["3"]), &json!(["1578738405259354114"])));
+        assert_eq!((&v["channel_ids"], &v["content"]), (&json!(["6"]), &json!("tea")));
+        assert!(body(&d, "in:<#77>", 2, 1).is_err());
+        // Two with the same name are told apart by their digits.
+        for (id, tag) in [(20, 7), (21, 550)] {
+            d.users.insert(id, User { id, username: "Hugo".into(), tag, ..Default::default() });
+            d.guilds[0].members.insert(id, Member::default().into());
+        }
+        let puts = |q: &str| {
+            let v = d.offers(q, 2, 1, &Recent::default());
+            v.into_iter().map(|o| (o.label, o.about, o.put)).collect::<Vec<_>>()
+        };
+        let offer = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(puts("from:hugo#05"), [offer("Hugo", "Hugo#0550", "from:@Hugo#0550 ")]);
+        assert_eq!(puts("-from:<@21>"), [offer("Hugo", "Hugo#0550", "-from:@Hugo#0550 ")]);
+        assert_eq!(puts("in:<#6>"), [offer("#night log", "", "in:6 ")]);
+        assert_eq!(puts("<@3>").len(), 2);
+        assert_eq!(body(&d, "from:@hugo#0550", 2, 1).unwrap()["author_id"], json!(["21"]));
+    }
+
+    #[test]
     fn days_begin_at_midnight_here() {
         for s in ["2026-12-25", "2026-03-29", "2026-10-25", "today", "yesterday"] {
             let (a, b) = day(s).unwrap();
@@ -533,7 +686,8 @@ mod tests {
     #[test]
     fn what_is_offered_fits_what_was_typed() {
         let d = data();
-        let puts = |q: &str| d.offers(q, 2, 1).into_iter().map(|o| o.put).collect::<Vec<_>>();
+        let last = Recent { people: vec![4, 3], channels: vec![1, 6] };
+        let puts = |q: &str| d.offers(q, 2, 1, &last).into_iter().map(|o| o.put).collect::<Vec<_>>();
         assert_eq!(puts("tea fr"), ["from:"]);
         assert_eq!(puts("-h"), ["-has:"]);
         assert_eq!(puts("").len(), FILTERS.len());
@@ -546,6 +700,9 @@ mod tests {
         assert_eq!(puts("from:owl"), ["from:@miro "]);
         assert_eq!(puts("in:ni"), ["in:\"night log\" "]);
         assert_eq!(puts("x -has:im"), ["-has:image "]);
-        assert!(!d.offers("", 0, 1).iter().any(|o| o.put == "in:"));
+        // Who spoke last comes first, and so does the channel that is open.
+        assert_eq!(puts("from:")[..2], ["from:@miro ", "from:@mira "]);
+        assert_eq!(puts("in:"), ["in:general ", "in:\"night log\" "]);
+        assert!(!d.offers("", 0, 1, &last).iter().any(|o| o.put == "in:"));
     }
 }

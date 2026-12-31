@@ -12,7 +12,7 @@ wait 900
 talking 1003
 press Watch(
 shot float-before.png
-screen 1920 1080
+screen 1920 1080 60
 wait 100
 hold 500 63
 pull 520 80

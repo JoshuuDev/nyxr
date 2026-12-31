@@ -2,7 +2,8 @@
 //! which opens into a row for each device.
 
 use super::{Act, App, Canvas, Data, Face, Hit, Id, Rect, Sign, VoiceState};
-use crate::model::User;
+use crate::icons::Caption;
+use crate::model::{Channel, User};
 
 /// What a row of the channel list stands for.
 #[derive(Clone, PartialEq, Debug)]
@@ -14,7 +15,12 @@ pub enum Row {
     Person(Vec<String>),
     /// One of several connections of the person above.
     Device(String),
+    /// Below a category that is folded: who is in its voice channels, and in which.
+    Faces(Vec<(Id, Id)>),
 }
+
+/// How many faces a folded category shows.
+const FACES: usize = 5;
 
 /// What is true of someone who is there with several devices. They only count as muted or
 /// deafened by themselves when every device is. Everything else counts when one of them does it.
@@ -75,6 +81,69 @@ impl App {
         rows
     }
 
+    /// Who is in the voice channels of a folded category. Channels that are still listed
+    /// have their own rows.
+    pub fn faces_in(&self, category: Id, listed: &[Id]) -> Option<Row> {
+        if !self.cfg.collapsed.contains(&category) {
+            return None;
+        }
+        let hidden = |c: &&Channel| {
+            c.parent_id == category && c.is_voice() && !listed.contains(&c.id) && self.d.can_in(c.id, 10)
+        };
+        let mut chans: Vec<&Channel> = self.d.channels.values().filter(hidden).collect();
+        chans.sort_unstable_by_key(|c| (c.position, c.id));
+        let mut who: Vec<(Id, Id)> = Vec::new();
+        for c in chans {
+            for (user, _) in self.d.seats(c.id, "") {
+                if !who.iter().any(|w| w.0 == user) {
+                    who.push((user, c.id));
+                }
+            }
+        }
+        (!who.is_empty()).then_some(Row::Faces(who))
+    }
+
+    /// Their pictures, one half behind the other. The row itself unfolds the category.
+    pub fn faces_row(&mut self, cv: &mut Canvas, r: Rect, list: Rect, category: Id, who: &[(Id, Id)]) {
+        let t = self.theme.clone();
+        let c = &t.colors;
+        let m = self.metrics();
+        let hot = self.hot(&r);
+        let bg = if hot { crate::tint::over(c.sidebar, c.hover) } else { c.sidebar };
+        if hot {
+            cv.rrect(r, self.px(t.shape.radius as f32), c.hover);
+        }
+        self.hits.push(Hit { r: r.intersect(&list), act: Act::Collapse(category), alt: Some(Act::ChanMenu(category)) });
+        let (x, w) = (r.x + self.px(8.0), self.px(m.icon));
+        if let Some(ch) = self.d.channels.get(&who[0].1).cloned() {
+            self.chan_mark(cv, &ch, Rect::new(x, r.y, w, r.h), if hot { c.text } else { c.faint });
+        }
+        let s = self.px(24.0).min(r.h - self.px(2.0));
+        let (ring, step) = (self.px(2.0), s * 3 / 4);
+        let mut at = Rect::new(r.x + self.px(8.0) + self.px(m.step), r.y + (r.h - s) / 2, s, s);
+        let more = who.len().saturating_sub(FACES);
+        let count = format!("+{more}");
+        let end = r.right() - self.px(8.0) - if more > 0 { self.tw(&count, Face::Small) + self.px(8.0) } else { 0 };
+        for &(user, chan) in who.iter().take(FACES).filter(|_| s > 0) {
+            if at.right() > end {
+                break;
+            }
+            let guild = self.d.channels.get(&chan).map_or(0, |c| c.guild_id);
+            let u = self.d.users.get(&user).cloned().unwrap_or(User { id: user, ..Default::default() });
+            let edge = at.inset(-ring);
+            cv.rrect(edge, edge.w * self.round() / 100, bg);
+            self.avatar_in(cv, &at, at, &u, guild);
+            self.signs.push((at.intersect(&list), Caption::Seat(user, chan)));
+            let (act, alt) = (Act::Profile(user), Some(Act::PersonMenu(user, guild)));
+            self.hits.push(Hit { r: at.intersect(&list), act, alt });
+            at.x += step;
+        }
+        if more > 0 {
+            let x = at.x + s - step + self.px(8.0);
+            self.txt(cv, &count, x, r.y + r.h / 2, r.right() - x, Face::Small, c.muted);
+        }
+    }
+
     /// Shows or hides the devices of someone.
     pub fn open_devices(&mut self, chan: Id, user: Id) {
         if !self.voice.opened.remove(&(chan, user)) {
@@ -108,7 +177,7 @@ impl App {
             cv.rrect(ring, (ring.w * self.round() / 100).max(self.px(2.0)), c.accent);
         }
         self.avatar_in(cv, &r, av, &user, v.guild_id);
-        let (right, watch) = self.voice_marks(cv, r, &v, true);
+        let (right, watch, camera) = self.voice_marks(cv, r, &v, true);
         let name = self.d.user_name(v.user_id, v.guild_id);
         let flux = self.fluxer();
         let x = av.right() + self.px(if flux { 6.0 } else { 8.0 });
@@ -135,6 +204,9 @@ impl App {
             self.txt(cv, &count, at.x + gap, cy, cw, Face::Small, col);
             self.hits.push(Hit { r: at.intersect(&list), act: Act::Devices(v.channel_id, v.user_id), alt });
         }
+        if let Some(at) = camera {
+            self.on(at.intersect(&list), Act::Cameras);
+        }
         if let Some(at) = watch {
             self.on(at.intersect(&list), Act::Watch(v.connection_id));
         }
@@ -153,11 +225,14 @@ impl App {
         let (flux, indent) = (self.fluxer(), self.metrics().indent);
         let icon = Rect::new(r.x + self.px(indent + if flux { 24.0 } else { 26.0 }), r.y, self.mark_w(s), r.h);
         self.sign(cv, s, icon, Face::Small, c.faint);
-        let (right, watch) = self.voice_marks(cv, r, &v, false);
+        let (right, watch, camera) = self.voice_marks(cv, r, &v, false);
         let x = icon.right() + self.px(8.0);
         self.txt(cv, conn, x, r.y + r.h / 2, (right - x).max(0), if flux { Face::Small } else { Face::Ui }, c.muted);
         let (act, alt) = (Act::Profile(v.user_id), Some(Act::PersonMenu(v.user_id, v.guild_id)));
         self.hits.push(Hit { r: r.intersect(&list), act, alt });
+        if let Some(at) = camera {
+            self.on(at.intersect(&list), Act::Cameras);
+        }
         if let Some(at) = watch {
             self.on(at.intersect(&list), Act::Watch(v.connection_id));
         }
@@ -169,8 +244,14 @@ impl App {
     }
 
     /// What someone does, at the end of their row. Says where that begins, and where a click
-    /// watches their screen. `person` also shows what goes for all of their devices.
-    fn voice_marks(&mut self, cv: &mut Canvas, r: Rect, v: &VoiceState, person: bool) -> (i32, Option<Rect>) {
+    /// watches their screen or the cameras. `person` also shows what goes for all of their devices.
+    fn voice_marks(
+        &mut self,
+        cv: &mut Canvas,
+        r: Rect,
+        v: &VoiceState,
+        person: bool,
+    ) -> (i32, Option<Rect>, Option<Rect>) {
         let t = self.theme.clone();
         let c = &t.colors;
         let ours = self.voice.call.as_ref().is_some_and(|c| c.chan == v.channel_id);
@@ -190,9 +271,13 @@ impl App {
             self.sign(cv, Sign::MutedHere, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
             right -= w + self.px(8.);
         }
+        let mut camera = None;
         if v.self_video {
             let w = self.sign_w(Sign::VideoOn) - self.px(12.);
-            self.sign(cv, Sign::VideoOn, Rect::new(right - w, r.y, w, r.h), Face::Small, c.accent);
+            let at = Rect::new(right - w, r.y, w, r.h);
+            let hot = ours && self.hot(&at);
+            self.sign(cv, Sign::VideoOn, at, Face::Small, if hot { c.bright } else { c.accent });
+            camera = ours.then_some(at);
             right -= w + self.px(8.);
         }
         let mut watch = None;
@@ -209,7 +294,7 @@ impl App {
             watch = watch.or((live && v.user_id != self.d.me.id).then_some(at));
             right -= w + self.px(8.0);
         }
-        (right, watch)
+        (right, watch, camera)
     }
 }
 

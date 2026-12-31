@@ -1,6 +1,6 @@
 //! Undo belongs to one open draft. Nothing is written to disk.
-use crate::app::{edit_key, App, Edited, KeyIn, K};
-use crate::model::Id;
+use super::Chip;
+use crate::app::{apply_key, App, Edited, KeyIn, K};
 use cosmic_text::{Cursor, Edit, Selection};
 use std::time::{Duration, Instant};
 
@@ -8,12 +8,12 @@ struct Step {
     text: String,
     cursor: Cursor,
     selection: Selection,
-    picked: Vec<(String, Id)>,
+    picked: Vec<Chip>,
 }
 
 impl Step {
     fn size(&self) -> usize {
-        self.text.len() + self.picked.iter().map(|(s, _)| s.len() + 32).sum::<usize>()
+        self.text.len() + self.picked.iter().map(|c| c.text.len() + c.was.len() + 48).sum::<usize>()
     }
 }
 
@@ -37,6 +37,12 @@ fn push(stack: &mut Vec<Step>, step: Step) {
         })
         .count();
     stack.drain(..stack.len() - keep);
+}
+
+impl History {
+    pub fn can(&self, redo: bool) -> bool {
+        !(if redo { &self.forward } else { &self.back }).is_empty()
+    }
 }
 
 impl App {
@@ -95,15 +101,17 @@ impl App {
     }
 
     pub(crate) fn composer_key(&mut self, e: &KeyIn) -> Edited {
-        self.before_key(e);
-        if e.k == K::Enter && self.continue_line() {
-            return Edited::Changed(None);
-        }
-        let change = edit_key(&mut self.ed, &mut self.fonts, e, true);
-        if let Some((_, cursor, _)) = &mut self.history.run {
-            *cursor = self.ed.cursor();
-        }
-        change
+        self.chips_key(e, |a| {
+            a.before_key(e);
+            if e.k == K::Enter && a.continue_line() {
+                return Edited::Changed(None);
+            }
+            let change = apply_key(&mut a.ed, &mut a.fonts, e, true);
+            if let Some((_, cursor, _)) = &mut a.history.run {
+                *cursor = a.ed.cursor();
+            }
+            change
+        })
     }
 
     pub(crate) fn undo_text(&mut self, redo: bool) {

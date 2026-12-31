@@ -51,6 +51,7 @@ impl App {
         }
         let s = &mut self.sounds;
         s.cues.volume.store(self.cfg.sound_volume, Relaxed);
+        s.cues.fluxer.store(self.cfg.fluxer_sounds, Relaxed);
         if self.headless {
             return s.made.push(c);
         }

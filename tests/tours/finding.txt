@@ -30,8 +30,19 @@ wait 700
 wheel -9000
 wait 200
 check found
-press MoreFound
+press FoundPage(2)
 wait 600
+check second page
+shot found-pages.png
+wheel -9000
+wait 200
+press FoundPage(1)
+wait 600
+shot found-first.png
+press FoundPage(2)
+wait 600
+wheel -9000
+wait 200
 press Goto(
 wait 900
 check jumped

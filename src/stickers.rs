@@ -1,6 +1,7 @@
 //! Sticker search in the composer.
 
 use crate::app::{App, Complete};
+use crate::mention::Item;
 use crate::model::{nul, Emoji, Id};
 use serde::Deserialize;
 
@@ -54,9 +55,13 @@ impl App {
         let items: Vec<_> = choices
             .into_iter()
             .take(8)
-            .map(|(_, s, guild)| (format!("{}  ·  {guild}", s.name), String::new(), Some(s.clone())))
+            .map(|(_, s, guild)| Item {
+                label: format!("{}  ·  {guild}", s.name),
+                emoji: Some(s.clone()),
+                ..Default::default()
+            })
             .collect();
-        (!items.is_empty()).then_some(Complete { start: 0, items, sel: 0, stickers: true })
+        (!items.is_empty()).then_some(Complete { items, stickers: true, ..Default::default() })
     }
 
     pub fn pick_suggestion(&mut self, sticker: Id) {

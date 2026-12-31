@@ -90,6 +90,11 @@ impl Desk {
     fn ids(&mut self) -> Vec<Id> {
         self.a.log().msgs.iter().map(|m| m.id).collect()
     }
+    /// So that there is somewhere to go back and forward to.
+    fn open_trail(&mut self) {
+        let visit = |chan| Visit { chan, reading: None };
+        (self.a.trail, self.a.at) = (vec![visit(RANDOM), visit(GENERAL), visit(QUARTZ)], 1);
+    }
     /// The subscriptions sent since the last look.
     fn subs(&self) -> Vec<Value> {
         self.sent.try_iter().filter(|v| v["op"] == 14).map(|mut v| v["d"]["subscriptions"].take()).collect()
@@ -344,6 +349,27 @@ fn streamer_shortcut_repaints_and_removes_cached_confirmation_labels() {
     d.paint();
     d.a.run_command(crate::keys::Cmd::Streamer);
     assert!(d.a.popup.is_none());
+}
+
+#[test]
+fn the_report_button_is_only_there_when_asked_for() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    assert!(!d.a.cfg.trouble);
+    let there = |d: &Desk| d.a.hits.iter().any(|h| matches!(h.act, Act::Trouble(_)));
+    d.a.all();
+    d.paint();
+    assert!(!there(&d));
+    d.a.flip(me::Flip::Trouble);
+    d.paint();
+    assert!(there(&d));
+    let words = d.a.state_words();
+    assert!(words.contains("channel: 100\n") && words.contains("call: none"), "{words}");
+    // Neither names nor what people wrote.
+    assert!(!words.contains("general") && !words.contains("Tea") && !words.contains("words 99"), "{words}");
+    d.a.flip(me::Flip::Trouble);
+    d.paint();
+    assert!(!there(&d));
 }
 
 #[test]
@@ -741,7 +767,9 @@ fn someone_reading_further_up_stays_there() {
     let seen = |d: &Desk| {
         let r = d.a.area_msgs;
         let rows = r.y + 60..r.bottom() - 60;
-        rows.flat_map(|y| d.px[(y * 1100 + r.x) as usize..(y * 1100 + r.right()) as usize].to_vec()).collect::<Vec<_>>()
+        // The bar beside them does move: there is more below.
+        let end = r.right() - 8;
+        rows.flat_map(|y| d.px[(y * 1100 + r.x) as usize..(y * 1100 + end) as usize].to_vec()).collect::<Vec<_>>()
     };
     let before = seen(&d);
     for i in 1002..3000 {
@@ -1464,7 +1492,7 @@ fn profile_tabs_fit_above_the_buttons_at_high_scale() {
     let profile = from(json!({"mutual_guilds": [{"id": TEA}], "mutual_friends": [{"id": ME}]}));
     d.a.popup = Some(Popup::Profile(Sheet {
         user: MIRA,
-        at: (0, 0),
+        at: Rect::default(),
         full: true,
         tab: 0,
         scroll: 0.0,
@@ -1476,6 +1504,25 @@ fn profile_tabs_fit_above_the_buttons_at_high_scale() {
         let hit = d.a.hits.iter().find(|h| matches!(h.act, Act::ProfileTab(n) if n == tab)).unwrap();
         assert_eq!(hit.r.h, d.a.px(30.0));
     }
+}
+
+#[test]
+fn a_card_leads_to_what_is_in_common() {
+    let mut d = desk();
+    d.a.resize(1200, 900, 1.0);
+    d.a.act(Act::Profile(MIRA));
+    let profile = json!({"user": {"id": "2"}, "mutual_guilds": [{"id": TEA}], "mutual_friends": [{"id": "7", "username": "kim"}]});
+    d.on(Ev::Profile { user: MIRA, guild: TEA, res: Ok(Box::new(from(profile))) });
+    d.a.all();
+    d.paint();
+    for tab in [1, 2] {
+        assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::ProfileTab(n) if n == tab)));
+    }
+    d.a.act(Act::ProfileTab(2));
+    d.paint();
+    let Some(Popup::Profile(s)) = &d.a.popup else { panic!("the profile is gone") };
+    assert!(s.full && s.tab == 2 && s.data.is_some());
+    assert!(d.a.hits.iter().any(|h| matches!(h.act, Act::FullProfile(7))));
 }
 
 #[test]
@@ -2356,7 +2403,7 @@ fn what_is_too_long_is_counted_and_stays_in_the_box() {
     assert_eq!(d.a.room_left(), Some(0));
     d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     let seen = d.a.room_left().unwrap();
-    d.a.picked = vec![(format!("@u{MIRA}"), MIRA)];
+    d.a.picked = vec![crate::compose::Chip::new(0, format!("@u{MIRA}"), Means::User(MIRA))];
     d.a.set_editor(&format!("@u{MIRA}{}", "a".repeat(1600)));
     assert_eq!(d.a.room_left().unwrap(), seen - 1);
     d.a.picked.clear();
@@ -2595,9 +2642,10 @@ fn shortcuts_in_search_do_not_cut_or_undo_the_channel_draft() {
     d.a.typed("keep this");
     d.a.act(Act::Search);
     d.a.typed("query");
-    for key in ["z", "a", "x"] {
+    // Undone and redone in the field itself.
+    for (key, left) in [("z", ""), ("y", "query"), ("a", "query"), ("x", "query")] {
         d.a.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
-        assert_eq!(d.a.ed_string(), "keep this");
+        assert_eq!((d.a.ed_string().as_str(), d.a.search.as_ref().unwrap().q.as_str()), ("keep this", left));
     }
     d.a.pasted(" here");
     assert_eq!(d.a.search.as_ref().unwrap().q, "query here");
@@ -2634,9 +2682,8 @@ fn writing_undo_groups_typing_and_restores_selection_and_mentions() {
     assert_eq!(a.ed_text, "@hel");
     a.comp = Some(Complete {
         start: 0,
-        items: vec![("@Helen".into(), "@Helen ".into(), Some(Emoji { id: MIRA, ..Default::default() }))],
-        sel: 0,
-        stickers: false,
+        items: vec![Item { means: Some(Means::User(MIRA)), ..Item::plain("@Helen", "@Helen ") }],
+        ..Default::default()
     });
     a.accept(0);
     ctrl(a, "z", false);
@@ -2737,16 +2784,16 @@ fn writing_ranks_mentions_and_keeps_a_keyboard_choice_when_names_arrive() {
     d.on(joined(6, "ann"));
     d.a.typed("@ann");
     let list = d.a.comp.as_ref().unwrap();
-    let names: Vec<_> = list.items.iter().map(|i| i.0.as_str()).collect();
+    let names: Vec<_> = list.items.iter().map(|i| i.label.as_str()).collect();
     assert_eq!(names, ["@ann", "@anny", "@mary_ann", "@joanna"]);
     d.press_key(K::Down, false);
     d.press_key(K::Down, false);
     d.on(joined(7, "anna"));
     let list = d.a.comp.as_ref().unwrap();
-    assert_eq!(list.items[list.sel].0, "@mary_ann");
+    assert_eq!(list.items[list.sel].label, "@mary_ann");
     d.press_key(K::PgDn, false);
     let list = d.a.comp.as_ref().unwrap();
-    assert_eq!(list.items[list.sel].0, "@joanna");
+    assert_eq!(list.items[list.sel].label, "@joanna");
     d.press_key(K::PgUp, false);
     d.press_key(K::Tab, true);
     d.press_key(K::Tab, false);
@@ -2763,14 +2810,14 @@ fn writing_ranks_exact_channels_and_stickers_before_partial_matches() {
     d.open(GENERAL, 990..1001);
     d.a.d.channels.get_mut(&RANDOM).unwrap().name = "gen".into();
     d.a.typed("#gen");
-    assert_eq!(d.a.comp.as_ref().unwrap().items[0].0, "#gen");
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].label, "#gen");
     d.a.clear_editor();
     d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap().stickers = from(json!([
         {"id": 31, "name": "wave_back"}, {"id": 32, "name": "wave"}
     ]));
     d.a.d.prefs.stickers = vec![31];
     d.a.typed("/sticker wave");
-    assert_eq!(d.a.comp.as_ref().unwrap().items[0].2.as_ref().unwrap().id, 32);
+    assert_eq!(d.a.comp.as_ref().unwrap().items[0].emoji.as_ref().unwrap().id, 32);
 }
 
 #[test]
@@ -3010,7 +3057,7 @@ fn a_search_shows_what_it_found_last_time_until_the_answer_comes() {
     d.open(GENERAL, 990..1001);
     let find = |d: &mut Desk| {
         d.a.search = Some(Search { q: "tea".into(), ..Default::default() });
-        d.a.find(false);
+        d.a.find(None);
     };
     let answer = |d: &mut Desk, ids: &[Id]| {
         let key = d.a.search.as_ref().unwrap().key.clone();
@@ -3491,4 +3538,175 @@ fn a_post_shows_nothing_of_a_deleted_or_blocked_first_message() {
     assert!(shows(&mut d, false, false));
     assert!(!shows(&mut d, true, false));
     assert!(!shows(&mut d, false, true));
+}
+
+/// The settings of the first server, which is ours, with a change to a role that isn't saved.
+fn settings_with_a_change(page: crate::admin::Page) -> Desk {
+    use crate::admin::desk::Of;
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let g = d.a.d.guilds.iter_mut().find(|g| g.id == TEA).unwrap();
+    g.owner = ME;
+    g.roles.insert(50, Role { id: 50, name: "Helpers".into(), ..Default::default() });
+    g.roles.insert(51, Role { id: 51, name: "Guides".into(), ..Default::default() });
+    d.a.admin(TEA, page);
+    d.a.desk_set(Of::Role(50), "name", json!("Hosts"));
+    assert!(unsaved(&d));
+    d
+}
+
+fn unsaved(d: &Desk) -> bool {
+    use crate::admin::desk::Of;
+    d.a.window_ref().is_some_and(|a| a.desk.has(Of::Role(50), "name"))
+}
+
+#[test]
+fn no_shortcut_throws_unsaved_settings_away() {
+    use crate::keys::Cmd;
+    let mut d = settings_with_a_change(crate::admin::Page::Roles);
+    d.open_trail();
+    for cmd in [
+        Cmd::Saved,
+        Cmd::Emoji,
+        Cmd::Gifs,
+        Cmd::Inbox,
+        Cmd::Search,
+        Cmd::Find,
+        Cmd::Settings,
+        Cmd::Themes,
+        Cmd::Shortcuts,
+        Cmd::People,
+        Cmd::Mods,
+        Cmd::Back,
+        Cmd::Forward,
+    ] {
+        d.a.run_command(cmd);
+        assert!(unsaved(&d), "{cmd:?} lost them");
+    }
+    for act in [Act::Message(MIRA), Act::Mod(crate::modview::Do::Show(MIRA, 0))] {
+        let name = format!("{act:?}");
+        d.a.act(act);
+        assert!(unsaved(&d), "{name} lost them");
+    }
+}
+
+#[test]
+fn a_deleted_channel_takes_only_its_own_changes_along() {
+    use crate::admin::{desk::Of, Page};
+    let mut d = settings_with_a_change(Page::Channel(RANDOM));
+    d.a.desk_set(Of::Channel(RANDOM), "name", json!("other"));
+    d.on(Ev::ChannelDel(RANDOM));
+    assert!(unsaved(&d));
+    let a = d.a.window_ref().unwrap();
+    assert!(a.page == Page::Channels && !a.desk.changed(Of::Channel(RANDOM)));
+    // With nothing to lose the window closes, as before.
+    let mut d = desk();
+    d.a.admin(TEA, Page::Channel(RANDOM));
+    d.on(Ev::ChannelDel(RANDOM));
+    assert!(d.a.window_ref().is_none());
+}
+
+#[test]
+fn rules_go_with_their_role_and_when_they_were_replaced() {
+    use crate::admin::desk::{News, Of};
+    let mut d = settings_with_a_change(crate::admin::Page::Roles);
+    for chan in [GENERAL, RANDOM] {
+        for who in [50, 51] {
+            d.a.desk_set(Of::Channel(chan), &format!("rule:{who}"), json!({"type": 0, "allow": "1024", "deny": "0"}));
+        }
+    }
+    let has = |d: &Desk, chan, who| d.a.window_ref().unwrap().desk.has(Of::Channel(chan), &format!("rule:{who}"));
+    d.on(Ev::Desk(TEA, Box::new(News::Ruled(GENERAL, 51))));
+    assert!(!has(&d, GENERAL, 51) && has(&d, RANDOM, 51) && has(&d, GENERAL, 50));
+    d.on(Ev::RoleDel { guild: TEA, role: 50 });
+    assert!(!has(&d, GENERAL, 50) && !has(&d, RANDOM, 50) && has(&d, RANDOM, 51));
+}
+
+#[test]
+fn a_failed_save_is_told_after_the_settings_were_closed() {
+    use crate::admin::desk::News;
+    let mut d = desk();
+    d.on(Ev::Desk(TEA, Box::new(News::Saved(vec![], None))));
+    assert!(d.a.toast.is_none());
+    d.on(Ev::Desk(TEA, Box::new(News::Saved(vec![], Some("No room.".into())))));
+    assert_eq!(d.a.toast.as_ref().unwrap().0, "Not everything was saved: No room.");
+}
+
+#[test]
+fn an_empty_field_brings_nothing_back_from_another() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    let ctrl = |a: &mut App, key: &str| {
+        a.key(KeyIn { k: K::Char, text: key.into(), ctrl: true, shift: false, alt: false });
+    };
+    let back = |a: &mut App| a.key(KeyIn { k: K::Back, text: String::new(), ctrl: false, shift: false, alt: false });
+    // Notes about two people, which are editors.
+    let note = |a: &App| a.note_words();
+    d.a.act(Act::EditNote(MIRA));
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    assert_eq!(note(&d.a), "");
+    d.a.act(Act::Close);
+    d.a.act(Act::EditNote(ME));
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "");
+    // In the same one it comes back, also after something was pasted.
+    d.a.typed("one ");
+    d.a.pasted("two");
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "one ");
+    ctrl(&mut d.a, "z");
+    assert_eq!(note(&d.a), "");
+    d.a.act(Act::Close);
+    // Search and the switcher, which are lines.
+    d.a.act(Act::Search);
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    d.a.act(Act::Switcher);
+    ctrl(&mut d.a, "z");
+    assert!(matches!(&d.a.popup, Some(Popup::Switcher { q, .. }) if q.is_empty()));
+    d.a.act(Act::Close);
+    // The same question about two things, and the same place on two pages.
+    let ask = |path: &str| {
+        let r = crate::admin::req("POST", path.into(), Value::Null, "");
+        let Act::Ask(a) = crate::admin::ask("Name".into(), "", "", "name", r) else { panic!() };
+        Popup::Ask(*a)
+    };
+    d.a.popup = Some(ask("/one"));
+    d.a.typed("secret");
+    ctrl(&mut d.a, "a");
+    back(&mut d.a);
+    d.a.popup = Some(ask("/two"));
+    ctrl(&mut d.a, "z");
+    assert!(matches!(&d.a.popup, Some(Popup::Ask(a)) if a.q.is_empty()));
+}
+
+#[test]
+fn a_filter_that_was_clicked_can_be_undone() {
+    let mut d = desk();
+    d.open(GENERAL, 990..1001);
+    d.a.typed("a draft");
+    d.a.key(KeyIn { k: K::Left, text: String::new(), ctrl: false, shift: false, alt: false });
+    d.a.act(Act::Search);
+    d.a.act(Act::SearchTool(crate::find::Tool::Add("from:")));
+    assert_eq!(d.a.search.as_ref().unwrap().q, "from:");
+    d.a.key(KeyIn { k: K::Char, text: "z".into(), ctrl: true, shift: false, alt: false });
+    assert_eq!(d.a.search.as_ref().unwrap().q, "");
+}
+
+#[test]
+fn a_closed_strip_is_of_one_account_and_of_one_pause() {
+    let mut d = desk();
+    d.a.cfg.shut = ["invites:10", "mfa:10", "notice:7"].map(String::from).into();
+    let mut paused = ready();
+    paused["guilds"][0]["properties"]["features"] = json!(["INVITES_DISABLED"]);
+    d.on(Ev::Ready(Box::new(from(paused))));
+    assert!(d.a.cfg.shut.contains("invites:10") && !d.a.cfg.shut.contains("mfa:10"));
+    // Invites were enabled again while nyxr was closed.
+    d.on(Ev::Ready(Box::new(from(ready()))));
+    assert_eq!(d.a.cfg.shut, ["notice:7"].map(String::from).into());
+    d.a.cfg.settle(Default::default());
+    assert!(d.a.cfg.shut.is_empty());
 }

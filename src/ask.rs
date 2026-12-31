@@ -64,8 +64,10 @@ impl Asker {
         self.out.iter_mut().for_each(|r| r.due = now);
     }
 
-    pub fn answered(&mut self, nonce: u64) {
-        self.out.retain(|r| r.nonce != nonce);
+    /// Gives everyone that the answer is about.
+    pub fn answered(&mut self, nonce: u64) -> Vec<Id> {
+        let at = self.out.iter().position(|r| r.nonce == nonce);
+        at.map_or(vec![], |i| self.out.remove(i).users)
     }
 
     fn room(&mut self, now: Instant, most: usize) -> bool {

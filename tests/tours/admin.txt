@@ -18,36 +18,52 @@ press Do(*PUT*8001
 wait 400
 shot person-roles.png
 check person
-press Admin(*Roles
+press Admin(*Roles)
 wait 200
-press Ask(*New role
-type Night watch
-key enter
+press Desk(NewRole
 wait 500
+key ctrl+a
+type Night watch
+shot role-new.png
+press Desk(Save
+wait 500
+press Admin(*Roles)
+wait 200
 shot roles.png
 press Admin(*Role(8000))
 wait 200
 shot role.png
-press Do(*mentionable
-wait 400
-press Ask(*Colour of
-key ctrl+back
+press Desk(Set(*mentionable
+press Desk(Focus(*"color"
+key ctrl+a
 type #ff8800
-shot ask.png
-press Answer
-wait 500
+shot role-changed.png
 check role
-press Do(*Role {*bit: 54, on: true
+press Desk(Tab(1
+type mention every
+press Desk(Set(*"perm:17"
+key ctrl+a
+type create invites
+press Desk(Set(*"perm:0"
+key ctrl+a
+key back
+shot role-powers.png
+press Desk(Save
 wait 500
-press Do(*Role {*bit: 0, on: true
+check powers
+press Desk(Tab(2
 wait 500
+type mir
+wait 700
+shot role-members.png
+press Do(*PUT*1001/roles/8000
+wait 600
+press Admin(*Roles)
 press Admin(*Channels
 wait 200
-press Order(New(
-wait 100
-shot newchannel.png
-press Ask(*title: "New text channel"
+press NewChan(Open(*, 0, false
 type field-notes
+shot newchannel.png
 key enter
 wait 500
 shot channels.png

@@ -1,0 +1,35 @@
+size 1240 860
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+press Voice(
+wait 900
+press Profile(1003)
+wait 900
+shot profile-stream-card.png
+check card
+press ProfileTab(1)
+wait 200
+shot profile-stream-common.png
+check common
+press ProfileTab(0)
+wait 200
+shot profile-stream-page.png
+check page
+theme dusk
+wait 200
+shot profile-stream-dusk.png
+size 520 760
+shot profile-stream-narrow.png
+check narrow
+size 1240 860
+theme wired
+hover Watch("c1003
+press Watch("c1003
+wait 300
+feeds watched
+press Leave

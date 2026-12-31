@@ -8,6 +8,134 @@
   still like a video.
 - Older messages show their date beside the time, in every layout.
 
+**Mentions, emoji and search**
+
+- Typing @ lists people with their picture, nickname and full username. The people who wrote
+  last in the channel come first.
+- A mention or an emoji in the message box looks as it will in the chat, also when you type a
+  username or `<@ID>` by hand. Click one for the profile. Backspace turns it into the text
+  that was there before.
+- "from:", "mentions:" and "in:" take IDs, and so does Ctrl+K. The people offered have their
+  picture and full username. "in:" begins with this channel and the ones you opened last.
+- What a search finds has pages, with buttons above and below the messages, so nobody has to
+  scroll back up. The mod view has the same for what someone wrote, now called "Message
+  History", with how many messages there are.
+- Search results, pins and the mod view show the line about what a message answers. Click it
+  to go there.
+- Ctrl+K shows the picture and the full username of people, and the picture of groups.
+- Resting the pointer on a link shows its address.
+- People a bot mentions no longer show as "@unknown user" while nyxr doesn't know them yet.
+
+**Closer to Fluxer**
+
+- Text files in messages have a card with a preview that scrolls by itself. Its buttons open
+  the whole file, copy it or change the language it is coloured as. Files that expire say when.
+- Thin scroll bars for servers, channels, members, messages, search results and threads. Drag
+  one to go further at once.
+- Crossed out text has one thin line through words, mentions and emoji. Plain words between
+  two crossed out ones are no longer crossed out as well.
+- The buttons in the message box lead straight from one menu to the next.
+- Favourite films saved from a link show a preview.
+- Videos and other files have a download button.
+- A reaction of yours that a bot takes away at once no longer stays on show.
+
+- A strip above the channel says when a server has paused its invites, when it asks its
+  moderators for two-factor authentication, when your email address isn't confirmed or your
+  account is limited, and what those who run Fluxer announce. You can close each one.
+- Right-click what you are writing for undo, redo, cut, copy, paste and select all.
+- Ctrl+Z and Ctrl+Shift+Z work in every field, such as search, not only in the message box.
+- Hold Shift while you click to delete a message, revoke an invite and the like without a
+  question. Channels, roles, servers and people always need an answer.
+- The notice about new messages goes from side to side, so that no message shows beside it.
+  It has a button to mark them as read.
+- Scroll bars are darker until you use them.
+
+**Profiles**
+
+- The card opens beside the name you click, and covers neither the voice channels nor the
+  members.
+- The card and the page have a new design. The parts stand in boxes, the page has two
+  columns where there is room, and badges, roles and things in common no longer look like
+  one long text.
+- The profile of someone who shares their screen shows a preview of it, and in the same call
+  you can watch it from there.
+- Servers and friends in common have their pictures on the card. Click them for the list.
+- Click a username to copy it. "Copy ID" and "Copy username" are now under More.
+
+**Server settings**
+
+- The settings of a server look and work like Fluxer's: pages with icons on the left, and
+  switches, sliders and pictures on the right. Nothing is sent until you press "Save
+  changes". What you changed stays while you look at other pages, and the window doesn't
+  close before you save or reset.
+- Overview has the name, all pictures with a preview, where joins are announced, default
+  notifications and the voice channel for people who went quiet. Moderation has who may write,
+  the media filter, 18+, content warnings and two-factor authentication for moderators.
+- Roles show how many people have them. A role has pages for its look, with colours, a picture
+  or an emoji and an example, for its permissions, each explained and with a search, and for
+  its members, where you can add people. You can duplicate a role.
+- Every channel and category has settings of its own: name, topic, slow mode, threads, age
+  restriction and content warning, and for voice the sound quality, room, region and devices.
+- Permissions of a channel list everyone who has some of their own. Deny, leave open or allow
+  each one, make a channel private with one switch, or use what its category says.
+- "Create channel" and "Create category" are in the menu of a server. Choose the kind, and who
+  gets into a private one. A channel can also be a link to a website. You can duplicate a channel.
+- Pause invites, see the invites of one channel, transfer a server to someone else or delete
+  it. The last two ask who you are first.
+
+**Voice**
+
+- Clicking another voice channel of the same server while in one goes there. It only ended
+  the call before. If you can't get in, you stay where you were.
+- Cameras above 720p work on Linux and go out smaller, such as the virtual camera of OBS. If
+  that one is off, nyxr says so.
+- Click the camera beside a name in your call to watch the cameras.
+- The voice overview has a box for each person and one for each stream. Pick the streams you
+  want to watch, up to 10 at once.
+- Streams have a preview before you watch them, in the overview, in profiles and while the
+  pointer rests on "live".
+- The box of a person has a colour from their picture, chosen so that the picture and the
+  other boxes stand out from it.
+- Click an enlarged box in the overview to go back to all of them. A double click fills the
+  window.
+- Others see a preview of your screen before they watch it. It isn't encrypted. Settings,
+  Voice can turn it off.
+- The computer doesn't go to sleep during a call. While you share your screen, have your
+  camera on or watch video, the screen stays on and doesn't lock either.
+- A folded category shows who is in its voice channels. Rest the pointer on a picture for the
+  name and the channel.
+- Settings, Notifications can play the sounds of the official app instead of nyxr's own.
+- People keep their pictures while the overview is in a window of its own.
+- The overview can show only streams, or only cameras and streams, and put recent talkers first.
+- A graph behind each picture shows how loud someone talks. It can be turned off in Settings,
+  under Voice.
+- Streams run much more smoothly. nyxr drew at most about 40 pictures a second and showed each
+  one the moment it came. Now it shows all 60, evenly, and waits just as long as the
+  connection needs: hardly at all on a good one, up to a quarter of a second on a bad one.
+- Pictures that get lost on the way are asked for sooner, so that a stream no longer stops.
+- On Linux nyxr shows AV1, H.265 and VP9 too, also encrypted. Before, everyone in the call got
+  H.264 or VP8 because of nyxr, which is less sharp. A computer that is too slow for one of
+  them goes back to those by itself, until the next call.
+- Several streams side by side are drawn up to three times as fast.
+- The colours of streams in BT.709 are right.
+- The size of a stream and how many pictures a second are shown stand next to its volume, such
+  as "1080p 60 FPS". Both follow the stream as it gets better or worse. While nothing moves
+  on the screen there is only the size.
+- Someone who lost their connection and came back to a voice channel no longer stays listed
+  there after they leave.
+
+**Reporting a problem**
+
+- Settings, About has "Report a problem". It saves a picture of the window and what nyxr
+  was doing in a folder, and asks what happened, what you expected and how to make it
+  happen again. The ten newest reports are kept.
+- "Report on GitHub" copies the report as text and opens nyxr's bug page to paste it into.
+  Servers, channels and people have letters in it instead of their IDs, and the picture is
+  left out, as it shows your messages. nyxr sends nothing by itself.
+- A switch there puts a "Something's wrong" button beside the settings button. While it is
+  on, reports also have the requests, errors and who joined or left voice in the last five
+  minutes, without your session or what anyone wrote. Reporting a problem can have a key in Settings, Keys.
+
 ## 0.9.0
 
 - Watch several shared screens side by side, up to four at a time. Press **Choose

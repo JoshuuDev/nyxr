@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 impl Search {
-    pub fn has_more(&self) -> bool {
-        self.before.is_some() || self.hits.len() < self.total as usize
+    /// Whether there are more pins.
+    pub fn pin_page(&self) -> bool {
+        self.before.is_some()
     }
 
     fn append_pins(&mut self, p: Pins) {
@@ -53,6 +54,7 @@ impl App {
     pub fn pins_came(&mut self, now: Instant, result: Result<Pins, String>) {
         for i in result.iter().flat_map(|p| &p.items) {
             self.learn(&i.message);
+            self.ask_named(&i.message, 0);
         }
         // A picture from one of them may be open above them.
         let top = self.popup.as_mut().filter(|p| p.stays());
@@ -63,15 +65,7 @@ impl App {
         s.busy = false;
         s.pin_request = None;
         match result {
-            Ok(p) => {
-                let guild = self.d.channels.get(&self.chan).map_or(0, |c| c.guild_id);
-                for i in &p.items {
-                    if i.message.webhook_id == 0 {
-                        self.ask.want(guild, i.message.author.id);
-                    }
-                }
-                s.append_pins(p);
-            }
+            Ok(p) => s.append_pins(p),
             Err(e) => s.error = Some(e),
         }
         self.all();
@@ -92,9 +86,9 @@ mod tests {
         assert_eq!(s.before.as_deref(), Some("new"));
         s.append_pins(page(5, "older", true));
         assert_eq!(s.hits.len(), 1);
-        assert!(s.has_more());
+        assert!(s.pin_page());
         s.append_pins(page(9, "last", false));
         assert_eq!(s.hits.len(), 2);
-        assert!(!s.has_more());
+        assert!(!s.pin_page());
     }
 }

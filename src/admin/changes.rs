@@ -5,12 +5,10 @@ use super::*;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Change {
-    Role { guild: Id, role: Id, bit: u8, on: bool },
     Channel { chan: Id, who: Id, before: (u64, u64) },
-    Joins(bool),
 }
 
-fn replace(bits: u64, bit: u8, on: bool) -> u64 {
+pub(super) fn replace(bits: u64, bit: u8, on: bool) -> u64 {
     if on {
         bits | (1 << bit)
     } else {
@@ -34,22 +32,13 @@ impl Req {
 }
 
 impl Change {
-    pub(super) fn send(self, mut r: Req, h: &crate::net::Http) -> Result<&'static str, String> {
+    pub(super) fn send(self, r: Req, h: &crate::net::Http) -> Result<&'static str, String> {
         match self {
-            Change::Role { guild, role, bit, on } => {
-                let roles = h.get::<Vec<Role>>(&format!("/guilds/{guild}/roles"))?;
-                let target = roles.iter().find(|r| r.id == role).ok_or("This role was deleted.")?;
-                r.body["permissions"] = json!(replace(target.permissions, bit, on).to_string());
-            }
             Change::Channel { chan, who, before } => {
                 let c = h.get::<Channel>(&format!("/channels/{chan}"))?;
                 if current(&c, who) != before {
                     return Err("Channel permissions changed. Check them and try again.".into());
                 }
-            }
-            Change::Joins(suppress) => {
-                let o = h.get::<crate::server::Overview>(&r.path)?;
-                r.body["system_channel_flags"] = json!(replace(o.system_channel_flags, 0, suppress));
             }
         }
         let body = (!r.body.is_null()).then_some(r.body);
@@ -72,7 +61,7 @@ mod tests {
                 "permission_overwrites":[{"id":"42","allow":value,"deny":"2048"}]}))
             .unwrap();
             let req = req("DELETE", String::new(), Value::Null, "").overwrite(&c, 42);
-            let Change::Channel { before, .. } = *req.change.unwrap() else { panic!() };
+            let Change::Channel { before, .. } = *req.change.unwrap();
             assert_eq!(before, (bits, 2048));
             c.permission_overwrites[0].allow ^= 1 << 55;
             assert_ne!(before, current(&c, 42));

@@ -1,5 +1,5 @@
 //! Fluxer derives profile activity from visible voice states.
-use super::{Act, App, Data, Face, Id, Part, Pk, Rect, VoiceState};
+use super::{Data, Id, VoiceState};
 
 impl Data {
     /// Prefer the current server and then a shared screen. A voice state
@@ -26,7 +26,8 @@ impl Data {
             .min_by_key(|v| (v.guild_id != guild, !v.self_stream, !v.self_video, v.channel_id))
     }
 
-    pub(crate) fn activity_label(&self, v: &VoiceState) -> String {
+    /// What they do there, and the name of the place if it has one.
+    pub(crate) fn activity_words(&self, v: &VoiceState) -> (&'static str, Option<String>) {
         let c = &self.channels[&v.channel_id];
         let what = if v.self_stream {
             "Sharing screen"
@@ -37,44 +38,14 @@ impl Data {
         } else {
             "In a call"
         };
-        if c.kind == 1 {
-            what.into()
-        } else {
-            format!("{what} in {}", self.chan_name(c.id))
-        }
+        (what, (c.kind != 1).then(|| self.chan_name(c.id)))
     }
-}
 
-impl App {
-    pub(super) fn profile_activity(&self, out: &mut Vec<Part>, user: Id, guild: Id, at: Rect) -> i32 {
-        if self.cfg.streamer || user == self.d.me.id {
-            return 0;
+    pub(crate) fn activity_label(&self, v: &VoiceState) -> String {
+        match self.activity_words(v) {
+            (what, Some(place)) => format!("{what} in {place}"),
+            (what, None) => what.into(),
         }
-        let Some(v) = self.d.activity(user, guild) else { return 0 };
-        let ch = &self.d.channels[&v.channel_id];
-        let picture = match self.d.guild(v.guild_id) {
-            Some(g) => {
-                let url = (!g.icon.is_empty())
-                    .then(|| format!("{}/icons/{}/{}.webp?size=128&animated=false", self.net.http.media, g.id, g.icon));
-                Pk::Icon(url, g.name.clone(), g.id)
-            }
-            None if ch.kind == 1 => Pk::Avatar(Box::new(ch.recipients[0].clone())),
-            None => Pk::Icon(self.group_picture(ch), self.d.chan_name(ch.id), ch.id),
-        };
-        let label = self.d.activity_label(v);
-        let sub = self.d.guild(v.guild_id).map_or("Direct messages", |g| g.name.as_str());
-        let c = &self.theme.colors;
-        let size = self.px(32.0);
-        let pad = self.px(8.0);
-        let r = Rect { h: size + pad, ..at };
-        let rad = self.px(self.theme.shape.radius as f32);
-        out.push(Part { r, k: Pk::Hover(rad), act: Some(Act::Activity(user, ch.id)) });
-        out.push(Part { r: Rect::new(r.x, r.y + pad / 2, size, size), k: picture, act: None });
-        let mut line = Rect::new(r.x + size + pad, r.y, r.w - size - pad, r.h / 2);
-        out.push(Part { r: line, k: Pk::Label(label, Face::Name, c.accent), act: None });
-        line.y += line.h;
-        out.push(Part { r: line, k: Pk::Label(sub.into(), Face::Small, c.muted), act: None });
-        r.h + pad
     }
 }
 

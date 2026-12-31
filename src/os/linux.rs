@@ -13,6 +13,19 @@ use std::sync::Arc;
 
 pub const NAME: &str = "Linux";
 
+/// The distribution and desktop, such as `Fedora Linux 43, KDE on wayland`.
+pub fn system() -> String {
+    let release = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let field = |k| release.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim_matches(['"', '\'']));
+    let mut name = field("PRETTY_NAME=").unwrap_or(NAME).to_string();
+    // Some leave the version out of it.
+    if let Some(v) = field("VERSION_ID=").filter(|_| !name.contains(|c: char| c.is_ascii_digit())) {
+        name = format!("{name} {v}");
+    }
+    let var = |k| std::env::var(k).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "unknown".into());
+    format!("{name}, {} on {}", var("XDG_CURRENT_DESKTOP"), var("XDG_SESSION_TYPE"))
+}
+
 // ---- the program ----
 
 /// Called first, before any other thread exists.

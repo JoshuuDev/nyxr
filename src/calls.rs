@@ -15,7 +15,9 @@ use crate::canvas::{Canvas, Color, Rect};
 use crate::icons::Sign;
 use crate::model::*;
 use crate::net::Ev;
+use crate::os::Awake;
 use crate::talk::{MIC, NOISE, OUTPUT, SOUNDS};
+use crate::trace;
 use crate::view::display::{Change, SATURATION};
 use crate::view::Face;
 use crate::voice::{self, Choice, Cue, Grant, News, Ports};
@@ -105,6 +107,8 @@ pub struct InCall {
     since: Option<Instant>,
     minutes: u64,
     ping: Option<u64>,
+    /// The channel we walk over from, until Fluxer lets us into the other one.
+    from: Option<Id>,
     /// When to stop waiting for Fluxer's answer.
     pub until: Option<Instant>,
     /// When to ask again to be let into a full stage.
@@ -121,7 +125,7 @@ impl InCall {
         (self.chan, self.no, self.live, self.broken) = (chan, no, false, false);
         self.greeted = None;
         (self.since, self.minutes, self.ping) = (None, 0, None);
-        self.queued = None;
+        (self.queued, self.from) = (None, None);
         self.until = Some(Instant::now() + ANSWER);
     }
 
@@ -165,6 +169,10 @@ impl InCall {
             ("Turn on camera".into(), Act::Camera)
         }
     }
+    /// Our own screen, as the others see it.
+    pub fn own_screen(&self) -> Option<Arc<voice::Screen>> {
+        self.own.clone()
+    }
     pub fn sharing(&self) -> bool {
         self.sending
     }
@@ -194,6 +202,19 @@ pub struct Voices {
     pub hidden: bool,
     /// Who is talking in our call.
     pub talking: Vec<Id>,
+    /// When someone began to talk after a pause, and when they were heard last.
+    pub spoke: std::collections::HashMap<Id, (Instant, Instant)>,
+    /// What streams show before they are watched, by connection.
+    pub shots: std::collections::HashMap<String, crate::watch::Shot>,
+    /// The picture of our own stream that Fluxer has.
+    pub sent: Option<crate::watch::Sent>,
+    /// Whoever sends those of a stream, by its name.
+    pub sender: Option<(String, std::sync::mpsc::Sender<crate::watch::Say>)>,
+    /// One that is being removed, and how many there were.
+    pub going: Option<crate::watch::Going>,
+    pub goings: u64,
+    pub graph: crate::watch::Graph,
+    pub tones: crate::watch::Tones,
     /// A call that rings here, until when, and its sound.
     pub ring: Option<(Id, Instant, Option<voice::Chime>)>,
     alerted: Option<(Id, Id)>,
@@ -252,11 +273,53 @@ impl Data {
             Some(old) if old.version > v.version => false,
             Some(old) if *old == v => false,
             _ => {
+                self.came_back(&v);
                 self.voices.insert(v.connection_id.clone(), v);
                 true
             }
         }
     }
+
+    /// An app that lost its connection comes back to the channel with a new one, and Fluxer
+    /// may not say that the old one is gone. Our own calls look after themselves.
+    fn came_back(&mut self, v: &VoiceState) {
+        if v.session_id.is_empty() || v.user_id == self.me.id {
+            return;
+        }
+        self.voices.retain(|conn, o| {
+            let old = *conn != v.connection_id
+                && (o.user_id, o.channel_id) == (v.user_id, v.channel_id)
+                && o.session_id == v.session_id;
+            if old {
+                let (user, chan) = (o.user_id, o.channel_id);
+                trace::note(|| {
+                    format!("voice: /users/{user} came back to /channels/{chan}, dropped connection {}", tail(conn))
+                });
+            }
+            !old
+        });
+    }
+
+    /// What a report says of someone who came, left or moved. `was` is where this connection
+    /// was before. Nothing else about them is noted.
+    fn went(&self, was: Id, user: Id, chan: Id, conn: &str) -> Option<String> {
+        let what = match (was, chan) {
+            (0, 0) => "left, but wasn't known to be there".into(),
+            (0, _) => format!("came to /channels/{chan}"),
+            (_, 0) => format!("left /channels/{was}"),
+            _ if was == chan => return None,
+            _ => format!("moved from /channels/{was} to /channels/{chan}"),
+        };
+        let at = if chan == 0 { was } else { chan };
+        let there = self.voices.values().filter(|v| v.user_id == user && v.channel_id == at && at != 0).count();
+        Some(format!("voice: /users/{user} {what}, connection {}, {there} of theirs there now", tail(conn)))
+    }
+}
+
+/// Enough of a connection's name to tell it from the others.
+fn tail(conn: &str) -> String {
+    let from = conn.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+    format!("…{}", &conn[from..])
 }
 
 /// What to say when joining is refused, or None for what is no refusal.
@@ -456,6 +519,7 @@ impl App {
         if let Some(c) = self.voice.call.as_mut().filter(|c| c.share.is_some()) {
             let sent = c.sending;
             c.stop_share();
+            self.upload_end();
             if sent {
                 self.tell_voice();
             }
@@ -477,13 +541,16 @@ impl App {
             return self.say("You can't join this voice channel.");
         }
         self.voice.ring = None;
+        self.upload_end();
         let until = Some(Instant::now() + ANSWER);
         match &mut self.voice.call {
             // Within a server, and with an answer to the last request, one can walk over.
             Some(v) if v.guild == guild && guild != 0 && !v.conn.is_empty() => {
                 self.watch = None;
                 self.voice.count += 1;
+                let from = v.from.unwrap_or(v.chan);
                 v.wait_for_room(chan, self.voice.count);
+                v.from = Some(from);
             }
             _ => {
                 self.quit();
@@ -514,6 +581,7 @@ impl App {
                     since: None,
                     minutes: 0,
                     ping: None,
+                    from: None,
                     until,
                     queued: None,
                 });
@@ -548,10 +616,29 @@ impl App {
         }
     }
 
+    /// How awake the computer has to stay. A call goes on while the screen is off, but what
+    /// is shared or watched needs it. Video that is out of sight doesn't.
+    pub fn wakefulness(&self) -> Awake {
+        let Some(c) = &self.voice.call else { return Awake::Off };
+        let watching = || self.watch.as_ref().is_some_and(|w| w.wanted().iter().any(|(s, _)| !s.portrait));
+        if c.share.is_some() || c.camera.is_some() || watching() {
+            Awake::Screen
+        } else {
+            Awake::System
+        }
+    }
+
+    pub fn stay_awake(&mut self) {
+        let level = self.wakefulness();
+        self.awake.set(level, !self.headless);
+    }
+
     /// Leaves without a sound. Says whether we really were in the call.
     fn quit(&mut self) -> bool {
+        self.upload_end();
         let Some(c) = self.voice.call.take() else { return false };
         self.watch = None;
+        self.voice.tones = Default::default();
         self.stop_invites(&c);
         let conn = (!c.conn.is_empty()).then_some(&c.conn);
         let guild = (c.guild != 0).then(|| c.guild.to_string());
@@ -624,7 +711,7 @@ impl App {
         let volumes =
             self.cfg.volumes.keys().chain(&self.cfg.local_mutes).map(|&u| (u, self.volume(u) as f32 / 100.0)).collect();
         let Some(c) = self.voice.call.as_mut().filter(|c| c.chan == w.channel_id) else { return };
-        (c.conn, c.until, c.queued) = (w.connection_id, None, None);
+        (c.conn, c.until, c.queued, c.from) = (w.connection_id, None, None, None);
         if w.endpoint.is_empty() || w.token.is_empty() {
             return self.hung_up("This call goes directly between people, which nyxr can't do yet.");
         }
@@ -743,6 +830,7 @@ impl App {
             News::Picture => return self.watch_news(),
             News::Preview => {
                 self.dirty = self.dirty.union(&c.own_at);
+                self.own_box_news();
                 return;
             }
             News::Talking(mut who, own) => {
@@ -751,6 +839,7 @@ impl App {
                     who.push(me);
                 }
                 if who != self.voice.talking {
+                    self.heard(&who);
                     self.voice.talking = who;
                     self.speakers_changed();
                     self.dirty = self.dirty.union(&self.area_side);
@@ -778,6 +867,7 @@ impl App {
         let ours = self.voice.call.as_ref().is_some_and(|c| !c.conn.is_empty() && c.conn == v.connection_id);
         let (chan, muted) = (v.channel_id, v.mute);
         let old = self.d.voices.get(&v.connection_id);
+        let was_in = old.map_or(0, |o| o.channel_id);
         if chan != 0 && old.is_some_and(|o| o.version > v.version) {
             return;
         }
@@ -785,7 +875,14 @@ impl App {
         let was = old.is_some_and(|o| o.mute);
         let before = self.company().filter(|_| !ours);
         let part = self.my_part().filter(|_| ours && chan != 0);
+        // Only of the server that is open or has our call. Others would crowd out the rest.
+        let near =
+            v.guild_id == self.guild_of(self.chan) || self.voice.call.as_ref().is_some_and(|c| c.guild == v.guild_id);
+        let (user, conn) = (v.user_id, v.connection_id.clone());
         let changed = self.d.heard_of(v);
+        if let Some(line) = near.then(|| self.d.went(was_in, user, chan, &conn)).flatten() {
+            trace::note(|| line);
+        }
         if changed && ours && chan != 0 {
             if self.d.gate(chan).is_some() {
                 self.leave();
@@ -818,6 +915,12 @@ impl App {
             self.check_watch();
         }
         if !ours {
+            return;
+        }
+        // When we walk over to another channel, Fluxer first ends the old connection and then
+        // lets us in with a new one.
+        if let Some(c) = self.voice.call.as_mut().filter(|c| chan == 0 && c.until.is_some() && c.chan != was_in) {
+            c.conn.clear();
             return;
         }
         self.part_changed(part);
@@ -869,7 +972,11 @@ impl App {
             None if fresh && rings && !here && self.d.set.status != "dnd" => {
                 self.voice.alerted = Some((id, c.message_id));
                 let quiet = self.headless || self.cfg.streamer || !self.cfg.call_sounds || self.cfg.sound_volume == 0;
-                let sound = if quiet { None } else { voice::Chime::ring(&self.cfg.out, self.cfg.sound_volume) };
+                let sound = if quiet {
+                    None
+                } else {
+                    voice::Chime::ring(&self.cfg.out, self.cfg.sound_volume, self.cfg.fluxer_sounds)
+                };
                 self.voice.ring = Some((id, Instant::now() + RING, sound));
                 let who = self.d.chan_name(id);
                 self.ring_notice(&who, id);
@@ -898,9 +1005,14 @@ impl App {
             self.stop_camera();
             return self.say("Fluxer allows up to 25 cameras.");
         }
-        let waiting = self.voice.call.as_ref().is_some_and(|c| c.until.is_some());
-        if let Some(why) = refusal(code).filter(|_| waiting) {
-            self.hung_up(why);
+        let Some(call) = self.voice.call.as_ref().filter(|c| c.until.is_some()) else { return };
+        let Some(why) = refusal(code) else { return };
+        // Whoever can't walk over stays where they were.
+        let from = call.from;
+        self.hung_up(why);
+        if let Some(chan) = from {
+            self.join(chan);
+            self.say(why);
         }
     }
 
@@ -1575,8 +1687,17 @@ mod tests {
     }
 
     pub(super) fn sharing() -> (App, std::sync::mpsc::Receiver<Value>) {
-        let (net, _, sent) = crate::net::fake("http://127.0.0.1:1".into());
+        let (a, _, sent) = sharing_at("http://127.0.0.1:1".into());
+        (a, sent)
+    }
+
+    type Sharing = (App, std::sync::mpsc::Receiver<Ev>, std::sync::mpsc::Receiver<Value>);
+    fn sharing_at(api: String) -> Sharing {
+        let (net, ev, sent) = crate::net::fake(api);
+        net.http.set_token("mine");
         let mut a = App::new(net, crate::app::Config::load(), 1.);
+        // Tests have no settings folder, which isn't what these are about.
+        a.cfg.settings_unreadable = false;
         a.headless = true;
         a.offline = None;
         for id in [1, 2] {
@@ -1595,7 +1716,169 @@ mod tests {
         let c = a.voice.call.as_ref().unwrap();
         assert!(c.video && c.sending);
         sent.try_iter().for_each(drop);
-        (a, sent)
+        (a, ev, sent)
+    }
+
+    /// Notes what is asked of it, with whose session. The removal of a picture takes a while,
+    /// and the first ones may fail.
+    fn api(mut failures: usize) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let (mut all, mut buf) = (Vec::new(), [0u8; 65536]);
+                let text = loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    all.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&all).to_lowercase();
+                    let long = text.split("content-length: ").nth(1).and_then(|t| t.split("\r\n").next()?.parse().ok());
+                    let there = text.split_once("\r\n\r\n").map(|t| t.1.len());
+                    if n == 0 || there.is_some_and(|n| n >= long.unwrap_or(0)) {
+                        break text;
+                    }
+                };
+                let who = text.split("authorization: ").nth(1).and_then(|t| t.lines().next()).unwrap_or("nobody");
+                if text.starts_with("delete") {
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                let _ = tx.send(format!("{} {who}", text.split(' ').take(2).collect::<Vec<_>>().join(" ")));
+                let fails = text.starts_with("delete") && failures > 0;
+                failures -= usize::from(fails);
+                let status = if fails { "503 Busy" } else { "204 No Content" };
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        (at, rx)
+    }
+
+    /// Lets the time pass as the window does: `tick` only comes when it is due.
+    fn pass(a: &mut App, ev: &std::sync::mpsc::Receiver<Ev>, mut over: impl FnMut(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(8);
+        a.settled();
+        while !over(a) {
+            assert!(Instant::now() < end, "it never came");
+            if let Ok(e) = ev.recv_timeout(Duration::from_millis(10)) {
+                a.on_ev(e);
+            }
+            if a.next_wake().is_some_and(|t| t <= Instant::now()) {
+                a.tick();
+            }
+            a.settled();
+        }
+    }
+
+    const PICTURE: &str = "/v1/streams/3%3a1%3ahere/preview mine";
+
+    #[test]
+    fn the_picture_of_our_screen_goes_before_we_do() {
+        type End = fn(&mut App);
+        let ends: [(&str, End); 4] = [
+            ("leaving", |a| a.leave()),
+            ("another channel", |a| a.join(2)),
+            ("no longer sharing", |a| a.stop_sharing()),
+            ("the setting", |a| a.cfg.overview.mine = false),
+        ];
+        for (what, end) in ends {
+            let (at, asked) = api(0);
+            let (mut a, ev, sent) = sharing_at(at);
+            let mut got = vec![];
+            pass(&mut a, &ev, |_| {
+                got.extend(asked.try_iter());
+                !got.is_empty()
+            });
+            assert_eq!(got, [format!("post {PICTURE}")], "{what}");
+            sent.try_iter().for_each(drop);
+            end(&mut a);
+            a.settled();
+            // Fluxer would refuse the removal once it knows that we left.
+            assert!(sent.try_iter().next().is_none(), "{what}: said too early");
+            pass(&mut a, &ev, |a| a.voice.going.is_none());
+            assert_eq!(asked.try_iter().collect::<Vec<_>>(), [format!("delete {PICTURE}")], "{what}");
+            let said: Vec<Value> = sent.try_iter().filter(|v| v["op"] == 4).collect();
+            match what {
+                "leaving" => assert_eq!((said.len(), &said[0]["d"]["channel_id"]), (1, &Value::Null)),
+                "another channel" => assert_eq!((said.len(), &said[0]["d"]["channel_id"]), (1, &json!("2"))),
+                "no longer sharing" => assert_eq!((said.len(), &said[0]["d"]["self_stream"]), (1, &json!(false))),
+                _ => assert!(said.is_empty()),
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_waits_for_a_second_try() {
+        let (at, asked) = api(1);
+        let (mut a, ev, sent) = sharing_at(at);
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        sent.try_iter().for_each(drop);
+        a.leave();
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        assert!(sent.try_iter().next().is_none());
+        pass(&mut a, &ev, |a| a.voice.going.is_none());
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [format!("delete {PICTURE}")]);
+        assert_eq!(sent.try_iter().filter(|v| v["op"] == 4).count(), 1);
+    }
+
+    #[test]
+    fn a_late_removal_spares_the_picture_of_the_next_share() {
+        // It fails twice, so the next try would come after the new picture.
+        let (at, asked) = api(2);
+        let (mut a, ev, _sent) = sharing_at(at);
+        pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+        a.stop_sharing();
+        pass(&mut a, &ev, |a| a.voice.going.is_none());
+        a.choose_and_share();
+        let mut got = vec![];
+        pass(&mut a, &ev, |_| {
+            got.extend(asked.try_iter());
+            got.last().is_some_and(|g| g.starts_with("post"))
+        });
+        let end = Instant::now() + Duration::from_secs(4);
+        pass(&mut a, &ev, |_| Instant::now() > end);
+        assert_eq!(asked.try_iter().count(), 0, "removed although it is shared again");
+    }
+
+    #[test]
+    fn signing_out_and_quitting_wait_for_the_picture_to_go() {
+        let ends: [fn(&mut App); 2] = [|a| a.act(Act::Logout), |a| a.upload_finish()];
+        for end in ends {
+            let (at, asked) = api(0);
+            let (mut a, ev, _sent) = sharing_at(at);
+            pass(&mut a, &ev, |_| asked.try_iter().next().is_some());
+            end(&mut a);
+            // Already done, and not only on its way.
+            assert_eq!(asked.try_recv(), Ok(format!("delete {PICTURE}")));
+        }
+    }
+
+    #[test]
+    fn no_picture_is_sent_when_the_account_or_the_settings_say_no() {
+        let no: [fn(&mut App); 3] =
+            [|a| a.d.prefs.no_previews = true, |a| a.cfg.overview.mine = false, |a| a.cfg.settings_unreadable = true];
+        for no in no {
+            let (mut a, _) = sharing();
+            no(&mut a);
+            a.settled();
+            assert!(a.voice.sent.is_none());
+        }
+        let (mut a, _) = sharing();
+        a.settled();
+        assert!(a.voice.sent.is_some() && a.upload_wake().is_some());
+    }
+
+    #[test]
+    fn the_computer_stays_awake_from_the_first_moment_of_a_call_to_its_last() {
+        let (mut a, _) = sharing();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::Screen);
+        a.stop_sharing();
+        a.stop_camera();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::System);
+        a.leave();
+        a.settled();
+        assert_eq!(a.awake.level(), Awake::Off);
     }
 
     #[test]
@@ -1714,6 +1997,37 @@ mod tests {
     }
 
     #[test]
+    fn walking_over_survives_the_end_of_the_old_connection() {
+        let (mut a, sent) = sharing();
+        a.join(2);
+        // Fluxer says this before it lets us in.
+        a.voice_state(state("here", 0, 5));
+        let c = a.voice.call.as_ref().expect("still in a call");
+        assert!(c.chan == 2 && c.conn.is_empty() && c.until.is_some());
+        let updates: Vec<_> = sent.try_iter().filter(|v| v["op"] == 4).collect();
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0]["d"]["channel_id"], "2");
+        // Being taken out of the new one still ends it.
+        let c = a.voice.call.as_mut().unwrap();
+        (c.conn, c.until) = ("new".into(), None);
+        a.voice_state(state("new", 2, 6));
+        a.voice_state(state("new", 0, 7));
+        assert!(a.voice.call.is_none());
+    }
+
+    #[test]
+    fn whoever_is_not_let_in_goes_back() {
+        let (mut a, sent) = sharing();
+        a.join(2);
+        a.refused("VOICE_CHANNEL_FULL");
+        assert_eq!(a.voice.call.as_ref().unwrap().chan, 1);
+        let to: Vec<_> = sent.try_iter().filter(|v| v["op"] == 4).map(|v| v["d"]["channel_id"].clone()).collect();
+        assert_eq!(to, [json!("2"), Value::Null, json!("1")]);
+        a.refused("VOICE_CHANNEL_FULL");
+        assert!(a.voice.call.is_none(), "there is nowhere left to go back to");
+    }
+
+    #[test]
     fn losing_stream_permission_stops_both_sources_together() {
         let (mut a, sent) = sharing();
         a.voice_state(state("here", 1, 5));
@@ -1793,6 +2107,57 @@ mod tests {
         assert_eq!(d.in_voice(2).len(), 1);
         assert!(d.heard_of(state("a", 0, 4)));
         assert!(d.voices.is_empty());
+    }
+
+    #[test]
+    fn who_comes_back_leaves_no_old_connection_behind() {
+        let of = |conn: &str, session: &str, chan| VoiceState { session_id: session.into(), ..state(conn, chan, 1) };
+        let mut d = Data::default();
+        d.heard_of(of("old", "app", 1));
+        d.heard_of(of("phone", "other", 1));
+        d.heard_of(of("elsewhere", "app", 2));
+        d.heard_of(VoiceState { user_id: 6, ..of("someone", "app", 1) });
+        d.heard_of(of("new", "app", 1));
+        let there = |d: &Data| {
+            let mut all: Vec<_> = d.voices.keys().cloned().collect();
+            all.sort();
+            all.join(" ")
+        };
+        assert_eq!(there(&d), "elsewhere new phone someone", "only the same app in the same channel");
+        // A late word about the old connection changes nothing.
+        assert!(!d.heard_of(of("old", "app", 0)));
+        d.heard_of(of("new", "app", 0));
+        assert_eq!(there(&d), "elsewhere phone someone");
+        d.heard_of(of("phone", "other", 0));
+        assert_eq!(d.in_voice(1).iter().map(|v| v.user_id).collect::<Vec<_>>(), [6]);
+        // Without a session nobody knows whether it is the same app.
+        d.heard_of(state("a", 3, 1));
+        d.heard_of(state("b", 3, 1));
+        assert_eq!(d.in_voice(3).len(), 2);
+        // Our own call must not lose its connection to an older one.
+        d.me.id = 5;
+        d.heard_of(of("mine", "app", 4));
+        d.heard_of(of("before", "app", 4));
+        assert_eq!(d.in_voice(4).len(), 2);
+    }
+
+    #[test]
+    fn a_report_says_who_came_and_left() {
+        let mut d = Data::default();
+        d.heard_of(state("connection-a", 1, 1));
+        d.heard_of(state("connection-b", 1, 1));
+        let said = |was, chan, conn: &str| d.went(was, 5, chan, conn);
+        assert_eq!(
+            said(0, 1, "connection-b").unwrap(),
+            "voice: /users/5 came to /channels/1, connection …on-b, 2 of theirs there now"
+        );
+        assert_eq!(
+            said(1, 0, "é1").unwrap(),
+            "voice: /users/5 left /channels/1, connection …é1, 2 of theirs there now"
+        );
+        assert!(said(2, 1, "x").unwrap().contains("moved from /channels/2 to /channels/1"));
+        assert!(said(0, 0, "").unwrap().contains("wasn't known to be there, connection …, 0 of"));
+        assert_eq!(said(1, 1, "x"), None, "muting is nobody's business");
     }
 
     #[test]

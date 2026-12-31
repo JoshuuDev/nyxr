@@ -68,13 +68,11 @@ press Admin(*Person
 wait 200
 press Admin(*Channels
 wait 200
-press Order(New(
-wait 100
-press Ask(*title: "New stage"
+press NewChan(Open(*, 0, false
+press NewChan(Kind(13
 type Night talk
 key enter
 wait 500
-key esc
 key esc
 key ctrl+k
 type night talk

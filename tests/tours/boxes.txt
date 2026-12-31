@@ -1,0 +1,69 @@
+# Where a profile card stands in a call, and going into a box of the overview and back.
+size 1240 900
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 1200
+type !live 4
+key enter
+wait 500
+press Voice(
+wait 900
+click 150 293
+wait 700
+shot card-voice.png
+check card
+key esc
+press Profile(1001
+wait 700
+shot card-list.png
+key esc
+talking 1003
+wait 200
+press CallGrid
+wait 600
+boxes first
+hold 400 180
+release
+boxes enlarged
+wait 500
+shot boxes-one.png
+hold 640 200
+release
+boxes at once
+wait 500
+boxes back
+hold 400 180
+release
+wait 500
+boxes enlarged again
+hold 640 200
+release
+hold 640 200
+release
+boxes twice
+wait 500
+boxes stay
+hold 640 200
+release
+hold 640 200
+release
+boxes small
+wait 500
+hold 640 200
+release
+wait 500
+boxes all
+hold 400 180
+release
+hold 400 180
+release
+wait 500
+boxes twice from all
+shot boxes-full.png
+key esc
+press StopWatching
+press Leave

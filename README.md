@@ -67,6 +67,9 @@ Bug reports and small fixes are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 contain [Opus](https://opus-codec.org) under a [BSD licence](assets/opus.LICENSE).
 They also contain the
 [VP8 encoder and decoder](https://github.com/AlakazamLabs/vp8).
+The sounds of the official app come from
+[Fluxer](https://github.com/fluxerapp/fluxer), under the
+[same licence as nyxr](assets/fluxer-sounds/LICENSE.txt).
 A release lists the libraries inside it, with their licences, in
 `THIRD-PARTY.txt` and
 `THIRD-PARTY-rust.html`.

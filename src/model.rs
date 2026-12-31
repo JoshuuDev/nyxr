@@ -325,6 +325,8 @@ pub struct GuildProps {
     #[serde(deserialize_with = "crate::notify::level")]
     pub default_message_notifications: Option<i32>,
     pub features: Option<Vec<String>>,
+    /// 1 where moderators need two-factor authentication.
+    pub mfa_level: Option<u8>,
 }
 impl GuildProps {
     /// Servers that notify only for mentions, whatever they chose.
@@ -383,7 +385,7 @@ pub struct Media {
     pub flags: u32,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Attachment {
     #[serde(deserialize_with = "oid")]
@@ -396,6 +398,9 @@ pub struct Attachment {
     pub size: u64,
     #[serde(deserialize_with = "nul")]
     pub description: String,
+    /// When Fluxer deletes it, if ever.
+    #[serde(deserialize_with = "nul")]
+    pub expires_at: String,
     #[serde(flatten)]
     pub media: Media,
 }
@@ -747,6 +752,8 @@ pub struct Ready {
     /// Taken from `user`, which other people's records don't have.
     #[serde(skip)]
     pub traits: Vec<String>,
+    #[serde(skip)]
+    pub own: crate::notices::Own,
     pub session_id: String,
     pub user: User,
     pub guilds: Vec<GuildIn>,
@@ -777,6 +784,9 @@ pub struct VoiceState {
     pub user_id: Id,
     #[serde(deserialize_with = "nul")]
     pub connection_id: String,
+    /// The app that is there with this connection. It gets another one when it comes back.
+    #[serde(deserialize_with = "nul")]
+    pub session_id: String,
     /// By a moderator, and by themselves.
     pub mute: bool,
     pub deaf: bool,
@@ -1153,6 +1163,8 @@ pub struct ThreadPerson {
 
 #[derive(Default)]
 pub struct Guild {
+    /// Whether moderators need two-factor authentication.
+    pub mfa: bool,
     pub member_dms_disabled: bool,
     pub features: Vec<String>,
     pub warning: u64,

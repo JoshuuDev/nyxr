@@ -22,9 +22,10 @@
 //! field NAME (what the one-line field says and what is selected in it),
 //! account NAME (whose folder is in use, and all accounts),
 //! edited (points at the mark of a changed message), time N (points at a time on show, 0 is the lowest), hint NAME (the name that shows under the pointer),
+//! graph ID ID (the overview shows as if these people had talked for a while),
 //! talking ID ID (these people are heard in our call, which works from then on), tally (the open channel's polls).
 
-use crate::app::{App, Config, KeyIn, Screen, K};
+use crate::app::{App, Config, KeyIn, Popup, Screen, K};
 use crate::attach::Drag;
 use crate::canvas::{Canvas, Rect};
 use crate::icons::Caption;
@@ -136,6 +137,39 @@ pub fn run(path: &str) {
                 a.pointer(r.x + r.w * part / 100, r.y + r.h / 2);
                 a.pull();
             }
+            "bar" => {
+                // Drags a scroll bar by so many pixels.
+                let (what, by) = arg.rsplit_once(' ').expect("bar PANE PIXELS");
+                let by: i32 = by.parse().expect("a distance");
+                let bar = |a: &App| a.hits.iter().rev().find(|h| named(&h.act, &format!("Bar({what}"))).map(|h| h.r);
+                let Some(r) = appear(&mut a, &rx, &mut buf, bar) else {
+                    eprintln!("no scroll bar for {what}");
+                    std::process::exit(1);
+                };
+                let (x, y) = middle(&r);
+                a.pointer(x, y);
+                a.down();
+                paint(&mut a, &mut buf);
+                a.pointer(x + if r.w > r.h { by } else { 0 }, y + if r.w > r.h { 0 } else { by });
+                a.pull();
+                paint(&mut a, &mut buf);
+                a.up();
+            }
+            "scrolls" => {
+                let people = a.people.as_ref().map_or(0.0, |p| p.scroll);
+                let (rail, side, chat) = (a.rail_scroll, a.side_scroll, a.log().scroll);
+                println!("log scrolls {arg}: servers {rail} channels {side} people {people} chat {chat}");
+            }
+            "popup" => {
+                let name = match &a.popup {
+                    None => "none".into(),
+                    Some(Popup::Picker { tab, .. }) => format!("{tab:?}"),
+                    Some(Popup::File(_)) => "a file".into(),
+                    Some(Popup::Languages(_)) => "languages".into(),
+                    Some(_) => "another".into(),
+                };
+                println!("log popup {arg}: {name}, recording {}", a.recorder.is_some());
+            }
             "target" => {
                 let target = a.keyboard_hit().map(|h| (&h.act, &h.alt));
                 println!("log target {arg}: {target:?}");
@@ -236,6 +270,7 @@ pub fn run(path: &str) {
                 a.hold_key(key, down == "1");
                 println!("log talk-key {arg}: held {}", a.holding());
             }
+            "graph" => a.graph_pretend(&arg.split(' ').filter_map(|s| s.parse().ok()).collect::<Vec<_>>()),
             "talking" => a.pretend(arg.split(' ').filter_map(|s| s.parse().ok()).collect()),
             "hold" => {
                 a.pointer(n[0], n[1]);
@@ -436,6 +471,7 @@ pub fn run(path: &str) {
             }
             // Stands in for choosing where in the save dialog.
             "savedir" => a.save_to = Some(arg.into()),
+            "menu" => println!("log menu {arg}: {}", a.menu_words()),
             "toast" => println!("log toast {arg}: {}", a.toast.as_ref().map_or("", |t| &t.0)),
             "session" => {
                 let there = |p: std::path::PathBuf| if p.exists() { "there" } else { "gone" };
@@ -447,6 +483,10 @@ pub fn run(path: &str) {
                 );
             }
             "where" => println!("log where {arg}: {}", a.d.chan_name(a.chan)),
+            "calling" => {
+                let c = a.voice.call.as_ref();
+                println!("log calling {arg}: {}", c.map_or("nobody".into(), |c| a.d.chan_name(c.chan)));
+            }
             "mods" => println!("log mods {arg}: {}", a.mod_words()),
             "joins" => a.mod_hurry(),
             "hidden" => a.video_hidden(n[0] != 0),
@@ -478,6 +518,7 @@ pub fn run(path: &str) {
                         p.planes[2].fill(92 + (i * 43 % 80) as u8);
                     }
                     tile.show(p);
+                    tile.set_rate(60);
                 }
                 a.watch_news();
                 a.all();
@@ -490,10 +531,15 @@ pub fn run(path: &str) {
                     "waiting" => drop(screen.set(State::Waiting)),
                     "foreign" => drop(screen.set(State::Foreign)),
                     "broken" => drop(screen.set(State::Broken)),
-                    _ => screen.show(crate::voice::Picture::sample(n[0] as usize, n[1] as usize)),
+                    _ => {
+                        screen.show(crate::voice::Picture::sample(n[0] as usize, n[1] as usize));
+                        screen.set_rate(n.get(2).map_or(0, |n| *n as u32));
+                    }
                 }
                 a.watch_news();
             }
+            "awake" => println!("log awake {arg}: {:?}", a.awake.level()),
+            "boxes" => println!("log boxes {arg}: {}", a.boxes_words()),
             "lists" => println!("log lists {arg}: {:?}", Config::load().lists),
             "watching" => {
                 let what = a.watch.as_ref().map(|w| {
@@ -512,6 +558,10 @@ pub fn run(path: &str) {
                 let files = a.files.len();
                 let (reply, edit) = (a.reply.is_some(), a.editing.is_some());
                 println!("log composer {arg}: {:?} reply {reply} edit {edit} files {files}", a.ed_string());
+            }
+            "named" => {
+                let id = arg.parse().expect("an ID");
+                println!("log named {arg}: {}", a.d.mention(&crate::text::Span::User(id), a.guild_of(a.chan)).0);
             }
             "speed" => {
                 let t = Instant::now();
@@ -587,8 +637,12 @@ fn step(a: &mut App, rx: &mpsc::Receiver<Ev>, buf: &mut Vec<u32>, end: Instant) 
     if let Ok(e) = event {
         a.on_ev(e);
     }
+    // As the window does it, or a tour wouldn't notice what never gets its turn.
+    if a.next_wake().is_some_and(|t| t <= Instant::now()) {
+        a.tick();
+    }
     a.change_over();
-    a.tick();
+    a.settled();
     paint(a, buf);
     start.elapsed()
 }

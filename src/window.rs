@@ -247,6 +247,7 @@ impl Win {
             return el.exit();
         }
         self.app.change_over();
+        self.app.settled();
         self.settle_pop(el);
         let (t, count) = self.app.title();
         let voice = &self.app.voice;
@@ -352,6 +353,7 @@ impl ApplicationHandler<Ev> for Win {
         crate::updates::exiting();
         self.pop = None;
         self.app.save_drafts();
+        self.app.upload_finish();
         if let Some((win, _)) = &self.win {
             let _ = self.placement.save(win);
         }
@@ -566,6 +568,13 @@ impl ApplicationHandler<Ev> for Win {
                 } else {
                     a.stop_wheel();
                     a.wheel(dy);
+                }
+                let dx = match delta {
+                    MouseScrollDelta::LineDelta(x, _) => x * 60.0 * a.scale,
+                    MouseScrollDelta::PixelDelta(p) => p.x as f32,
+                };
+                if dx != 0.0 {
+                    a.sideways(dx);
                 }
             }
             #[cfg(any(windows, target_os = "macos"))]

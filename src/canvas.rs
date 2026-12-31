@@ -216,6 +216,20 @@ impl Canvas<'_> {
         }
     }
 
+    /// Rounds the corners of what was drawn in `r`, by painting what is around it.
+    pub fn corners(&mut self, r: Rect, rad: i32, around: Color) {
+        let rad = rad.min(r.w / 2).min(r.h / 2);
+        for y in 0..rad {
+            for x in 0..rad {
+                let a = 1. - corner(x, y, rad);
+                for px in [r.x + x, r.right() - x - 1] {
+                    self.blend(px, r.y + y, around, a);
+                    self.blend(px, r.bottom() - y - 1, around, a);
+                }
+            }
+        }
+    }
+
     pub fn boxed(&mut self, r: Rect, rad: i32, t: i32, border: Color, bg: Color) {
         self.rrect(r, rad, border);
         self.rrect(r.inset(t), (rad - t).max(0), bg);

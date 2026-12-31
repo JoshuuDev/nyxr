@@ -1,5 +1,6 @@
 use super::{agent, Http, Res};
 use crate::instance::{base, official, origin, HOME};
+use crate::trace;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ const OLD: &str = "This server is too old for nyxr.";
 pub(super) const OFFLINE: &str = "Can't reach this server.";
 
 fn failure(e: ureq::Error) -> String {
+    trace::note(|| format!("looking up the server failed ({})", trace::why(&e.to_string())));
     let certificate = match e {
         ureq::Error::Rustls(rustls::Error::InvalidCertificate(_)) => true,
         ureq::Error::Io(ref err) => matches!(
@@ -133,6 +135,8 @@ impl Http {
             dms_disabled: v["community"]["direct_messages_disabled"] == true,
             presigned: features["presigned_attachment_uploads"] == true,
             discovery: features["discovery_enabled"] != false,
+            emails: features["emails_enabled"] != false,
+            notice: crate::notices::Notice::read(&v["notice"]),
             voice: features["voice_enabled"] != false,
             gifs: v["services"]["gif_enabled"] != false,
             ..Self::empty()

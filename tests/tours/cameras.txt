@@ -43,10 +43,13 @@ press Cameras
 tiles together
 check together
 shot camera-both.png
+size 640 560
+wait 200
 press PageOfCameras(
 feeds next
 tiles next
 check next
+size 1180 820
 press WatchFull(true
 theme page
 shot camera-page.png

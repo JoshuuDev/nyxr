@@ -22,7 +22,7 @@ pub fn masked_link(ed: &Editor<'_>, pasted: &str) -> Option<String> {
     (web(url) && !web(label.trim())).then(|| format!("[{label}](<{url}>)"))
 }
 
-fn cursor(s: &str, at: usize) -> Cursor {
+pub(crate) fn cursor(s: &str, at: usize) -> Cursor {
     let before = &s[..at];
     Cursor::new(before.matches('\n').count(), before.rsplit('\n').next().unwrap().len())
 }

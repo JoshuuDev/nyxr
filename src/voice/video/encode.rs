@@ -177,16 +177,17 @@ impl Encoder {
 #[cfg(target_os = "linux")]
 impl Encoder {
     pub fn camera((w, h): (i32, i32)) -> Res<Self> {
-        if !(32..=1280).contains(&w) || !(32..=720).contains(&h) || (w | h) & 1 != 0 {
+        if !(32..=3840).contains(&w) || !(32..=2160).contains(&h) || (w | h) & 1 != 0 {
             return Err("Unsupported camera size.".into());
         }
-        Self::start((w, h, false), true, Default::default())
+        // What is larger goes out as 720p.
+        Self::start((w, h, false), true, crate::voice::Quality { height: 720, ..Default::default() })
     }
 
     pub fn convert(&mut self, pic: crate::os::CameraFrame) -> Res<()> {
         use crate::os::Pixels;
-        let (w, h) = self.size;
-        if pic.size != self.size {
+        let (w, h, _) = self.source;
+        if pic.size != (w, h) {
             return Err("The camera changed size.".into());
         }
         let mut src = [std::ptr::null(); 8];
@@ -202,7 +203,7 @@ impl Encoder {
                 }
                 // SAFETY: the decoder owns this frame until the next decode.
                 let f = unsafe { &*d.frame };
-                if (f.w, f.h) != self.size || !matches!(f.format, 0 | 4 | 5 | 12..=14) {
+                if (f.w, f.h) != (w, h) || !matches!(f.format, 0 | 4 | 5 | 12..=14) {
                     return Err("Unsupported JPEG from the camera.".into());
                 }
                 src = f.data.map(|p| p.cast_const());
@@ -229,21 +230,22 @@ impl Encoder {
             }
         };
         // SAFETY: the input planes above live through sws_scale. The output
-        // belongs to the encoder and has the same even width and height.
+        // belongs to the encoder and has the size asked for here.
         unsafe {
+            let (x, y) = self.size;
             if self.format != Some(format) {
                 let s = library(&[&format!("libswscale.so.{}", self.av.version - 53)], "libswscale")?;
                 let scaler: unsafe extern "C" fn(i32, i32, i32, i32, i32, i32, i32, Ptr, Ptr, *const f64) -> Ptr =
                     find(s, "sws_getContext")?;
                 (self.free)(self.scaler);
-                self.scaler = scaler(w, h, format, w, h, 0, 2, null_mut(), null_mut(), std::ptr::null());
+                self.scaler = scaler(w, h, format, x, y, 0, 2, null_mut(), null_mut(), std::ptr::null());
                 self.format = Some(format);
             }
             if self.scaler.is_null() || (self.writable)(self.frame) < 0 {
                 return Err("No room for camera video.".into());
             }
             let f = &*self.frame;
-            if (self.scale)(self.scaler, src.as_ptr(), lines.as_ptr(), 0, h, f.data.as_ptr(), f.line.as_ptr()) != h {
+            if (self.scale)(self.scaler, src.as_ptr(), lines.as_ptr(), 0, h, f.data.as_ptr(), f.line.as_ptr()) != y {
                 return Err("Could not convert the camera picture.".into());
             }
         }
@@ -314,6 +316,24 @@ mod tests {
             e.mirror(&mut p);
             assert!(p.planes.iter().flatten().all(|&b| b == 128), "{pixels:?}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_large_virtual_camera_is_made_smaller() {
+        use crate::os::{CameraFrame, Pixels};
+        let Ok(mut e) = Encoder::camera((1920, 1080)) else { return };
+        assert_eq!(e.size, (1280, 720));
+        let mut data = [82, 90, 82, 240].repeat(480);
+        data.extend([235, 128, 235, 128].repeat(480));
+        let data = data.repeat(1080);
+        let pic = CameraFrame { size: (1920, 1080), stride: 3840, pixels: Pixels::Yuyv, data: &data };
+        e.convert(pic).unwrap();
+        let mut p = Picture::default();
+        e.mirror(&mut p);
+        assert_eq!((p.w, p.h), (1280, 720));
+        assert!(p.planes[0][0] > 220 && p.planes[0][1279].abs_diff(82) < 6);
+        assert!(!e.pack(true).unwrap().is_empty());
     }
 
     #[cfg(target_os = "linux")]

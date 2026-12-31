@@ -1287,6 +1287,7 @@ impl App {
             }
         }
         cv.clip = old;
+        self.bar_beside(cv, crate::bars::Pane::Posts, view, total, f.scroll);
         self.ask_posts(&mut f, seen);
         // The first archived posts come by themselves, the rest when asked for.
         let first = !f.asked_old && !f.busy && f.done.is_none() && total - f.scroll as i32 <= view.h + ch;

@@ -1,0 +1,110 @@
+size 1120 780
+wait 300
+press Login
+wait 3000
+key ctrl+k
+type gen
+key enter
+wait 900
+shot trouble-off.png
+key ctrl+,
+press Settings(About)
+wait 250
+shot trouble-about-off.png
+press Flip(Trouble)
+wait 100
+check trouble-on
+shot trouble-about.png
+press Settings(Keys)
+wait 200
+type report a problem
+wait 100
+press Rebind(Trouble
+key ctrl+shift+y
+wait 100
+key esc
+wait 200
+check trouble-button
+shot trouble-button.png
+type hush hush words
+key enter
+wait 700
+type !return
+key enter
+wait 700
+type !fail
+key enter
+wait 700
+type !drop
+key enter
+wait 2500
+press Trouble(Report)
+wait 200
+shot trouble-form.png
+check trouble-form
+press Trouble(Folder)
+# Nothing said yet, so it stays.
+press Trouble(Post)
+wait 100
+shot trouble-missing.png
+type The list went blank
+key tab
+type Messages
+key tab
+type Open general
+key enter
+type Wait
+wait 100
+shot trouble-filled.png
+press Trouble(Post)
+wait 200
+toast posted
+check trouble-posted
+press Trouble(Report)
+wait 100
+press Trouble(Erase)
+wait 100
+toast erased
+# A menu stays where it is, and gets into the picture. The questions come after it.
+press-right Open($chan)
+wait 100
+key ctrl+shift+y
+wait 100
+toast menu
+shot trouble-menu.png
+key esc
+wait 100
+shot trouble-after-menu.png
+type Kept when closed
+key esc
+wait 100
+toast closed
+theme page
+press Trouble(Report)
+wait 100
+shot trouble-page.png
+key esc
+theme dusk
+key ctrl+,
+press Settings(Interface)
+wait 100
+press Flip(Icons)
+key esc
+wait 100
+shot trouble-words.png
+check trouble-words
+key ctrl+,
+press Settings(About)
+wait 200
+press Flip(Trouble)
+wait 100
+# Also without the button, and about what is behind the settings.
+press Trouble(Behind)
+wait 200
+shot trouble-behind.png
+size 480 420
+wait 200
+shot trouble-small.png
+press Trouble(Save)
+wait 100
+check trouble-gone

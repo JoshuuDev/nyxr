@@ -459,7 +459,7 @@ impl News {
             #[serde(deserialize_with = "ids")]
             answer_ids: Vec<Id>,
         }
-        let e: Heard = serde_json::from_str(d).map_err(|e| eprintln!("{}", crate::net::skipped(name, &e))).ok()?;
+        let e: Heard = serde_json::from_str(d).map_err(|e| crate::net::skip(name, &e)).ok()?;
         let (channel, message) = (e.channel_id, e.message_id);
         let added = match name {
             "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_ADD_MANY" => true,
@@ -532,7 +532,7 @@ pub struct Polls {
     /// Votes heard while their channel was loading.
     missed: HashSet<(Id, Id)>,
     /// Half-written polls, by channel.
-    drafts: HashMap<Id, Draft>,
+    pub(crate) drafts: HashMap<Id, Draft>,
 }
 
 impl Polls {
@@ -564,13 +564,13 @@ pub struct Draft {
     fields: Vec<Editor<'static>>,
     emoji: Vec<Option<Emoji>>,
     at: Vec<Rect>,
-    on: usize,
+    pub(crate) on: usize,
     hours: u32,
     multi: bool,
     anonymous: bool,
     shows: Option<u8>,
     /// The answer an emoji is being chosen for, and the search.
-    picking: Option<usize>,
+    pub(crate) picking: Option<usize>,
     q: String,
     error: Option<String>,
     sending: bool,
@@ -1621,7 +1621,7 @@ impl App {
         if d.picking.is_some() {
             self.line.put(&mut d.q, &s);
         } else {
-            d.fields[d.on].insert_string(&s, None);
+            self.fonts.pages.put(&mut d.fields[d.on], &s);
             (d.follow, d.error) = (true, None);
         }
     }

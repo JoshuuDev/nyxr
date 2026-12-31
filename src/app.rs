@@ -4,6 +4,7 @@
 use crate::admin::{Admin, Ask, Page, Req, Rows};
 use crate::ask::Asker;
 use crate::canvas::Rect;
+use crate::compose::Means;
 use crate::compose::{Aside, Draft, Pending};
 use crate::friends::Circle;
 use crate::images::Store;
@@ -11,6 +12,7 @@ use crate::keep::{Keep, Kept};
 use crate::maker::{self, Maker};
 use crate::mark::Mark;
 use crate::me;
+use crate::mention::Item;
 use crate::model::*;
 use crate::net::{enc, At, Clip, Ev, Net, Tx};
 use crate::prefs::{self, Prefs};
@@ -178,6 +180,8 @@ pub enum Act {
     CopyCode(Rc<str>),
     CopyPicture(String),
     ExpandText(Id, Id),
+    /// What the other buttons of a text file in a message do.
+    TextFile(crate::snippet::Do, Id, Box<Attachment>),
     /// Saves something or removes it, from a menu and from the star on it.
     Keep(Box<Keep>),
     Star(Box<Keep>),
@@ -203,11 +207,20 @@ pub enum Act {
     MarkUnread(Id),
     /// Leads to the first new message.
     ToNew(Id),
+    /// Marks the open channel as read.
+    ReadHere,
+    /// Closes a strip above the channel.
+    ShutStrip(String),
+    TextMenu,
+    /// An entry of that menu, and whether there is anything for it to do.
+    Text(crate::textmenu::Do, bool),
     /// Zooms the open picture by this many steps. 0 fits it to the window.
     ZoomBy(i32),
     StepPicture(i32),
     /// The open picture itself, which can be dragged.
     Grab,
+    /// A scroll bar, which can be dragged.
+    Bar(crate::bars::Pane),
     Picker(Tab, Option<Id>),
     Gif(Box<Gif>),
     FavGif(Box<Gif>),
@@ -328,6 +341,7 @@ pub enum Act {
     EditNote(Id),
     NoteClick,
     SaveNote,
+    Trouble(crate::trouble::Do),
     Judge(crate::judge::Do),
     Mod(crate::modview::Do),
     Report(crate::report::Do),
@@ -338,7 +352,9 @@ pub enum Act {
     Invitation(crate::admin::invite::Do),
     PickEmoji,
     PickManyEmoji,
+    /// More pins, or the page of a search that didn't arrive once more.
     MoreFound,
+    FoundPage(u32),
     /// Opens a channel at one message.
     Goto(Id, Id),
     GuildMenu(Id),
@@ -389,6 +405,9 @@ pub enum Act {
     CameraOff,
     Cameras,
     CallGrid,
+    /// What the overview of the call shows, and one change to that.
+    OverviewMenu,
+    Overview(crate::watch::Choice),
     Tile(usize),
     PageOfCameras(usize),
     ShareScreen,
@@ -439,7 +458,15 @@ pub enum Act {
     /// Where channels and roles stand.
     Order(crate::order::Do),
     Sections(crate::server::Edit),
-    ServerArt(crate::server::Art),
+    /// Something in the settings of a server, most of it not sent before it is saved.
+    Desk(crate::admin::desk::Do),
+    NewChan(crate::admin::make::Do),
+    CopyChannel(Id),
+    /// Asks for proof of who this is, then deletes a server, gives it to someone, or
+    /// changes whether its moderators need two-factor authentication.
+    EraseServer(Id),
+    GiveServer(Id, Id),
+    Guard(Id, bool),
     GuildFeature(Id, &'static str, bool),
     /// Starts or stops trying the microphone.
     TryMic,
@@ -492,9 +519,16 @@ pub enum Popup {
     Verify(Box<crate::devices::Confirm>),
     Zone(me::zone::Panel),
     Fonts(FontList),
+    /// A text file from a message, and what it can be coloured as.
+    File(Box<crate::snippet::Whole>),
+    Languages(crate::snippet::Languages),
     Note(Box<crate::notes::Form>),
+    /// Asks about a problem that was just saved.
+    Bug(Box<crate::trouble::Form>),
     Way(crate::links::Way),
     Admin(Admin),
+    /// A new channel or category.
+    Make(Box<crate::admin::make::Make>),
     Case(Box<crate::judge::Case>),
     Report(Box<crate::report::Report>),
     Threads(Threads),
@@ -533,6 +567,34 @@ pub enum Popup {
     Piece(Box<crate::express::Card>),
 }
 impl Popup {
+    /// How far its list is scrolled, if it has one that isn't kept elsewhere.
+    pub(crate) fn scroll(&mut self) -> Option<&mut f32> {
+        Some(match self {
+            Popup::Picker { scroll, .. }
+            | Popup::Profile(Sheet { scroll, .. })
+            | Popup::Zone(me::zone::Panel { scroll, .. })
+            | Popup::Fonts(FontList { scroll, .. })
+            | Popup::Settings { scroll, .. }
+            | Popup::Threads(Threads { scroll, .. })
+            | Popup::Friends { scroll, .. }
+            | Popup::Inbox(crate::inbox::Inbox { scroll, .. })
+            | Popup::Pins(Search { scroll, .. })
+            | Popup::Who(crate::express::Who { scroll, .. })
+            | Popup::News { scroll, .. }
+            | Popup::Audience { scroll }
+            | Popup::Topic { scroll }
+            | Popup::Places(crate::join::Panel { scroll, .. })
+            | Popup::Group(crate::group::Pick { scroll, .. })
+            | Popup::Invite(crate::admin::invite::Form { scroll, .. })
+            | Popup::Admin(Admin { scroll, .. }) => scroll,
+            Popup::Maker(m) => &mut m.scroll,
+            Popup::Make(m) => &mut m.scroll,
+            Popup::File(w) => &mut w.at.1,
+            Popup::Languages(l) => &mut l.scroll,
+            _ => return None,
+        })
+    }
+
     pub(crate) fn private_form(&self) -> bool {
         matches!(self, Popup::Note(_)) || matches!(self, Popup::Ask(a) if a.private())
     }
@@ -542,6 +604,7 @@ impl Popup {
         matches!(
             self,
             Popup::Admin(_)
+                | Popup::File(_)
                 | Popup::Report(_)
                 | Popup::Threads(_)
                 | Popup::Friends { .. }
@@ -561,7 +624,8 @@ impl Popup {
 /// Someone's profile, as a card where it was asked for or as a page.
 pub struct Sheet {
     pub user: Id,
-    pub at: (i32, i32),
+    /// What it stands beside, without covering it.
+    pub at: Rect,
     pub full: bool,
     /// About them, servers in common, friends in common.
     pub tab: u8,
@@ -641,6 +705,8 @@ pub struct Search {
     pub before: Option<String>,
     pub pin_request: Option<Instant>,
     pub page: u32,
+    /// Another page was asked for, which is read from its top.
+    pub turned: bool,
     pub error: Option<String>,
     pub scroll: f32,
     pub history: Option<Box<crate::recent::History>>,
@@ -697,6 +763,8 @@ pub struct Data {
     pub pinned_dms: HashMap<Id, usize>,
     /// Which of them are here.
     pub here: HashMap<Id, Presence>,
+    /// Whom looking up by ID didn't find.
+    pub nobody: HashSet<Id>,
     /// Everyone in voice, by connection.
     pub voices: HashMap<String, VoiceState>,
     /// The stages where something is going on, by channel.
@@ -752,6 +820,8 @@ impl Data {
     /// Text and colour for a mention.
     pub fn mention(&self, s: &Span, guild: Id) -> (String, Option<u32>) {
         match s {
+            // Who it is comes in a moment.
+            Span::User(u) if !self.users.contains_key(u) && !self.nobody.contains(u) => ("@…".into(), None),
             Span::User(u) => (format!("@{}", self.user_name(*u, guild)), None),
             Span::Channel(c) => (format!("#{}", self.chan_name(*c)), None),
             Span::Role(r) => match self.guild(guild).and_then(|g| g.roles.get(r)) {
@@ -919,9 +989,12 @@ pub struct Config {
     pub talk_key: String,
     /// Sounds about calls and about messages, and how loud both are, in percent.
     pub call_sounds: bool,
+    /// Whether they are those of the official app.
+    pub fluxer_sounds: bool,
     pub message_sounds: bool,
     pub movie_volume: i32,
     pub video_place: crate::film::Placement,
+    pub overview: crate::watch::Overview,
     pub sound_volume: i32,
     /// How loud people are, in percent, where that isn't 100.
     pub volumes: HashMap<Id, i32>,
@@ -934,6 +1007,8 @@ pub struct Config {
     pub inbox_buttons: [bool; 2],
     /// Reactions given here, and when. Fluxer only counts those of its own app.
     pub reacted: Vec<(String, i64)>,
+    /// Strips above a channel that were closed.
+    pub shut: HashSet<String>,
     /// The reasons a moderator gave last.
     pub reasons: Vec<String>,
     /// What everyone may and may not do in channels that were closed for writing here,
@@ -952,6 +1027,8 @@ pub struct Config {
     pub tab_bar: bool,
     /// Hides personal details and invite links, and keeps quiet.
     pub streamer: bool,
+    /// Whether there is a button to report a problem, and the last minutes are remembered for it.
+    pub trouble: bool,
     pub accounts: crate::accounts::Accounts,
 }
 
@@ -1022,9 +1099,11 @@ impl Config {
             push: t.get("push_to_talk").and_then(|v| v.as_bool()).unwrap_or(false),
             talk_key: s("talk_key").unwrap_or_else(|| "ControlRight".into()),
             call_sounds: on("call_sounds"),
+            fluxer_sounds: t.get("fluxer_sounds").and_then(|v| v.as_bool()).unwrap_or(false),
             message_sounds: on("message_sounds"),
             movie_volume: loud("video_volume").min(100),
             video_place: crate::film::Placement::load(&t),
+            overview: crate::watch::Overview::load(&t),
             sound_volume: loud("sound_volume"),
             local_mutes: (t.get("local_mutes").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| v.as_str()?.parse().ok())
@@ -1035,6 +1114,9 @@ impl Config {
             inbox_tab: crate::inbox::Tab::named(&s("inbox_tab").unwrap_or_default()),
             inbox_buttons: ["hide_inbox_left", "hide_inbox_right"]
                 .map(|k| t.get(k).and_then(|v| v.as_bool()) != Some(true)),
+            shut: (t.get("strips_closed").and_then(|v| v.as_array()).into_iter().flatten())
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
             reacted: (t.get("reacted").and_then(|v| v.as_array()).into_iter().flatten())
                 .filter_map(|v| Some((v.get(0)?.as_str()?.to_owned(), v.get(1)?.as_integer()?)))
                 .collect(),
@@ -1060,6 +1142,7 @@ impl Config {
                     Some((c.parse().ok()?, (bits(0)?, bits(1)?)))
                 })
                 .collect(),
+            trouble: t.get("trouble_button").and_then(|v| v.as_bool()).unwrap_or(false),
             accounts: Default::default(),
             tabs: crate::tabs::Tabs::load(&t),
             tab_bar: t.get("tab_bar").and_then(|v| v.as_bool()).unwrap_or_default(),
@@ -1121,6 +1204,7 @@ impl Config {
         }
         let reacted = self.reacted.iter().map(|(k, at)| toml::Value::Array(vec![k.clone().into(), (*at).into()]));
         t.insert("reacted".into(), reacted.collect::<Vec<_>>().into());
+        t.insert("strips_closed".into(), self.shut.iter().cloned().collect::<Vec<_>>().into());
         t.insert("folders".into(), self.folders.iter().copied().collect::<Vec<i64>>().into());
         if self.layout == crate::view::Layout::Fluxer {
             t.insert("layout".into(), "fluxer".into());
@@ -1138,6 +1222,7 @@ impl Config {
         t.insert("noise_removal".into(), self.clean.into());
         t.insert("noise_strength".into(), i64::from(self.strength).into());
         t.insert("streamer".into(), self.streamer.into());
+        t.insert("trouble_button".into(), self.trouble.into());
         let closed = self.closed.iter().map(|(c, b)| (c.to_string(), vec![b.0.to_string(), b.1.to_string()].into()));
         t.insert("closed".into(), closed.collect::<toml::Table>().into());
         t.insert("app_badge".into(), self.app_badge.into());
@@ -1163,9 +1248,11 @@ impl Config {
         t.insert("push_to_talk".into(), self.push.into());
         t.insert("talk_key".into(), self.talk_key.clone().into());
         t.insert("call_sounds".into(), self.call_sounds.into());
+        t.insert("fluxer_sounds".into(), self.fluxer_sounds.into());
         t.insert("message_sounds".into(), self.message_sounds.into());
         t.insert("video_volume".into(), i64::from(self.movie_volume).into());
         self.video_place.save(&mut t);
+        self.overview.save(&mut t);
         t.insert("sound_volume".into(), i64::from(self.sound_volume).into());
         let on = [("people", self.people), ("animate", self.animate), ("notify", self.notify)];
         t.extend(on.into_iter().chain([("notify_text", self.preview)]).map(|(k, v)| (k.into(), v.into())));
@@ -1200,12 +1287,19 @@ pub enum Screen {
     Main,
 }
 
+#[derive(Default)]
 pub struct Complete {
     /// Byte offset of the trigger character in the cursor's line.
     pub start: usize,
-    pub items: Vec<(String, String, Option<Emoji>)>,
+    pub items: Vec<Item>,
     pub stickers: bool,
+    /// People come first here, then everyone, here and roles.
+    pub mentions: bool,
     pub sel: usize,
+    /// How far a long list is scrolled, for which line that was, and where the list is.
+    pub scroll: f32,
+    pub seen: Option<usize>,
+    pub area: Rect,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1256,6 +1350,8 @@ pub struct App {
     pub popup: Option<Popup>,
     /// The window that a menu or question lies over.
     pub under: Option<Box<Popup>>,
+    /// A report that asks what went wrong once nothing else is open.
+    pub bug: Option<Box<crate::trouble::Form>>,
     /// Invites looked up this run, by code.
     pub invites: HashMap<String, crate::join::Info>,
     pub gifts: HashMap<String, crate::gift::State>,
@@ -1288,6 +1384,8 @@ pub struct App {
     pub forums: Vec<Forum>,
     pub posting: HashMap<Id, threads::Sending>,
     pub file_text: crate::snippet::Files,
+    /// Explanations broken into lines.
+    pub(crate) wraps: crate::admin::kit::Wraps,
     /// Selected message text, from where the drag began to where it is.
     pub sel: Option<(Spot, Spot)>,
     /// The text on screen, for finding what the pointer is on.
@@ -1325,8 +1423,14 @@ pub struct App {
     /// The time left as it is on screen, and where.
     pub slow_shown: String,
     pub slow_at: Rect,
-    /// Mentions picked in the composer: the visible "@name" and who it means.
-    pub picked: Vec<(String, Id)>,
+    /// The mentions and emoji in the composer.
+    pub picked: Vec<crate::compose::Chip>,
+    /// What was typed for someone who isn't known yet.
+    pub awaited: Vec<String>,
+    /// Names that were turned back into text and stay so.
+    pub spurned: Vec<String>,
+    /// The next edit leaves everything as it was typed.
+    pub plainly: bool,
     pub comp: Option<Complete>,
     awaiting_names: bool,
     pub reply: Option<crate::reply::Reply>,
@@ -1369,6 +1473,13 @@ pub struct App {
     /// The account to change to as soon as nothing else is going on.
     pub next: Option<crate::accounts::Next>,
     pub offline: Option<String>,
+    /// What is known about one's own account only.
+    pub standing: crate::notices::Own,
+    /// Strips that stay closed until the next start, and when one of them comes or goes.
+    pub shut: HashSet<String>,
+    pub notice_at: Option<Instant>,
+    /// Keeps the computer from sleeping in calls.
+    pub awake: crate::os::Keeper,
     pub typing: Vec<(Id, Id, Instant)>,
     /// The moving dots on screen, which one is lit, and when the next one is.
     pub dots: Vec<Rect>,
@@ -1386,6 +1497,7 @@ pub struct App {
     pub told: crate::mark::Told,
     pub search_at: Option<Instant>,
     pub tip: Option<crate::tips::Tip>,
+    pub glimpse: Option<crate::watch::Glimpse>,
     /// Where icons are, their drawings by size, and the one whose name shows.
     pub signs: Vec<(Rect, crate::icons::Caption)>,
     pub drawn: HashMap<(crate::icons::Sign, i32), Vec<u8>>,
@@ -1418,6 +1530,7 @@ pub struct App {
     /// What was found, looked at and linked to lately.
     pub shelf: crate::shelf::Shelf,
     pub ask: Asker,
+    pub strangers: crate::named::Strangers,
     pub revealed: HashSet<Id>,
     pub size: (i32, i32),
     /// Pixels per design unit: the display's scale times the zoom setting.
@@ -1432,6 +1545,9 @@ pub struct App {
     pub keyboard: Option<Box<crate::keyboard::Keyboard>>,
     /// Everything on screen that lights up under the pointer.
     pub glows: std::cell::RefCell<Vec<Rect>>,
+    pub bars: crate::bars::Bars,
+    /// Text files on screen, and how far each can scroll.
+    pub panes: Vec<(Rect, Id, Id, (i32, i32))>,
     pub side_scroll: f32,
     pub reveal_channel: bool,
     pub group_scroll: f32,
@@ -1480,6 +1596,7 @@ impl People {
 impl App {
     pub fn new(net: Net, cfg: Config, scale: f32) -> App {
         net.want_live(cfg.mod_view);
+        crate::trace::set(cfg.trouble);
         let (theme, err) = match theme::load(&cfg.theme) {
             Ok(t) => (t, None),
             Err(e) => (theme::load("dusk").expect("built-in theme"), Some(format!("Theme problem: {e}"))),
@@ -1513,6 +1630,9 @@ impl App {
             slow_shown: String::new(),
             slow_at: Rect::default(),
             picked: Vec::new(),
+            awaited: Vec::new(),
+            spurned: Vec::new(),
+            plainly: false,
             comp: None,
             awaiting_names: false,
             reply: None,
@@ -1544,6 +1664,10 @@ impl App {
             adding: false,
             next: None,
             offline: None,
+            standing: Default::default(),
+            shut: Default::default(),
+            notice_at: None,
+            awake: Default::default(),
             typing: Vec::new(),
             dots: Vec::new(),
             dot: 0,
@@ -1556,6 +1680,7 @@ impl App {
             told: Default::default(),
             search_at: None,
             tip: None,
+            glimpse: None,
             signs: vec![],
             drawn: HashMap::new(),
             hint: None,
@@ -1575,6 +1700,7 @@ impl App {
             peeked: HashMap::new(),
             shelf: Default::default(),
             ask: Asker::default(),
+            strangers: Default::default(),
             revealed: HashSet::new(),
             size: (1000, 700),
             scale: scale * zoom,
@@ -1586,6 +1712,8 @@ impl App {
             hits: Vec::new(),
             keyboard: None,
             glows: Default::default(),
+            bars: Default::default(),
+            panes: Vec::new(),
             people: None,
             binding: None,
             devices: None,
@@ -1602,9 +1730,11 @@ impl App {
             forums: Vec::new(),
             posting: HashMap::new(),
             file_text: Default::default(),
+            wraps: Default::default(),
             sel: None,
             texts: Vec::new(),
             under: None,
+            bug: None,
             invites: HashMap::new(),
             gifts: HashMap::new(),
             arriving: None,
@@ -1796,6 +1926,9 @@ impl App {
         if self.popup.is_some() && by < 0 {
             return self.close();
         }
+        if self.desk_stays() {
+            return;
+        }
         let mut i = self.at;
         while let Some(n) = i.checked_add_signed(by).filter(|n| *n < self.trail.len()) {
             i = n;
@@ -1848,6 +1981,7 @@ impl App {
 
     pub fn set_editor(&mut self, s: &str) {
         self.history = Default::default();
+        (self.awaited, self.spurned, self.plainly) = (vec![], vec![], false);
         self.replace_editor(s);
     }
 
@@ -1857,10 +1991,8 @@ impl App {
         self.ed.with_buffer_mut(|b| b.set_text(s, &a, Shaping::Advanced, None));
         self.ed.set_selection(Selection::None);
         self.ed.action(&mut self.fonts.fs, Action::Motion(Motion::BufferEnd));
-        text::color_emoji(&mut self.ed);
-        self.ed.shape_as_needed(&mut self.fonts.fs, false);
-        self.ed.with_buffer(|b| self.fonts.learn(b));
         self.ed_text = s.into();
+        self.dress_chips();
         self.ed_count = self.message_count();
         self.awaiting_names = false;
         self.comp = None;
@@ -1874,10 +2006,8 @@ impl App {
     }
 
     pub(crate) fn edited(&mut self) {
-        text::color_emoji(&mut self.ed);
-        self.ed.shape_as_needed(&mut self.fonts.fs, false);
-        self.ed.with_buffer(|b| self.fonts.learn(b));
-        self.ed_text = self.ed_string();
+        self.chips_edited();
+        self.dress_chips();
         self.ed_count = self.message_count();
         self.complete();
         if !self.ed_text.trim().is_empty() && self.editing.is_none() && self.chan != 0 && !self.in_forum() {
@@ -1895,7 +2025,7 @@ impl App {
         }
     }
 
-    fn complete(&mut self) {
+    pub(crate) fn complete(&mut self) {
         self.comp = None;
         self.awaiting_names = false;
         if self.ed.selection() != Selection::None {
@@ -1920,8 +2050,14 @@ impl App {
         if glued || word.contains(char::is_whitespace) || word.len() > 32 {
             return;
         }
+        // What is a button already needs no list.
+        let at = self.offset(c);
+        if self.picked.iter().any(|p| p.at < at && at <= p.at + p.text.len()) {
+            return;
+        }
         let guild = self.guild_of(self.chan);
         let mut items = Vec::new();
+        let mut mentions = false;
         if before[start..].starts_with(':') {
             if word.len() < 2 {
                 return;
@@ -1931,40 +2067,44 @@ impl App {
             let other = |g: &&Guild| g.id != guild && self.d.may_use_emoji(self.chan, g.id);
             for e in here.chain(self.d.guilds.iter().filter(other)).flat_map(|g| &g.emojis) {
                 if e.name.to_lowercase().contains(&word) && seen.insert(e.name.clone()) {
-                    items.push((e.name.clone(), format!(":{}: ", e.name), Some(e.clone())));
+                    items.push(Item {
+                        label: e.name.clone(),
+                        put: format!(":{}: ", e.name),
+                        emoji: Some(e.clone()),
+                        means: Some(Means::Emoji(e.id, e.animated)),
+                        ..Default::default()
+                    });
                 }
             }
             for e in emojis::iter() {
                 if let Some(s) =
                     e.shortcodes().filter(|s| s.contains(&word)).min_by_key(|s| crate::mention::rank(s, &word))
                 {
-                    items.push((format!("{} {s}", e.as_str()), format!("{} ", e.as_str()), None));
+                    items.push(Item::glyph(e.as_str(), s));
                 }
             }
             for (s, e) in text::emoji_names().filter(|n| n.0.contains(&word)) {
                 // Another name of it may be in the list already.
-                if !items.iter().any(|i| i.2.is_none() && i.1.trim_end() == e) {
-                    items.push((format!("{e} {s}"), format!("{e} "), None));
+                if !items.iter().any(|i| i.emoji.is_none() && i.put.trim_end() == e) {
+                    items.push(Item::glyph(e, s));
                 }
             }
-            items.sort_by_cached_key(|(n, ..)| {
-                let n = n.rsplit(' ').next().unwrap_or(n).to_lowercase();
+            items.sort_by_cached_key(|i| {
+                let n = i.label.rsplit(' ').next().unwrap_or(&i.label).to_lowercase();
                 crate::mention::rank(&n, &word)
             });
-            for (label, insert, custom) in items.iter_mut().take(8) {
-                if custom.is_none() {
-                    let glyph = insert.trim_end();
-                    let toned = self.d.prefs.toned(glyph);
-                    if toned != glyph {
-                        *label = label.replacen(glyph, toned, 1);
-                        *insert = format!("{toned} ");
-                    }
+            for i in items.iter_mut().take(8).filter(|i| i.emoji.is_none()) {
+                let glyph = i.put.trim_end();
+                let toned = self.d.prefs.toned(glyph);
+                if toned != glyph {
+                    i.label = i.label.replacen(glyph, toned, 1);
+                    i.put = format!("{toned} ");
                 }
             }
         } else if before[start..].starts_with('#') {
             items = self.d.channel_mentions(self.chan, &word);
         } else {
-            self.awaiting_names = true;
+            (self.awaiting_names, mentions) = (true, true);
             items = self.mentions(guild, &word);
             if c.line == 0
                 && before[..start].trim().is_empty()
@@ -1973,12 +2113,14 @@ impl App {
                 && self.editing.is_none()
                 && !self.in_forum()
             {
-                items.insert(0, ("@silent    Send without notifications".into(), "@silent ".into(), None));
+                items.insert(0, Item::plain("@silent    Send without notifications", "@silent "));
             }
         }
-        items.truncate(8);
+        if !mentions {
+            items.truncate(8);
+        }
         if !items.is_empty() {
-            self.comp = Some(Complete { start, items, sel: 0, stickers: false });
+            self.comp = Some(Complete { start, items, mentions, ..Default::default() });
         }
     }
 
@@ -1994,47 +2136,32 @@ impl App {
     fn accept(&mut self, i: usize) {
         self.awaiting_names = false;
         let Some(c) = self.comp.take() else { return };
-        let Some((label, ins, e)) = c.items.into_iter().nth(i) else { return };
+        let Some(item) = c.items.into_iter().nth(i) else { return };
         if c.stickers {
-            if let Some(sticker) = e {
+            if let Some(sticker) = item.emoji {
                 self.pick_suggestion(sticker.id);
             }
             return;
         }
-        if self.complete_reaction(&ins, e.as_ref()) {
+        if self.complete_reaction(&item.put, item.emoji.as_ref()) {
             return;
         }
-        self.checkpoint();
-        if let (true, Some(e)) = (label.starts_with(['@', '#']) && ins.starts_with(label.as_str()), e) {
-            self.picked.retain(|p| p.0 != label);
-            self.picked.push((label, e.id));
-        }
         let end = self.ed.cursor();
-        let mut start = end;
-        start.index = c.start;
-        self.ed.delete_range(start, end);
-        self.ed.set_cursor(start);
-        self.ed.insert_string(&ins, None);
-        self.edited();
+        if let Some(means) = item.means {
+            self.put_chip(end.index - c.start, item.put.trim_end(), means);
+        } else {
+            self.checkpoint();
+            let mut start = end;
+            start.index = c.start;
+            self.ed.delete_range(start, end);
+            self.ed.set_cursor(start);
+            self.ed.insert_string(&item.put, None);
+            self.plainly = true;
+            self.edited();
+        }
         self.all();
         // After the sticker command come the stickers themselves.
         self.comp.take_if(|c| !c.stickers);
-    }
-
-    /// Turns what was typed into what Fluxer expects.
-    pub fn encode(&self, s: &str) -> String {
-        let mut s = s.trim().to_string();
-        let mut picked = self.picked.clone();
-        picked.sort_by_key(|p| std::cmp::Reverse(p.0.len()));
-        for (n, id) in picked {
-            s = s.replace(&n, &self.mention_token(&n, id));
-        }
-        shortcodes(&s, &|n| {
-            if let Some(e) = self.d.emoji_for(n, self.chan) {
-                return Some(emoji_token(e));
-            }
-            text::emoji_named(n).map(str::to_string)
-        })
     }
 
     pub fn clear_editor(&mut self) {
@@ -2263,6 +2390,7 @@ impl App {
             // What happened in a large server before it was open wasn't told.
             self.mod_stale();
         }
+        self.strangers_left();
         let frame = self.imgs.frame;
         let mark = self.d.read_to(id);
         self.kept = 0;
@@ -2580,15 +2708,16 @@ impl App {
         self.dirty = self.dirty.union(&self.area_right);
     }
 
-    /// Sends the search in the field, or asks for its next page.
-    pub fn find(&mut self, more: bool) {
+    /// Sends the search in the field, or asks for a page of the last one.
+    pub fn find(&mut self, page: Option<u32>) {
+        let more = page.is_some();
         let (chan, guild) = (self.chan, self.guild_of(self.chan));
         let Some(s) = &self.search else { return };
         let q = if more { s.done.clone().unwrap_or_default() } else { s.q.trim().to_string() };
-        if q.is_empty() || s.busy && more {
+        if q.is_empty() || s.busy && page == Some(s.page) {
             return;
         }
-        let page = if more { s.page + 1 } else { 1 };
+        let page = page.unwrap_or(1);
         let body = crate::find::body(&self.d, &q, guild, chan);
         let key = body.as_ref().map(Value::to_string).unwrap_or_default();
         let known = self.shelf.found(&key).filter(|_| !more);
@@ -2596,7 +2725,11 @@ impl App {
             self.remember_search(&q);
         }
         let s = self.search.as_mut().unwrap();
-        if !more {
+        s.turned = more;
+        if more {
+            // This page stays until the other one is here.
+            s.again = true;
+        } else {
             s.hits.clear();
             s.scroll = 0.0;
             s.total = 0;
@@ -2695,9 +2828,11 @@ impl App {
     /// Asks for the nicknames and roles of everyone in a conversation, also of
     /// those known from an earlier visit, who may have changed since.
     pub fn ask_members(&mut self, channel: Id) {
-        let guild = self.guild_of(channel);
-        for m in self.logs.get(&channel).iter().flat_map(|l| &l.msgs) {
-            people_in(m).for_each(|u| self.ask.want(guild, u));
+        let Some(log) = self.logs.get_mut(&channel) else { return };
+        let msgs = std::mem::take(&mut log.msgs);
+        msgs.iter().for_each(|m| self.ask_named(m, 0));
+        if let Some(log) = self.logs.get_mut(&channel) {
+            log.msgs = msgs;
         }
     }
 
@@ -2776,6 +2911,7 @@ impl App {
             Ev::Reduced(answer) => self.system_motion(answer),
             Ev::Scheme(dark) => self.system_scheme(dark),
             Ev::Film => self.film_event(),
+            Ev::Strangers(gone, found) => self.strangers_came(gone, found),
             Ev::FileText(msg, id, got) => self.received_text(msg, id, got),
             Ev::PictureCopied(data) => self.picture_ready(data),
             Ev::Checked(r) => self.checked(r),
@@ -2872,6 +3008,7 @@ impl App {
             Ev::Stage(e) => self.stage_ev(e),
             Ev::Voice(no, n) => self.voice_news(no, n),
             Ev::Level(l) => self.level(l),
+            Ev::Shot { conn, img, sealed } => self.shot_came(conn, img, sealed),
             Ev::Devices(d) => self.devices_found(d),
             Ev::Update(mut p) => {
                 if let Some(text) = &p.content {
@@ -2888,6 +3025,9 @@ impl App {
                     if p.channel_id == self.chan {
                         self.ask.want(self.guild_of(self.chan), u.id);
                     }
+                }
+                if let Some(text) = p.content.as_ref().filter(|_| p.channel_id == self.chan) {
+                    crate::named::named(text).for_each(|u| self.ask.want(self.guild_of(self.chan), u));
                 }
                 for (s, pins) in lists(&mut self.search, &mut self.popup, &mut self.under) {
                     if let Some(i) = s.hits.iter().position(|m| m.id == p.id) {
@@ -3147,6 +3287,7 @@ impl App {
                     if let Some(features) = props.features {
                         g.features = features;
                     }
+                    g.mfa = props.mfa_level.map_or(g.mfa, |n| n > 0);
                     g.announcements_off = g.features.iter().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED");
                     (g.name, g.icon, g.banner) = (props.name, props.icon, props.banner);
                     if props.owner_id != 0 {
@@ -3157,6 +3298,7 @@ impl App {
                     g.nsfw = props.nsfw.unwrap_or(g.nsfw);
                     g.warning = props.content_warning_level;
                 }
+                self.strips_heal(id);
                 self.check_entry();
                 self.all();
             }
@@ -3222,7 +3364,7 @@ impl App {
                 }
             }
             Ev::Members { guild, members, nonce } => {
-                self.ask.answered(nonce);
+                let asked = self.ask.answered(nonce);
                 if let Some(g) = self.d.guilds.iter_mut().find(|g| g.id == guild) {
                     let mut new = false;
                     for m in members {
@@ -3232,10 +3374,13 @@ impl App {
                         }
                         new |= g.meet(m.user.id, m);
                     }
+                    // Whoever left the server isn't in the answer, but still has a name.
+                    self.look_up(asked);
                     // Someone typing brings along who they are each time.
                     if !new {
                         return;
                     }
+                    self.settle();
                     self.group_thread();
                     if guild == self.guild_of(self.chan) || self.popup.is_some() {
                         self.lay.clear();
@@ -3354,7 +3499,8 @@ impl App {
                 self.copy(&link);
                 self.done(self.admin_page().filter(|(_, p)| *p == Page::Invites), Ok("Invite link copied."));
             }
-            Ev::ServerArt(pick, which, name, data) => self.art_picked(pick, which, name, data),
+            Ev::Desk(guild, news) => self.desk_news(guild, *news),
+            Ev::Guests(guild, q, r) => self.guests(guild, &q, r),
             Ev::Expression(pick, sticker, many, name, data) => {
                 self.upload_expression(pick, &name, &data, sticker, many)
             }
@@ -3363,15 +3509,20 @@ impl App {
             Ev::Me(r, say) => self.me_came(r, say),
             Ev::MineHere(guild, r, say) => self.here_came(guild, r, say),
             Ev::HereSaved(guild, r) => self.here_saved(guild, r),
+            Ev::Unshown(no) => self.upload_gone(no),
+            Ev::Own(own) => {
+                self.standing = *own;
+                self.all();
+            }
             Ev::UserUp(u) => self.user_up(*u),
             Ev::Note(n) => self.note_came(n),
+            Ev::Answered(id, got) => self.answered(id, got),
             Ev::Pins(now, res) => self.pins_came(now, res),
             Ev::Found { key, page, res } => {
                 if let Ok(f) = &res {
                     for m in &f.messages {
                         self.learn(m);
-                        let guild = self.d.channels.get(&m.channel_id).map_or(0, |c| c.guild_id);
-                        self.ask.want(guild, if m.webhook_id == 0 { m.author.id } else { 0 });
+                        self.ask_named(m, 0);
                     }
                 }
                 let mut threads = vec![];
@@ -3382,6 +3533,10 @@ impl App {
                 if std::mem::take(&mut s.again) {
                     s.hits.clear();
                     self.lay.found_changed();
+                }
+                if std::mem::take(&mut s.turned) {
+                    s.scroll = 0.0;
+                    self.motion.stop_wheel();
                 }
                 match res {
                     Ok(f) if f.indexing => {
@@ -3480,6 +3635,7 @@ impl App {
                 }
             }
             Ev::Image(key, img) => {
+                self.tone_came(key, img.as_ref());
                 let area = self.imgs.insert(key, img);
                 self.dirty = self.dirty.union(&area);
             }
@@ -3561,6 +3717,7 @@ impl App {
         let mut who = g.members;
         if let Some(v) = g.voice_states {
             self.d.voices.retain(|_, v| v.guild_id != g.id);
+            crate::trace::note(|| format!("voice: everyone in /guilds/{} again, {} connections", g.id, v.len()));
             for mut v in v {
                 v.guild_id = g.id;
                 if let Some(mut m) = v.member.take() {
@@ -3598,6 +3755,7 @@ impl App {
             members.insert(m.user.id, m.into());
         }
         let was = old.map(|i| (self.d.guilds[i].level, self.d.guilds[i].large)).unwrap_or_default();
+        let id = g.id;
         let g = Guild {
             id: g.id,
             owner: g.properties.owner_id,
@@ -3606,6 +3764,7 @@ impl App {
             announcements_off: g.properties.features.iter().flatten().any(|f| f == "ANNOUNCEMENT_CHANNELS_DISABLED"),
             member_dms_disabled: g.properties.member_dms_disabled().unwrap_or_default(),
             features: g.properties.features.unwrap_or_default(),
+            mfa: g.properties.mfa_level.unwrap_or_default() > 0,
             name: g.properties.name,
             icon: g.properties.icon,
             banner: g.properties.banner,
@@ -3629,6 +3788,7 @@ impl App {
         if current {
             self.refresh_quality();
         }
+        self.strips_heal(id);
         self.check_watch();
     }
 
@@ -3645,12 +3805,13 @@ impl App {
         self.order_guilds();
     }
 
-    fn ready(&mut self, r: Ready) {
+    fn ready(&mut self, mut r: Ready) {
         self.account_came(&r.user);
         self.typing.clear();
         self.offline = None;
         self.stars = Kept::default();
         let limits = &self.net.http.limits;
+        self.standing = std::mem::take(&mut r.own);
         self.voice.traits = r.traits.clone();
         self.max_recording = crate::attach::limit(limits, &r.traits, "max_voice_message_duration", 1200);
         let max_file = crate::attach::max_size(limits, &r.traits);
@@ -3912,8 +4073,7 @@ impl App {
         self.mod_wrote(&m);
         if m.channel_id == self.chan {
             // The author came along, those mentioned or answered didn't.
-            let guild = self.guild_of(m.channel_id);
-            people_in(&m).skip(1).for_each(|u| self.ask.want(guild, u));
+            self.ask_named(&m, 1);
         }
         self.take_threads(m.channel_id, std::iter::once(&mut m));
         self.links_seen(std::iter::once(m.displayed()));
@@ -4102,7 +4262,31 @@ impl App {
         self.hint_drop();
         self.stop_wheel();
         self.menu_scroll = 0.0;
-        let closes = matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_));
+        let leaves = matches!(
+            a,
+            Act::Open(_)
+                | Act::Goto(..)
+                | Act::View(_)
+                | Act::Switcher
+                | Act::Drafts
+                | Act::Settings(_)
+                | Act::Profile(_)
+                | Act::FullProfile(_)
+                | Act::Viewer(_)
+                | Act::Friends(_)
+                | Act::Threads(..)
+                | Act::Picker(..)
+                | Act::Search
+                | Act::SearchField
+                | Act::Message(_)
+                | Act::Inbox(crate::inbox::Do::Open | crate::inbox::Do::OpenLeft | crate::inbox::Do::Visit(..))
+                | Act::Mod(crate::modview::Do::Show(..))
+        );
+        if leaves && self.desk_stays() {
+            return;
+        }
+        let closes =
+            matches!(self.popup, Some(Popup::Menu { .. })) && !matches!(a, Act::PickStream(_) | Act::Overview(_));
         if closes {
             self.popup = None;
         }
@@ -4139,6 +4323,8 @@ impl App {
             Act::CameraOff => self.stop_camera(),
             Act::Cameras => self.show_cameras(),
             Act::CallGrid => self.call_grid(),
+            Act::OverviewMenu => self.overview_menu(),
+            Act::Overview(c) => self.overview_set(c),
             Act::Tile(i) => self.select_tile(i),
             Act::PageOfCameras(page) => self.camera_page(page),
             Act::ShareScreen => self.choose_share(),
@@ -4183,7 +4369,12 @@ impl App {
             Act::Folders(d) => self.folder_act(d),
             Act::Order(d) => self.order_act(d),
             Act::Sections(d) => self.edit_sections(d),
-            Act::ServerArt(which) => self.pick_art(which),
+            Act::Desk(d) => self.desk_act(d),
+            Act::NewChan(d) => self.make_act(d),
+            Act::CopyChannel(id) => self.copy_channel(id),
+            Act::EraseServer(g) => self.confirm_server(g, crate::net::verify::Deed::Delete),
+            Act::GiveServer(g, u) => self.confirm_server(g, crate::net::verify::Deed::Give(u)),
+            Act::Guard(g, on) => self.confirm_server(g, crate::net::verify::Deed::Guard(on)),
             Act::GuildFeature(g, feature, on) => self.guild_feature(g, feature, on),
             Act::TryMic => self.try_mic(),
             Act::TalkKey => self.choose_key(),
@@ -4285,32 +4476,11 @@ impl App {
             }
             Act::ReplyMention(confirmed) => self.toggle_mention(confirmed),
             Act::Edit(id) => {
-                let guild = self.guild_of(self.chan);
                 if let Some(s) = self.log().msgs.iter().find(|m| m.id == id).map(|m| m.content.clone()) {
                     // Show names instead of raw IDs while editing.
-                    let mut s = s;
-                    let mut picked = Vec::new();
-                    for b in text::parse(&s.clone()) {
-                        for r in b.runs {
-                            let (raw, id) = match r.span {
-                                Some(Span::User(u)) => (format!("<@{u}>"), u),
-                                Some(Span::Role(r)) => (format!("<@&{r}>"), r),
-                                Some(Span::Channel(c)) => (format!("<#{c}>"), c),
-                                _ => continue,
-                            };
-                            // What has no name here stays as it was written.
-                            let known = match r.span {
-                                Some(Span::Role(r)) => self.d.guild(guild).is_some_and(|g| g.roles.contains_key(&r)),
-                                Some(Span::Channel(c)) => self.d.channels.contains_key(&c),
-                                _ => true,
-                            };
-                            if let Some(n) = r.span.filter(|_| known).map(|sp| self.d.mention(&sp, guild).0) {
-                                s = s.replace(&raw, &n);
-                                picked.push((n, id));
-                            }
-                        }
-                    }
+                    let (s, picked, wait) = self.chipped(&s);
                     self.begin_edit(id, &s, picked);
+                    self.await_names(wait);
                 }
                 self.popup = None;
             }
@@ -4331,6 +4501,7 @@ impl App {
                 self.say("Code copied.");
             }
             Act::ExpandText(msg, id) => self.expand_text(msg, id),
+            Act::TextFile(what, msg, file) => self.text_file(what, msg, file),
             Act::CopyPicture(url) => self.copy_picture(url),
             Act::Keep(k) => self.keep(*k, true),
             Act::Star(k) => match self.stars.find(&k) {
@@ -4389,6 +4560,11 @@ impl App {
                 self.lay.clear();
             }
             Act::MarkRead(id) => self.ack(id),
+            Act::ReadHere => self.read_here(),
+            Act::ShutStrip(key) => self.shut_strip(key),
+            Act::TextMenu => self.open_text_menu(),
+            Act::Text(what, true) => self.text_do(what),
+            Act::Text(_, false) => {}
             Act::MarkUnread(id) => self.mark_unread(id),
             Act::Picker(Tab::Gifs, _) if !self.net.http.gifs => self.say("GIF search is off on this server."),
             Act::Picker(tab, react) => {
@@ -4447,8 +4623,9 @@ impl App {
                     self.close();
                     self.act(Act::React(m, e));
                 } else if e.id != 0 {
-                    self.insert(&format!(":{}: ", e.name));
+                    self.put_chip(0, &format!(":{}:", e.name), Means::Emoji(e.id, e.animated));
                     self.comp = None;
+                    self.all();
                 } else {
                     self.insert(&e.name);
                 }
@@ -4537,6 +4714,7 @@ impl App {
             Act::EditNote(user) => self.edit_note(user),
             Act::NoteClick => self.note_click(),
             Act::SaveNote => self.save_note(),
+            Act::Trouble(d) => self.trouble(d),
             Act::Admin(g, p) => self.admin(g, p),
             Act::Judge(d) => self.judge(d),
             Act::Mod(d) => self.moderate(d),
@@ -4619,6 +4797,7 @@ impl App {
                 self.posting.clear();
                 self.file_text = Default::default();
                 self.listening = Default::default();
+                self.upload_finish();
                 self.net.sign_out();
                 self.all();
             }
@@ -4628,6 +4807,7 @@ impl App {
                 let mid = (self.size.0 / 2, self.size.1 / 2);
                 self.zoom_by(if n == 0 { 0.0 } else { 1.5f32.powi(n) }, mid);
             }
+            Act::Bar(_) => {}
             Act::Grab => {
                 let near = matches!(&self.popup, Some(Popup::Zoom(z)) if z.k > 1.0);
                 self.zoom_by(if near { 0.0 } else { 2.5 }, self.mouse);
@@ -4680,7 +4860,8 @@ impl App {
             }
             Act::Offer(i) => self.take_offer(i),
             Act::MoreFound if matches!(self.popup, Some(Popup::Pins(_))) => self.pins(true),
-            Act::MoreFound => self.find(true),
+            Act::MoreFound => self.find(Some(self.search.as_ref().map_or(1, |s| s.page.max(1)))),
+            Act::FoundPage(n) => self.find(Some(n)),
             Act::Pins => self.pins(false),
             Act::Complete(i) => self.accept(i),
             Act::GuildMenu(g) => self.guild_menu(g),
@@ -4715,6 +4896,10 @@ impl App {
             Act::CancelPost => self.cancel_post(),
             Act::PostTitle => self.write_post(true),
             Act::ProfileTab(n) => {
+                // From the card it leads to the page.
+                if let Some(Popup::Profile(Sheet { user, full: false, .. })) = self.popup {
+                    self.act(Act::FullProfile(user));
+                }
                 if let Some(Popup::Profile(s)) = &mut self.popup {
                     (s.tab, s.scroll) = (n, 0.0);
                 }
@@ -4722,8 +4907,12 @@ impl App {
             Act::Profile(user) | Act::FullProfile(user) | Act::Viewer(user) => {
                 let guild = self.guild_of(self.chan);
                 self.under = None;
+                let mut at = self.card_place(user);
                 let (old, quick) = match self.popup.take() {
-                    Some(Popup::Profile(s)) if s.user == user => (s.data, s.quick),
+                    Some(Popup::Profile(s)) if s.user == user => {
+                        at = s.at;
+                        (s.data, s.quick)
+                    }
                     _ => (None, None),
                 };
                 let known = old.is_some();
@@ -4731,8 +4920,7 @@ impl App {
                 // Your own changes where you change it.
                 let recent = kept.as_ref().is_some_and(|k| k.1) && user != self.d.me.id;
                 let old = old.or(kept.map(|k| Ok(k.0)));
-                self.popup =
-                    Some(Popup::Profile(Sheet { user, at: self.mouse, full, tab: 0, scroll: 0.0, data: old, quick }));
+                self.popup = Some(Popup::Profile(Sheet { user, at, full, tab: 0, scroll: 0.0, data: old, quick }));
                 self.ask_standing();
                 if known || recent {
                     return self.all();
@@ -4793,6 +4981,7 @@ impl App {
                 }
                 let n = self.presses();
                 press_text(&mut self.ed, &mut self.fonts.fs, (x, y), n);
+                self.snap(None);
                 self.awaiting_names = false;
                 self.comp = None;
             }
@@ -4812,10 +5001,11 @@ impl App {
         first(|c| c.has_text() && !c.is_voice()).or_else(|| first(|c| c.is_forum()))
     }
 
-    fn close(&mut self) {
-        if self.leave_maker() {
+    pub(crate) fn close(&mut self) {
+        if self.leave_maker() || self.desk_holds() {
             return;
         }
+        self.keep_trouble();
         if matches!(self.popup, Some(Popup::Settings { page: me::Page::Apps | me::Page::Connections, .. })) {
             self.grants = None;
             self.connections = None;
@@ -5036,7 +5226,7 @@ impl App {
     pub fn pointer(&mut self, x: i32, y: i32) -> bool {
         self.keyboard_end();
         let old = std::mem::replace(&mut self.mouse, (x, y));
-        let click = self.hit(x, y).is_some_and(|h| !matches!(h.act, Act::Row | Act::Block));
+        let click = self.hit(x, y).is_some_and(|h| !matches!(h.act, Act::Row | Act::Block | Act::Bar(_)));
         // The bar of a server stands beside it, that of a message above it.
         let gutter = (self.metrics().rail - self.metrics().server) / 2.;
         let (dx, dy) = (self.px(gutter + 2.), self.px(24.0));
@@ -5047,6 +5237,7 @@ impl App {
             self.dirty = self.dirty.union(&self.area_msgs);
         }
         self.tip_follow();
+        self.glimpse_follow();
         self.peek_follow();
         self.hint_follow();
         self.steer_on();
@@ -5068,6 +5259,7 @@ impl App {
             (Some(Popup::Polls(_)), _) => {
                 matches!(self.hit(x, y), Some(Hit { act: Act::Poll(crate::polls::PollAct::Field(_)), .. }))
             }
+            (Some(Popup::Admin(_)), _) => self.on_pad(),
             (Some(_), Some(_)) => matches!(self.hit(x, y), Some(Hit { act: Act::Field(_), .. })),
             _ => false,
         }
@@ -5077,6 +5269,9 @@ impl App {
         if matches!(self.popup, Some(Popup::Polls(_))) {
             return self.poll_drag(x, y);
         }
+        if matches!(self.popup, Some(Popup::Admin(_))) {
+            return self.drag_pad(x, y);
+        }
         if self.popup.is_some() {
             return self.drag_field(x, y);
         }
@@ -5085,6 +5280,7 @@ impl App {
         }
         let r = self.area_ed;
         self.ed.action(&mut self.fonts.fs, Action::Drag { x: x - r.x, y: y - r.y });
+        self.snap(None);
         self.dirty = self.dirty.union(&r);
     }
 
@@ -5096,6 +5292,9 @@ impl App {
         let outside = !matches!(hit, Some((ref a, _)) if !matches!(a, Act::Close));
         if self.popup.is_some() && outside {
             return self.close();
+        }
+        if right && self.on_line() {
+            return self.open_text_menu();
         }
         match hit {
             Some((a, Some(alt))) if right => {
@@ -5118,7 +5317,10 @@ impl App {
                 let r = self.area_ed;
                 self.act(Act::Editor(x - r.x, y - r.y));
             }
-            Some((a, _)) if !right => self.act(a),
+            Some((a, _)) if !right => {
+                self.act(a);
+                self.skip_question();
+            }
             _ => {}
         }
     }
@@ -5141,7 +5343,7 @@ impl App {
     pub fn down(&mut self) {
         self.keyboard_end();
         self.mod_point();
-        if self.movie_down() || self.line_down() {
+        if self.bar_down() || self.movie_down() || self.line_down() {
             return;
         }
         let (x, y) = self.mouse;
@@ -5156,6 +5358,10 @@ impl App {
         if let Some(Hit { act: Act::Volume(u), r, .. }) = self.hit(x, y) {
             self.slide = Some((*u, self.track(r)));
             return self.slide_to(x);
+        }
+        if let Some(Hit { act: Act::Desk(crate::admin::desk::Do::Slide(s)), r, .. }) = self.hit(x, y) {
+            let (s, r) = (s.clone(), *r);
+            return self.desk_grab(s, r);
         }
         if let Some(Hit { act: Act::Make(maker::Do::Grab(g)), .. }) = self.hit(x, y) {
             let g = *g;
@@ -5200,7 +5406,7 @@ impl App {
 
     /// The pointer moved with the left button down.
     pub fn pull(&mut self) {
-        if self.movie_pull() || self.line_pull() {
+        if self.bar_pull() || self.movie_pull() || self.line_pull() {
             return;
         }
         if let Some(c) = self.film.as_ref().and_then(|p| p.drag) {
@@ -5211,6 +5417,9 @@ impl App {
         }
         if self.grip.is_some() {
             return self.pull_colour();
+        }
+        if self.desk_slide() {
+            return;
         }
         if self.voice.carry.is_some() {
             return self.carry_on();
@@ -5256,7 +5465,7 @@ impl App {
         if std::mem::take(&mut self.marking) {
             self.all();
         }
-        if self.movie_up() || self.line_up() {
+        if self.bar_up() || self.movie_up() || self.line_up() {
             return;
         }
         if let Some(c) = self.film.as_mut().and_then(|p| p.drag.take()) {
@@ -5271,7 +5480,13 @@ impl App {
             }
             return self.cfg.save();
         }
-        if self.tab_up() || self.grab(None) || self.watch_up() || self.put_down() || self.haul_drop() {
+        if self.desk_drop()
+            || self.tab_up()
+            || self.grab(None)
+            || self.watch_up()
+            || self.put_down()
+            || self.haul_drop()
+        {
             return;
         }
         let Some(at) = self.press.take() else { return };
@@ -5325,36 +5540,28 @@ impl App {
         self.wheel_at(dy, self.mouse);
     }
 
+    /// A wheel or touchpad that goes to the side.
+    pub fn sideways(&mut self, dx: f32) {
+        self.file_wheel(dx, true);
+    }
+
     pub fn wheel_at(&mut self, dy: f32, (x, y): (i32, i32)) {
-        match &mut self.popup {
-            Some(
-                Popup::Picker { scroll, .. }
-                | Popup::Profile(Sheet { scroll, .. })
-                | Popup::Zone(me::zone::Panel { scroll, .. })
-                | Popup::Fonts(FontList { scroll, .. })
-                | Popup::Settings { scroll, .. }
-                | Popup::Threads(Threads { scroll, .. })
-                | Popup::Friends { scroll, .. }
-                | Popup::Inbox(crate::inbox::Inbox { scroll, .. })
-                | Popup::Pins(Search { scroll, .. })
-                | Popup::Who(crate::express::Who { scroll, .. })
-                | Popup::News { scroll, .. }
-                | Popup::Audience { scroll }
-                | Popup::Topic { scroll }
-                | Popup::Places(crate::join::Panel { scroll, .. })
-                | Popup::Group(crate::group::Pick { scroll, .. })
-                | Popup::Invite(crate::admin::invite::Form { scroll, .. })
-                | Popup::Admin(Admin { scroll, .. }),
-            ) => {
-                *scroll = (*scroll - dy).max(0.0);
+        if self.file_wheel(dy, self.shift) {
+            return;
+        }
+        if let Some(Popup::Admin(a)) = &mut self.popup {
+            if a.desk.side_at.contains(x, y) {
+                a.desk.side = (a.desk.side - dy).max(0.0);
                 return self.all();
             }
+        }
+        if let Some(scroll) = self.popup.as_mut().and_then(Popup::scroll) {
+            *scroll = (*scroll - dy).max(0.0);
+            return self.all();
+        }
+        match &mut self.popup {
             Some(Popup::Menu { .. }) => {
                 self.menu_scroll = (self.menu_scroll - dy).max(0.0);
-                return self.all();
-            }
-            Some(Popup::Maker(m)) => {
-                m.scroll = (m.scroll - dy).max(0.0);
                 return self.all();
             }
             Some(Popup::Zoom(_)) => return self.zoom_by(1.2f32.powf(dy / (60.0 * self.scale)), (x, y)),
@@ -5368,6 +5575,10 @@ impl App {
         }
         if self.watch_wheel(dy) {
             return;
+        }
+        if let Some(c) = self.comp.as_mut().filter(|c| c.area.contains(x, y)) {
+            c.scroll -= dy;
+            return self.all();
         }
         if self.area_right.contains(x, y) {
             let mods = self.mod_open();
@@ -5455,6 +5666,7 @@ impl App {
 
     /// Any other key.
     pub fn plain_key(&mut self, e: KeyIn) {
+        self.same_field();
         if matches!(self.popup, Some(Popup::Movie)) {
             use crate::film::Control;
             match (e.k, e.text.as_str()) {
@@ -5499,7 +5711,7 @@ impl App {
         if let Some(s) = self.search.as_mut().filter(|s| s.focus) {
             match e.k {
                 K::Esc => return self.act(Act::CloseSearch),
-                K::Enter => return self.find(false),
+                K::Enter => return self.find(None),
                 _ if self.line.edit(&mut s.q, &e) => {
                     self.offer();
                     return self.all();
@@ -5634,6 +5846,7 @@ impl App {
         if self.cfg.streamer && self.popup.as_ref().is_some_and(Popup::private_form) {
             return;
         }
+        self.same_field();
         let t = t.replace("\r\n", "\n");
         let line = t.replace('\n', " ");
         if let Screen::Server { address, error, warn, busy: false } = &mut self.screen {
@@ -5648,14 +5861,20 @@ impl App {
         let soon = Some(Instant::now() + Duration::from_millis(350));
         match &mut self.popup {
             Some(Popup::Ask(a)) => self.line.put(&mut a.q, &line),
-            Some(Popup::Note(f)) => f.paste(&t),
+            Some(Popup::Note(f)) => f.paste(&mut self.fonts.pages, &t),
+            Some(Popup::Bug(f)) => f.paste(&mut self.fonts.pages, &t),
             Some(Popup::Profile(_)) if self.cfg.streamer => return,
-            Some(Popup::Profile(Sheet { quick: Some(q), .. })) => q.paste(&t),
+            Some(Popup::Profile(Sheet { quick: Some(q), .. })) => q.paste(&mut self.fonts.pages, &t),
             Some(Popup::Case(_)) => return self.case_paste(&line),
             Some(Popup::Admin(a)) if a.page.searches() => {
                 self.line.put(&mut a.q, &line);
                 return self.admin_typed();
             }
+            Some(Popup::Admin(_)) => {
+                self.desk_paste(&t);
+                return;
+            }
+            Some(Popup::Make(_)) => return self.make_paste(&line),
             Some(
                 Popup::Settings { page: me::Page::Keys | me::Page::Find, q, scroll }
                 | Popup::Friends { q, scroll, .. }
@@ -5668,6 +5887,10 @@ impl App {
                 self.line.put(&mut p.q, &line);
                 p.filter();
             }
+            Some(Popup::Languages(l)) => {
+                self.line.put(&mut l.q, &line);
+                l.typed();
+            }
             Some(Popup::Places(p)) => p.paste(&mut self.line, &line),
             Some(Popup::Switcher { q, sel, .. }) => {
                 self.line.put(q, &line);
@@ -5678,7 +5901,7 @@ impl App {
                     *items = found;
                 }
             }
-            Some(Popup::Forward(f)) => f.paste(&mut self.line, &t),
+            Some(Popup::Forward(f)) => f.paste(&mut self.line, &mut self.fonts.pages, &t),
             Some(Popup::Picker { q, .. }) => {
                 self.line.put(q, &line);
                 self.search_at = soon;
@@ -5687,9 +5910,11 @@ impl App {
             Some(Popup::Settings { page: me::Page::Look, .. }) => return self.add_theme(&t),
             Some(Popup::Polls(_)) => self.poll_paste(&t),
             Some(_) => {
+                let mut pages = std::mem::take(&mut self.fonts.pages);
                 if let Some(f) = self.form() {
-                    f.insert(&t);
+                    f.insert(&mut pages, &t);
                 }
+                self.fonts.pages = pages;
             }
             None => {
                 if let Some(s) = self.search.as_mut().filter(|s| s.focus) {
@@ -5749,6 +5974,9 @@ impl App {
         if matches!(self.popup, Some(Popup::Note(_))) {
             return self.note_key(&e);
         }
+        if matches!(self.popup, Some(Popup::Bug(_))) {
+            return self.trouble_key(&e);
+        }
         if matches!(self.popup, Some(Popup::Profile(_))) {
             return self.card_key(&e);
         }
@@ -5763,6 +5991,9 @@ impl App {
         }
         if matches!(self.popup, Some(Popup::Admin(_))) {
             return self.admin_key(&e);
+        }
+        if matches!(self.popup, Some(Popup::Make(_))) {
+            return self.make_key(&e);
         }
         if matches!(self.popup, Some(Popup::Maker(_))) {
             return self.maker_key(&e);
@@ -5812,6 +6043,30 @@ impl App {
                 _ if self.line.edit(&mut p.q, &e) => p.filter(),
                 _ => {}
             },
+            Some(Popup::Languages(l)) => match e.k {
+                K::Up | K::Down => l.step(e.k == K::Down),
+                K::Enter => {
+                    if let Some(act) = l.chosen() {
+                        return self.act(act);
+                    }
+                }
+                _ if self.line.edit(&mut l.q, &e) => l.typed(),
+                _ => {}
+            },
+            Some(Popup::File(w)) => {
+                let (line, page) = (40.0 * self.scale, self.size.1 as f32 * 0.8);
+                match e.k {
+                    K::Up => w.at.1 -= line,
+                    K::Down => w.at.1 += line,
+                    K::PgUp => w.at.1 -= page,
+                    K::PgDn => w.at.1 += page,
+                    K::Left => w.at.0 -= line,
+                    K::Right => w.at.0 += line,
+                    K::Home => w.at = (0.0, 0.0),
+                    K::End => w.at.1 = f32::MAX,
+                    _ => {}
+                }
+            }
             Some(Popup::Switcher { q, sel, items }) => match e.k {
                 K::Up => *sel = sel.saturating_sub(1),
                 K::Down => *sel = (*sel + 1).min(items.len().saturating_sub(1)),
@@ -5870,6 +6125,17 @@ impl App {
         }
     }
 
+    /// Channels that were open, the latest first.
+    pub(crate) fn opened_last(&self) -> Vec<Id> {
+        let mut out = Vec::new();
+        for v in self.trail.iter().rev() {
+            if !out.contains(&v.chan) {
+                out.push(v.chan);
+            }
+        }
+        out
+    }
+
     /// Channels with an unfinished message, most recently active first.
     pub fn drafts_like(&self, q: &str) -> Vec<Id> {
         let q = q.trim().trim_start_matches(['#', '@']).to_lowercase();
@@ -5904,6 +6170,7 @@ impl App {
             self.minute,
             self.pull_at,
             self.hush,
+            self.notice_at,
             self.slow_wake(),
             self.forum.as_ref().and_then(|f| f.at),
             self.tip.as_ref().and_then(|t| t.at),
@@ -5912,6 +6179,10 @@ impl App {
             self.motion.at.filter(|_| !self.motion.paced),
             self.toast_wake(),
             self.voice_wake(),
+            self.shots_wake(),
+            self.graph_wake(),
+            self.upload_wake(),
+            self.back_wake(),
             self.pop_deadline(),
             self.player.as_ref().map(|p| p.wake),
             self.recorder.as_ref().and_then(|r| r.wake),
@@ -5947,6 +6218,13 @@ impl App {
         self.focused && !self.voice.hidden && self.cfg.animate && !self.dots.is_empty()
     }
 
+    /// After every batch of events. Most of them bring no `tick`, which is only for times.
+    pub fn settled(&mut self) {
+        self.upload_tick(Instant::now());
+        self.stay_awake();
+        self.ask_trouble();
+    }
+
     pub fn tick(&mut self) {
         let now = Instant::now();
         if self.confirmed.as_ref().is_some_and(|p| p.until <= now) {
@@ -5958,6 +6236,9 @@ impl App {
         self.count_people(now);
         self.mod_tick(now);
         self.voice_tick(now);
+        self.shots_tick(now);
+        self.graph_tick(now);
+        self.back_tick(now);
         self.pop_tick(now);
         self.audio_tick(now);
         self.record_tick(now);
@@ -6010,6 +6291,7 @@ impl App {
             self.pull();
         }
         self.slow_tick();
+        self.notice_tick(now);
         if self.hush.is_some_and(|t| t <= now) {
             self.hush = None;
             self.all();
@@ -6020,10 +6302,21 @@ impl App {
             crate::give_back_memory();
         }
         if self.search_at.is_some_and(|t| t <= now) {
-            if let Some(Popup::Admin(a)) = &self.popup {
-                let g = a.guild;
-                self.search_at = None;
-                self.fetch_people(g, false);
+            match &self.popup {
+                Some(Popup::Admin(a)) => {
+                    let (g, own) = (a.guild, a.page == Page::Members);
+                    self.search_at = None;
+                    if own {
+                        self.fetch_people(g, false);
+                    } else {
+                        self.fetch_found();
+                    }
+                }
+                Some(Popup::Make(_)) => {
+                    self.search_at = None;
+                    self.find_guests();
+                }
+                _ => {}
             }
             self.fetch_grid(false);
         }
@@ -6094,13 +6387,6 @@ fn amend(m: &mut Message, p: MessagePatch) {
     }
 }
 
-/// Everyone a message shows by name: who wrote it, then the others.
-fn people_in(m: &Message) -> impl Iterator<Item = Id> + '_ {
-    let answered = m.referenced_message.iter().filter(|r| r.webhook_id == 0).map(|r| r.author.id);
-    let author = if m.webhook_id == 0 { m.author.id } else { 0 };
-    std::iter::once(author).chain(m.mentions.iter().map(|u| u.id)).chain(answered)
-}
-
 fn text_key(s: &str) -> Id {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
@@ -6120,8 +6406,32 @@ pub enum Edited {
     Changed(Option<String>),
 }
 
-/// Applies one key to an editor. `many` allows more than one line.
+/// Applies one key to an editor, or takes back what others did. `many` allows more than
+/// one line.
 pub fn edit_key(ed: &mut Editor<'static>, fonts: &mut Fonts, e: &KeyIn, many: bool) -> Edited {
+    if let Some(redo) = crate::undo::asked(e) {
+        let done = fonts.pages.turn(ed, &mut fonts.fs, redo);
+        return if done { Edited::Changed(None) } else { Edited::No };
+    }
+    let selected = ed.selection_bounds().is_some_and(|(a, b)| a != b);
+    let writes = match e.k {
+        K::Char if e.ctrl => selected && e.text.eq_ignore_ascii_case("x"),
+        K::Char => !e.alt,
+        K::Enter => many,
+        k => matches!(k, K::Back | K::Del),
+    };
+    if !writes {
+        return apply_key(ed, fonts, e, many);
+    }
+    let alone = selected || e.ctrl || e.k == K::Enter;
+    fonts.pages.before(ed, (!alone).then_some(e.k));
+    let done = apply_key(ed, fonts, e, many);
+    fonts.pages.after(ed);
+    done
+}
+
+/// The key itself.
+pub(crate) fn apply_key(ed: &mut Editor<'static>, fonts: &mut Fonts, e: &KeyIn, many: bool) -> Edited {
     let fs = &mut fonts.fs;
     let mv = match (e.k, e.ctrl) {
         (K::Left, false) => Motion::Left,
@@ -6184,6 +6494,11 @@ pub fn edit_key(ed: &mut Editor<'static>, fonts: &mut Fonts, e: &KeyIn, many: bo
 /// Edits text whose cursor is always at its end.
 pub fn edit_line(q: &mut String, e: &KeyIn) -> bool {
     crate::line::Line::default().edit(q, e)
+}
+
+/// Stands in while the real one is drawn.
+pub(crate) fn no_editor() -> Editor<'static> {
+    Editor::new(Buffer::new_empty(Metrics::new(14.0, 20.0)))
 }
 
 pub fn emoji_token(e: &Emoji) -> String {
@@ -6260,7 +6575,7 @@ fn react(m: &mut Message, e: &Emoji, mine: bool, add: bool) {
 }
 
 /// Replaces `:name:` outside code, links and existing `<:name:id>` tokens.
-fn shortcodes(s: &str, find: &dyn Fn(&str) -> Option<String>) -> String {
+pub(crate) fn shortcodes(s: &str, find: &dyn Fn(&str) -> Option<String>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut code = false;
     let mut i = 0;

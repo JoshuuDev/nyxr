@@ -100,7 +100,7 @@ fn the_profile_buttons_are_inside_the_window() {
     for full in [false, true] {
         d.a.popup = Some(Popup::Profile(Sheet {
             user: MIRA,
-            at: (400, 490),
+            at: Rect::new(400, 490, 0, 0),
             full,
             tab: 0,
             scroll: 0.0,
@@ -251,7 +251,7 @@ fn profile_message_has_room_for_both_lines_and_a_send_button() {
     for full in [false, true] {
         d.a.popup = Some(Popup::Profile(Sheet {
             user: MIRA,
-            at: (400, 490),
+            at: Rect::new(400, 490, 0, 0),
             full,
             tab: 0,
             scroll: 0.0,

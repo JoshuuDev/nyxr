@@ -45,6 +45,9 @@ use tungstenite::Message as Ws;
 use video::{Piece, Reel};
 use wire::{Leave, Person, Side, Signal, Track};
 
+/// The most pictures that are unpacked at once: ten streams, and the cameras beside them.
+pub const PICTURES: usize = 25;
+
 /// What it takes to get into a call.
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct Grant {
@@ -169,6 +172,7 @@ impl Call {
                 talking,
                 blocked: false,
                 watching: vec![],
+                able: Arc::default(),
             };
             if let Some(why) = run.keep(grant) {
                 (run.tell)(News::Failed(why));
@@ -257,6 +261,10 @@ impl Call {
     pub fn seen(&self) {
         self.wake.ring();
     }
+    /// How loud everyone was since this was asked last, with 0 for ourselves.
+    pub fn levels(&self) -> Vec<(u64, f32)> {
+        self.shared.levels()
+    }
     /// The call goes on somewhere else: another channel, or another server.
     pub fn moved(&self, g: Grant) {
         self.order(Order::Grant(g));
@@ -293,6 +301,7 @@ struct Run {
     blocked: bool,
     /// The screen on show.
     watching: Vec<(Arc<Screen>, u8)>,
+    able: Arc<video::Able>,
 }
 
 /// One of the two WebRTC connections.
@@ -328,6 +337,9 @@ impl Leg {
             .enable_opus(true, false)
             .enable_vp8(side == Side::Up || can(video::Codec::Vp8))
             .enable_h264(can(video::Codec::H264))
+            .enable_av1(can(video::Codec::Av1))
+            .enable_h265(can(video::Codec::H265))
+            .enable_vp9(can(video::Codec::Vp9))
             // A whole picture can take a few hundred packets.
             .set_reordering_size_video(500)
             // Read the existing ICE keepalive measurements, also for listeners.
@@ -964,7 +976,7 @@ impl Run {
     fn tune(&self, s: &mut Session) {
         let mut want = vec![];
         let mut films = HashMap::new();
-        for (w, quality) in self.watching.iter().take(4) {
+        for (w, quality) in self.watching.iter().take(PICTURES) {
             let from = s.people.values().find(|p| match conn_of(&p.identity) {
                 "" => p.user == w.user,
                 conn => conn == w.conn,
@@ -985,9 +997,7 @@ impl Run {
                 want.extend(from.and_then(|p| p.sound.clone()));
             }
             let mut known = t.mimes.iter().filter(|m| !m.is_empty()).peekable();
-            if known.peek().is_some()
-                && !known.any(|m| video::Codec::of_mime(m).is_some_and(|c| formats().contains(&c)))
-            {
+            if known.peek().is_some() && !known.any(|m| video::Codec::of_mime(m).is_some()) {
                 clear(State::Foreign);
                 if !w.camera && !std::mem::replace(&mut s.begged, true) {
                     s.greet(Duration::from_secs(1));
@@ -1023,6 +1033,10 @@ impl Run {
     }
 
     fn film(&self, s: &mut Session) -> Result<(), String> {
+        if s.refused != self.able.refused() {
+            s.refused = self.able.refused();
+            s.greet(Duration::ZERO);
+        }
         for (sid, f) in &mut s.films {
             let w = &f.screen;
             if w.asleep.load(Relaxed) {
@@ -1035,7 +1049,8 @@ impl Run {
                 s.out.push(wire::picture(sid, true, f.quality));
                 let (tell, nudge) = (self.tell.clone(), self.nudge.again());
                 let ring = move || nudge.iter().for_each(Wake::ring);
-                f.reel = Some(Reel::start(w.clone(), s.secret.clone(), move || tell(News::Picture), ring));
+                let shown = move || tell(News::Picture);
+                f.reel = Some(Reel::start(w.clone(), s.secret.clone(), self.able.clone(), shown, ring));
                 w.lost.store(true, Relaxed);
             }
             if w.lost.swap(false, Relaxed) {
@@ -1130,11 +1145,16 @@ impl Run {
                         let codec = match d.params.spec().codec {
                             Codec::H264 => Some(video::Codec::H264),
                             Codec::Vp8 => Some(video::Codec::Vp8),
+                            Codec::Av1 => Some(video::Codec::Av1),
+                            Codec::H265 => Some(video::Codec::H265),
+                            Codec::Vp9 => Some(video::Codec::Vp9),
                             _ => None,
                         };
                         if let Some(codec) = codec {
                             if let Some(r) = s.films.get_mut(track).and_then(|f| f.reel.as_mut()) {
-                                r.push(Piece { codec, key: d.is_keyframe(), gap: !d.contiguous, data: d.data });
+                                let time = (d.time.numer() as u128 * 1_000_000 / d.time.denom() as u128) as i64;
+                                let (at, key, gap) = (Instant::now(), d.is_keyframe(), !d.contiguous);
+                                r.push(Piece { codec, at, time, key, gap, data: d.data });
                             }
                             continue;
                         }
@@ -1149,7 +1169,7 @@ impl Run {
                         if !lines.contains_key(track) {
                             let volume = self.volumes.get(&user).copied().unwrap_or(1.0);
                             let line = Line::new(self.opus, volume)?;
-                            lines.insert(track.clone(), Voice { user, line, heard: None });
+                            lines.insert(track.clone(), Voice { user, line, heard: None, peak: 0. });
                         }
                         if let Some(v) = lines.get_mut(track) {
                             v.line.push(d.time.numer(), !d.contiguous, data, d.network_time);
@@ -1240,6 +1260,8 @@ struct Session {
     open: bool,
     /// When to say what we can show.
     hello: Option<Instant>,
+    /// What it doesn't name, though it did at first.
+    refused: u8,
     /// We have asked for a screen in a format that can be shown.
     begged: bool,
     /// What we get of the screen on show, and its picture.
@@ -1275,6 +1297,7 @@ impl Session {
             channel: None,
             open: false,
             hello: None,
+            refused: 0,
             begged: false,
             subs: vec![],
             films: HashMap::new(),
@@ -1317,7 +1340,7 @@ impl Session {
         let Some(id) = self.channel.filter(|_| self.open) else { return Ok(()) };
         self.hello = None;
         if let Some(mut c) = self.up.rtc.channel(id) {
-            c.write(true, &data::hello(formats(), "", self.shares.iter().any(Option::is_some)))
+            c.write(true, &data::hello(&video::offered(self.refused), "", self.shares.iter().any(Option::is_some)))
                 .map_err(|e| e.to_string())?;
         }
         self.up.pump()
@@ -1471,6 +1494,103 @@ mod tests {
         }
         drop(call);
         std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// Watches a stream of tests/stream.py as a window would, and notes when each picture was
+    /// drawn and when it was sent, which the picture says in stripes at its top. NYXR_WATCH holds
+    /// the address, token, secret, connections with commas between, seconds, width and height of
+    /// the window, and a file. Several streams share the window.
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "needs a voice server"]
+    fn watch_someone() {
+        use crate::canvas::{Canvas, Rect};
+        use std::io::Write;
+        let v = std::env::var("NYXR_WATCH").unwrap();
+        let v: Vec<&str> = v.split(' ').collect();
+        let grant =
+            Grant { endpoint: v[0].into(), token: v[1].into(), key: Some(v[2].to_string()).filter(|k| k != "-") };
+        let ports = Ports { tone: Some(440), file: "/dev/null".into(), ..Ports::default() };
+        let choice = Choice { bits: 64000, gain: 100, output: 100, ports, ..Choice::default() };
+        let (tx, news) = mpsc::channel();
+        let tell = move |n| drop(tx.send(n));
+        let call = Call::start(grant, choice, HashMap::new(), Arc::default(), tell).unwrap();
+        // LiveKit's command line tool sends everything as a camera.
+        let camera = std::env::var_os("NYXR_CAMERA").is_some();
+        let screen = |conn| if camera { Screen::camera(conn, 77) } else { Arc::new(Screen::new(conn, 77)) };
+        let screens: Vec<_> = v[3].split(',').map(screen).collect();
+        call.watch(screens.iter().map(|s| (s.clone(), 2)).collect());
+        let across = (screens.len() as f32).sqrt().ceil() as i32;
+        let (w, h): (i32, i32) = (v[5].parse::<i32>().unwrap() / across, v[6].parse::<i32>().unwrap() / across);
+        let mut buf = vec![0; (w * h) as usize];
+        let mut out = std::io::BufWriter::new(std::fs::File::create(v[7]).unwrap());
+        let (mut drawn, mut spent) = (0u32, Duration::ZERO);
+        let clock = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: a valid clock and room for its time.
+            unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+            t.tv_sec * 1_000_000 + t.tv_nsec / 1000
+        };
+        let (began, first) = (Instant::now(), clock());
+        let until = began + Duration::from_secs(v[4].parse().unwrap());
+        while Instant::now() < until {
+            match news.recv_timeout(Duration::from_millis(100)) {
+                Ok(News::Picture) => {}
+                Ok(other) => {
+                    if !matches!(other, News::Talking(..)) {
+                        println!("{other:?}");
+                    }
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            for (n, screen) in screens.iter().enumerate().filter(|(_, s)| s.rated()) {
+                println!("said after {:.1} s: {n} {:?}", began.elapsed().as_secs_f32(), screen.quality());
+            }
+            for (n, screen) in screens.iter().enumerate().filter(|(_, s)| s.fresh()) {
+                let p = screen.pic.lock().unwrap();
+                let bit = |i: usize| p.planes[0].get(16 * p.w + i * 32 + 16).is_some_and(|v| *v > 128);
+                let stamp = (0..32).fold(0u32, |n, i| n << 1 | bit(i) as u32);
+                let clip = Rect::new(0, 0, w, h);
+                let drawing = Instant::now();
+                Canvas { buf: &mut buf, w, clip }.video(clip, &p);
+                (drawn, spent) = (drawn + 1, spent + drawing.elapsed());
+                let size = (p.w, p.h);
+                drop(p);
+                if screen.drawn() {
+                    call.seen();
+                }
+                writeln!(out, "{} {stamp} {} {} {:?} {n}", clock(), size.0, size.1, screen.state()).unwrap();
+            }
+        }
+        // Also when nothing was shown any more.
+        println!("looked: {first} {}", clock());
+        // How much of this computer it took, and what it sent: the voice, and requests.
+        // SAFETY: a struct of numbers, filled by the system.
+        let used = unsafe {
+            let mut used = std::mem::zeroed::<libc::rusage>();
+            libc::getrusage(libc::RUSAGE_SELF, &mut used);
+            used
+        };
+        let cpu = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+        let net = std::fs::read_to_string("/proc/net/dev").unwrap();
+        let sent: Vec<f64> = net
+            .lines()
+            .filter(|l| l.contains("vethc"))
+            .flat_map(|l| l.split_whitespace())
+            .filter_map(|v| v.parse().ok())
+            .collect();
+        let secs = began.elapsed().as_secs_f64();
+        let (bytes, packets) = (sent.get(8).unwrap_or(&0.), sent.get(9).unwrap_or(&0.));
+        println!(
+            "used: {:.2} cores, {} MB, {:.2} Mbit/s and {:.0} packets a second sent, {:.1} ms to draw each",
+            (cpu(used.ru_utime) + cpu(used.ru_stime)) / secs,
+            used.ru_maxrss / 1024,
+            bytes * 8e-6 / secs,
+            packets / secs,
+            spent.as_secs_f64() * 1000. / drawn.max(1) as f64
+        );
+        println!("ended {:?}", screens[0].state());
     }
 
     /// Twenty seconds of a shared screen, on a clock of its own. One in `rare` packets is lost, and

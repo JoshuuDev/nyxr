@@ -91,8 +91,10 @@ licence texts for a release, and says if one is missing.
 | `src/accounts.rs` | The accounts signed in here, their files, and changing between them |
 | `src/instance.rs` | The address of the Fluxer server, choosing another, and the settings of each account |
 | `src/admin.rs` | Server settings and moderation |
+| `src/admin/desk.rs`, `kit.rs` | What waits to be saved there, and what the pages are made of |
+| `src/admin/overview.rs`, `roles.rs`, `channel.rs`, `make.rs`, `perms.rs` | The pages of a server, its roles and channels, new channels, and what each permission is called |
 | `src/report.rs` | Reporting messages, people and servers to Fluxer |
-| `src/order.rs`, `src/log.rs` | Moving channels and roles, channel permissions, the audit log |
+| `src/order.rs`, `src/log.rs` | Moving channels and roles, the audit log |
 | `src/threads.rs` | Threads and forums |
 | `src/polls.rs` | Polls: counting, drawing, who voted and the form |
 | `src/friends.rs` | Friends, requests and blocks |
@@ -117,6 +119,8 @@ licence texts for a release, and says if one is missing.
 | `src/attach.rs`, `src/dnd.rs` | Files waiting to be sent, dropping them on Wayland |
 | `src/forward.rs`, `src/save.rs` | Forwarding messages, saving files |
 | `src/polls.rs` | Polls |
+| `src/notices.rs` | The strips above a channel |
+| `src/undo.rs`, `src/textmenu.rs` | Undo in every field, the menu of what is being written |
 | `src/find.rs` | Search filters, and what is offered while typing them |
 | `src/links.rs`, `src/jump.rs` | Links that lead out, links that open here |
 | `src/ask.rs` | Asking for names and roles without going over the limit |
@@ -124,6 +128,9 @@ licence texts for a release, and says if one is missing.
 | `src/icons.rs` | Icons and their names |
 | `src/motion.rs` | Scrolling and popups that glide |
 | `src/watch.rs` | Screen and camera tiles, size, zoom and floating |
+| `src/watch/overview.rs`, `shots.rs`, `upload.rs`, `graph.rs`, `tones.rs` | The voice overview, previews of streams and of our own, the sound graph, the colours of the boxes |
+| `src/view/profile.rs` | The profile card and page |
+| `src/os/awake.rs` | Keeping the computer and the screen on |
 | `src/os/camera.rs` | Linux camera names, format choice and capture |
 | `src/calls.rs` | Joining, ringing, and who is in which call |
 | `src/stage.rs` | Stage channels |
