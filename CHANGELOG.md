@@ -1,17 +1,6 @@
 # Changelog
 
-## Unreleased
-
-- An enlarged stream stays where you put it. In some window sizes it crept towards a
-  corner by itself.
-- GIFs that are large WebM or MP4 files, up to 24 MB, play in the chat instead of standing
-  still like a video.
-- Older messages show their date beside the time, in every layout.
-- Watching streams uses much less processor time — both in a single view and in a grid —
-  and the pop-out window redraws only the stream that moved.
-- Moving GIFs and busy servers use less processor time: large GIFs scale down in one pass,
-  and messages arriving in other channels no longer repaint the whole window.
-- Scrolling, hovering and typing in long chats take less processor time.
+## 0.10.0
 
 **Several accounts at once**
 
@@ -24,6 +13,19 @@
   each. "Show accounts as tabs at the top" under Interface in the settings turns them off.
 - To connect only the account in use, turn off "Stay connected to my other accounts" under
   Notifications in the settings.
+
+**Speed and fixes**
+
+- An enlarged stream stays where you put it. In some window sizes it crept towards a
+  corner by itself.
+- GIFs that are large WebM or MP4 files, up to 24 MB, play in the chat instead of standing
+  still like a video.
+- Older messages show their date beside the time, in every layout.
+- Watching streams uses much less processor time, alone and side by side,
+  and the pop-out window redraws only the stream that moved.
+- Moving GIFs and busy servers use less processor time: large GIFs scale down in one pass,
+  and messages arriving in other channels no longer repaint the whole window.
+- Scrolling, hovering and typing in long chats take less processor time.
 
 **Mentions, emoji and search**
 
@@ -55,7 +57,6 @@
 - Favourite films saved from a link show a preview.
 - Videos and other files have a download button.
 - A reaction of yours that a bot takes away at once no longer stays on show.
-
 - A strip above the channel says when a server has paused its invites, when it asks its
   moderators for two-factor authentication, when your email address isn't confirmed or your
   account is limited, and what those who run Fluxer announce. You can close each one.
