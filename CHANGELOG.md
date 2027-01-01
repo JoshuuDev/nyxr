@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1
+
+- Going back to an account shows the chat and lists you left at once, without "Connecting".
+  The last three accounts you left are kept this way until you quit.
+- More room above categories in the channel list.
+- "Roles" in the menu on a person also shows for people whose highest role is not below yours.
+  You can give and take every role below your own highest one, as in Fluxer.
+- A profile no longer stays on "Checking status…" now and then for someone who is offline.
+
 ## 0.10.0
 
 **Several accounts at once**
@@ -43,7 +52,7 @@
   to go there.
 - Ctrl+K shows the picture and the full username of people, and the picture of groups.
 - Resting the pointer on a link shows its address.
-- People a bot mentions no longer show as "@unknown user" while nyxr doesn't know them yet.
+- People a bot mentions no longer show as an unknown user while nyxr doesn't know them yet.
 
 **Closer to Fluxer**
 
