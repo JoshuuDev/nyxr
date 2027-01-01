@@ -1517,6 +1517,8 @@ pub struct App {
     pub adding: bool,
     /// The other accounts that are signed in here.
     pub beside: crate::beside::Beside,
+    /// What was on show in accounts that were in use before.
+    pub parked: crate::parked::Lot,
     pub band: crate::band::Band,
     /// The notification that was clicked for another account, until that is there.
     pub bound: Option<crate::notify::Notice>,
@@ -1713,6 +1715,7 @@ impl App {
             back: None,
             adding: false,
             beside: Default::default(),
+            parked: Default::default(),
             band: Default::default(),
             bound: None,
             next: None,
@@ -1854,6 +1857,7 @@ impl App {
         a.motion = self.motion.like();
         a.save_to = self.save_to.take();
         a.beside = std::mem::take(&mut self.beside);
+        a.parked = std::mem::take(&mut self.parked);
         a.bound = self.bound.take();
         a.band = std::mem::take(&mut self.band);
         a.voice.hidden = self.voice.hidden;

@@ -167,7 +167,7 @@ EXPECT = {
            r'PATCH /users/@me/settings .*"friend_source_flags": 0', r'PATCH /users/@me/settings .*"restricted_guilds": \["\d+"\]', r'POST .*allowed here'],
     "reading": [r'GET /channels/\d+/messages/\d+/reactions/[^/ ]+ ', r'copied "That light! :nod: Which trail is this\?"'],
     "selecting": [r'copied "Okonkwo: .*You: some code', r'copied "code"', r'copied "some code and plain words"', r'log scrolled: \d+ messages, scroll [1-9]\d\d'],
-    "beside": [r'log others alone: \[\(1000, \d+, \d+\)\]', r'log others waiting: \[\(1000, [1-9]\d*, \d+\)\], shown \[".+ in #.+ · for Dice on 127.0.0.1:\d+: hey @\S+, a word for later"\], title "\(\d+\) ',
+    "beside": [r'log where returned: general', r'log others alone: \[\(1000, \d+, \d+\)\]', r'log others waiting: \[\(1000, [1-9]\d*, \d+\)\], shown \[".+ in #.+ · for Dice on 127.0.0.1:\d+: hey @\S+, a word for later"\], title "\(\d+\) ',
                r'log others read: .* shown \[\]', r'POST /channels/\d+/messages/\d+/ack ', r'log others again: .* shown \[".+ for Dice', r'log account opened: accounts/\S+/1000, dice of',
                r'log others swapped: \[\(1000, ', r'log others off: \[\]', r'WS 3 .*"afk": true',
                r'log tabs waiting: 40 high, \["\*.+ 0", "Dice [1-9]\d*"\]', r'log account tabbed: accounts/\S+/1000, (?!dice)', r'log tabs used: 40 high, \["\*', r'log tabs off: 0 high, \[\]'],

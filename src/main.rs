@@ -65,6 +65,7 @@ mod notices;
 mod notify;
 mod order;
 mod os;
+mod parked;
 mod pins;
 mod polls;
 mod prefs;
