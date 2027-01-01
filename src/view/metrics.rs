@@ -42,7 +42,7 @@ const NYXR: Metrics = Metrics {
     pitch: 48.,
     header: 48.,
     channel: 28.,
-    category: 28.,
+    category: 40.,
     voice: 28.,
     indent: 28.,
     icon: 16.,
