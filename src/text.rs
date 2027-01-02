@@ -536,6 +536,11 @@ pub fn emoji_names() -> impl Iterator<Item = (&'static str, &'static str)> {
     NAMES.lines().filter_map(|l| l.split_once(' '))
 }
 
+/// Whether our font has it. What came after Unicode 17 isn't in Fluxer either, and would be a box.
+pub fn has_picture(e: &emojis::Emoji) -> bool {
+    e.unicode_version() <= emojis::UnicodeVersion::new(17, 0)
+}
+
 /// Fluxer's main name of an emoji, without the colons.
 pub fn emoji_name(e: &str) -> Option<&'static str> {
     let known = emojis::get(e)?;
@@ -695,7 +700,37 @@ pub fn line(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-pub const EMOJI_FONT: &str = "Noto Color Emoji";
+/// The emoji that Fluxer shows too, on every system. tools/emoji_font.py makes the file.
+pub const EMOJI_FONT: &str = "nyxr Twemoji";
+static EMOJI: &[u8] = include_bytes!("../assets/twemoji.ttf");
+
+/// Puts our emoji in the place of those of the system, also where a letter font has none
+/// and the library looks for another font by its name.
+fn own_emoji(db: &mut fontdb::Database) {
+    const OTHERS: [&str; 9] = [
+        "Noto Color Emoji",
+        "Segoe UI Emoji",
+        "Apple Color Emoji",
+        "Twemoji",
+        "Twitter Color Emoji",
+        "Twemoji Mozilla",
+        "Blobmoji",
+        "JoyPixels",
+        "OpenMoji Color",
+    ];
+    let theirs = db.faces().filter(|f| f.families.iter().any(|x| OTHERS.contains(&x.0.as_str())));
+    for id in theirs.map(|f| f.id).collect::<Vec<_>>() {
+        db.remove_face(id);
+    }
+    // It stays in the program file, which the system reads only where it is needed.
+    for id in db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(EMOJI))) {
+        let Some(mut face) = db.face(id).cloned() else { continue };
+        let names = PlatformFallback.common_fallback().iter().filter(|n| OTHERS.contains(n));
+        face.families.extend(names.map(|n| (n.to_string(), fontdb::Language::English_UnitedStates)));
+        db.remove_face(id);
+        db.push_face_info(face);
+    }
+}
 
 pub struct TextBlock {
     pub buf: Buffer,
@@ -913,6 +948,7 @@ impl Fonts {
     pub fn new() -> Fonts {
         let (locale, mut pristine) = FontSystem::new().into_locale_and_db();
         crate::os::stand_ins(&mut pristine);
+        own_emoji(&mut pristine);
         Fonts {
             fs: Self::system(&locale, &pristine, None, &[]),
             pristine,
@@ -1411,6 +1447,10 @@ fn glyph(
     let (gw, gh) = (im.placement.width as i32, im.placement.height as i32);
     match im.content {
         SwashContent::Mask => cv.mask(gx, gy, gw, gh, &im.data, c),
+        // Emoji made of layers come with their colours multiplied already, pictures don't.
+        SwashContent::Color if matches!(im.source, swash::scale::Source::ColorOutline(_)) => {
+            cv.layers(gx, gy, gw, gh, &im.data)
+        }
         SwashContent::Color => cv.rgba(gx, gy, gw, gh, &im.data),
         SwashContent::SubpixelMask => {}
     }
@@ -1945,12 +1985,6 @@ mod font_tests {
     #[test]
     fn an_emoji_is_drawn_in_colour() {
         let mut f = Fonts::new();
-        if !f.fs.db().faces().any(|x| x.families.iter().any(|(n, _)| n == EMOJI_FONT)) {
-            if cfg!(windows) {
-                panic!("Windows always has one");
-            }
-            return;
-        }
         let clip = Rect::new(0, 0, 60, 60);
         let mut buf = vec![0xff00_0000; 60 * 60];
         f.text(
@@ -1968,6 +2002,35 @@ mod font_tests {
         );
         let coloured = buf.iter().filter(|p| (*p >> 16 & 255).abs_diff(*p & 255) > 40).count();
         assert!(coloured > 50, "{coloured} pixels");
+    }
+
+    #[test]
+    fn every_emoji_is_one_picture_of_our_own_font() {
+        let mut f = Fonts::new();
+        let ours = f.fs.db().faces().find(|x| x.families[0].0 == EMOJI_FONT).expect("it is in the program").id;
+        let all =
+            emojis::iter().filter(|e| has_picture(e)).flat_map(|e| e.skin_tones().map_or(vec![e], Iterator::collect));
+        let mut bad = vec![];
+        for e in all {
+            let t = f.shape_label(e.as_str(), "Noto Sans", 20.0, false, 4000, false);
+            let glyphs: Vec<_> = t.buf.layout_runs().flat_map(|r| r.glyphs.iter()).filter(|g| g.w > 0.0).collect();
+            if glyphs.len() != 1 || glyphs[0].font_id != ours || glyphs[0].glyph_id == 0 {
+                bad.push(format!("{} {}", e.as_str(), e.name()));
+            }
+        }
+        assert!(bad.is_empty(), "{} are not: {bad:?}", bad.len());
+    }
+
+    #[test]
+    fn the_edge_of_an_emoji_is_not_dark_on_white() {
+        let mut f = Fonts::new();
+        let mut buf = vec![0xffff_ffff; 60 * 60];
+        let mut cv = Canvas { buf: &mut buf, w: 60, clip: Rect::new(0, 0, 60, 60) };
+        // It is yellow all over, so nothing may be darker than that in red.
+        f.text(&mut cv, "⭐", 4, 30, 0, 50, "Noto Sans", 32.0, false, 0, false);
+        let darkest = buf.iter().map(|p| *p >> 16 & 255).min().unwrap();
+        assert!(buf.iter().any(|p| *p & 255 < 90), "it is there");
+        assert!(darkest > 240, "{darkest}");
     }
 
     #[test]

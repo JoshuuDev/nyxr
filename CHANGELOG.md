@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Emoji are the same on Linux, Windows and macOS, and the same as in Fluxer. They are part of
+  the program now (Twemoji, 1.6 MB), so the emoji font of your system no longer matters.
+- The emoji picker no longer offers emoji that are too new for Fluxer and were boxes.
+
 ## 0.10.1
 
 - Going back to an account shows the chat and lists you left at once, without "Connecting".
